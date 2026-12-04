@@ -2,12 +2,17 @@
  * from under the sidebar's page-side edge, over the page, so the page doesn't
  * reflow.
  *
- * It lists every task (AgentService.tasks, shared by the windows) in three
- * groups, Needs you, Working and Done, each row with the task's name, one
- * line of status and its age. The tasks the user pinned come first, in
- * Pinned, the last pinned first. The tasks the user archived come last, in
- * Archived: collapsed, with a count, and open while the shown task is one
- * of them; a search shows its matches there too. The current task is
+ * It lists every task (AgentService.tasks, shared by the windows) by group,
+ * each row with the task's name, one line of status and its age: Pinned
+ * (the tasks the user pinned, the last pinned first), then Needs you,
+ * Working and Done. The tasks another agent or a script drives
+ * (external.sys.mjs), from a terminal say, come after Done, in External
+ * agents, so they don't mix with the tasks the user started here; one that
+ * needs the user stays in Needs you, and a pinned one in Pinned. The tasks
+ * the user archived come last, in Archived. External agents and Archived are
+ * folded (FOLDS): collapsed, with a count, until the user opens one or the
+ * task the sidebar shows is in it, as the drawer opens or as the task moves
+ * there; a search shows their matches there too. The current task is
  * expanded to its tabs in the Agents space. '+ New task' and a search field
  * are at the top. A click on a row shows that task in the sidebar; a click
  * outside, or Esc, closes the drawer.
@@ -43,6 +48,12 @@ const GROUPS = [
   ["working", "Working"],
   ["done", "Done"],
 ];
+// The groups a heading folds (foldHeading), each collapsed whenever the
+// drawer opens: what its heading's tooltip shows or hides.
+const FOLDS = {
+  external: { label: "External agents", what: "the tasks external agents drive" },
+  archived: { label: "Archived", what: "the archived tasks" },
+};
 // The arrow keys' key for a chat's row: this, then the chat's uid. A task's
 // row's is its uid.
 const CHAT_KEY = "chat:";
@@ -63,6 +74,27 @@ function sourceWords(conv) {
   return conv.source === "remote" ? `${conv.remote?.address ?? ""}\n${conv.remote?.label ?? ""}` : "";
 }
 
+/**
+ * The group a task goes in: Archived, Pinned, Needs you, External agents
+ * ("external": another agent or a script drives it, and it doesn't wait
+ * for the user), Working or Done. A new task, the panel's draft among
+ * them, is Working.
+ */
+function groupOf(conv) {
+  if (conv.archivedAt) {
+    return "archived";
+  }
+  if (conv.pinnedAt) {
+    return "pinned";
+  }
+  const state = conv.task?.state === "new" ? "working" : conv.task?.state;
+  // Every task the sidebar makes has a state; one without goes in no group.
+  if (!state) {
+    return null;
+  }
+  return conv.external && state !== "needs" ? "external" : state;
+}
+
 export class Directory {
   /**
    * @param {Window} win  the browser window
@@ -74,7 +106,8 @@ export class Directory {
     this.glue = glue;
     this.isOpen = false;
     this.active = null; // the row the arrow keys are on: a task's uid, or CHAT_KEY and a chat's
-    this.archivedOpen = false; // Archived shows its rows
+    this.unfolded = new Set(); // the folded groups (FOLDS) that show their rows now
+    this.shownGroup = null; // the group of the task the sidebar showed at the last render
     this.menuTask = null; // the uid of the row whose menu shows, or showed last
     this.renaming = null; // the row whose name is a field: {uid, field}
     this.menu = null; // the rows' menu (buildMenu); none in a self-check window
@@ -190,8 +223,9 @@ export class Directory {
     });
     listen(this.drawer, "keydown", event => this.onKey(event));
     listen(this.list, "click", event => {
-      if (event.target.closest(".asb-dir-archived")) {
-        this.toggleArchived();
+      const fold = event.target.closest(".asb-dir-fold");
+      if (fold) {
+        this.toggleFold(fold.dataset.group);
         return;
       }
       const row = event.target.closest(".asb-dir-row");
@@ -437,8 +471,9 @@ export class Directory {
     this.win.clearTimeout(this.closeTimer);
     this.isOpen = true;
     this.active = null;
-    // Archived opens only on the task the sidebar shows from there.
-    this.archivedOpen = this.glue.mode === "work" && !!this.glue.currentTask?.archivedAt;
+    // Folded again; render opens the one the shown task is in.
+    this.unfolded = new Set();
+    this.shownGroup = null;
     box.setAttribute("data-zenius-directory", "");
     this.layer.hidden = false;
     this.place();
@@ -534,11 +569,13 @@ export class Directory {
   }
 
   /**
-   * The tasks that match the search, by group, newest first: Pinned first
-   * (the last pinned first), and Archived last (AgentService.archivedTasks:
-   * the last archived first). A group shows its rows (`shown`) but
-   * Archived, which does while it's open or a search runs. A pinned task
-   * keeps its state, so one that needs the user keeps its tint.
+   * The tasks that match the search, by group (groupOf), newest first:
+   * Pinned first (the last pinned first), then Needs you, Working and Done,
+   * then External agents (its running tasks first), and Archived last
+   * (AgentService.archivedTasks: the last archived first). A group shows its
+   * rows (`shown`) but a folded one (`fold`, FOLDS), which does while it's
+   * open or a search runs. A pinned task keeps its state, so one that needs
+   * the user keeps its tint.
    *
    * Chats, as the window's glue lists them (none in a private window, whose
    * glue keeps no chats, nor in the self-check window, which lists its
@@ -553,21 +590,23 @@ export class Directory {
     const words = conv => `${taskName(conv)}\n${conv.external ? conv.title : ""}\n${conv.task.text}\n${sourceWords(conv)}`;
     const matches = conv => !query || words(conv).toLowerCase().includes(query);
     const tasks = AgentService.directoryList(this.scope).filter(matches);
-    const pinned = tasks.filter(conv => conv.pinnedAt).sort((a, b) => b.pinnedAt - a.pinnedAt);
+    const inGroup = state => tasks.filter(conv => groupOf(conv) === state);
+    const newest = (a, b) => b.task.since - a.task.since;
     // From Chat mode with no query, the drawer is the chats', with only the
-    // tasks the user keeps at hand or that wait for them: Working, Done and
-    // Archived are Work's, and a search's.
+    // tasks the user keeps at hand or that wait for them: Working, Done,
+    // External agents and Archived are Work's, and a search's.
     const chatsOnly = this.chatMode && !query;
+    const fold = (state, folded) => ({ state, label: FOLDS[state].label, fold: true, shown: this.unfolded.has(state) || !!query, tasks: folded });
     const groups = [
-      { state: "pinned", label: "Pinned", shown: true, tasks: pinned },
+      { state: "pinned", label: "Pinned", shown: true, tasks: inGroup("pinned").sort((a, b) => b.pinnedAt - a.pinnedAt) },
       ...GROUPS.filter(([state]) => !chatsOnly || state === "needs").map(([state, label]) => ({
         state,
         label,
         shown: true,
-        tasks: tasks
-          .filter(conv => !conv.pinnedAt && (conv.task.state === "new" ? "working" : conv.task.state) === state)
-          .sort((a, b) => b.task.since - a.task.since),
+        tasks: inGroup(state).sort(newest),
       })),
+      // Running first, then ended, as Working comes before Done above.
+      fold("external", chatsOnly ? [] : inGroup("external").sort((a, b) => (a.task.state === "done") - (b.task.state === "done") || newest(a, b))),
     ].filter(group => group.tasks.length);
     if (query && !this.scope) {
       const chats = this.glue.chats?.(query) ?? [];
@@ -585,7 +624,7 @@ export class Directory {
     }
     const archived = chatsOnly ? [] : AgentService.archivedTasks(this.scope).filter(matches);
     if (archived.length) {
-      groups.push({ state: "archived", label: "Archived", shown: this.archivedOpen || !!query, tasks: archived });
+      groups.push(fold("archived", archived));
     }
     return groups;
   }
@@ -595,29 +634,32 @@ export class Directory {
     return groups.flatMap(group => (group.shown ? [...group.tasks.map(conv => conv.uid), ...(group.chats ?? []).map(chat => CHAT_KEY + chat.uid)] : []));
   }
 
-  /** Open or close Archived. The keyboard's focus stays on its heading. */
-  toggleArchived() {
-    const focused = !!this.doc.activeElement?.classList?.contains("asb-dir-archived");
-    this.archivedOpen = !this.archivedOpen;
-    this.render();
-    if (focused) {
-      this.list.querySelector(".asb-dir-archived")?.focus();
+  /** Open or close a folded group (FOLDS). render keeps the keyboard's focus on its heading. */
+  toggleFold(state) {
+    if (!(state in FOLDS)) {
+      return;
     }
+    if (!this.unfolded.delete(state)) {
+      this.unfolded.add(state);
+    }
+    this.render();
   }
 
   /**
-   * Archived's heading: a button that opens and closes the group, with its
-   * count. While a search runs it shows the matches, and doesn't close.
+   * A folded group's heading (FOLDS): a button that opens and closes the
+   * group, with its count. While a search runs it shows the matches, and
+   * doesn't close. Its class names the group too: asb-dir-external,
+   * asb-dir-archived.
    */
-  archivedHeading(group) {
+  foldHeading(group) {
     const searching = !!this.input.value.trim();
-    const heading = this.el("button", "asb-dir-group asb-dir-archived");
+    const heading = this.el("button", `asb-dir-group asb-dir-fold asb-dir-${group.state}`);
     heading.type = "button";
     heading.dataset.group = group.state;
     heading.setAttribute("aria-expanded", String(group.shown));
     heading.disabled = searching;
     if (!searching) {
-      heading.title = group.shown ? "Hide the archived tasks" : "Show the archived tasks";
+      heading.title = `${group.shown ? "Hide" : "Show"} ${FOLDS[group.state].what}`;
     }
     heading.append(this.el("span", "asb-dir-chevron"), this.el("span", "asb-dir-label", group.label), this.el("span", "asb-dir-count", String(group.tasks.length)));
     return heading;
@@ -637,14 +679,26 @@ export class Directory {
     this.input.setAttribute("aria-label", search);
     const current = this.glue.mode === "work" ? this.glue.currentTask : null;
     const currentChat = chatMode ? this.glue.currentChat : null;
+    // A folded group opens on the task the sidebar shows, as the drawer
+    // opens on it or as the task moves there while it's open (unpinned, or
+    // back to work after it needed the user), so its row doesn't vanish
+    // into the fold. Closed by the user, it stays so until the task moves
+    // again.
+    const shownGroup = current ? groupOf(current) : null;
+    if (shownGroup !== this.shownGroup) {
+      this.shownGroup = shownGroup;
+      if (shownGroup && shownGroup in FOLDS) {
+        this.unfolded.add(shownGroup);
+      }
+    }
     const groups = this.groups();
     if (this.active && !this.rowKeys(groups).includes(this.active)) {
       this.active = null;
     }
     const parts = [];
     for (const group of groups) {
-      if (group.state === "archived") {
-        parts.push(this.archivedHeading(group));
+      if (group.fold) {
+        parts.push(this.foldHeading(group));
       } else {
         const heading = this.el("div", "asb-dir-group", group.label);
         heading.dataset.group = group.state;
@@ -664,14 +718,22 @@ export class Directory {
       const searching = !!this.input.value.trim();
       let empty;
       if (chatMode) {
-        // With no query, Working, Done and Archived are Work's: there may be tasks, but none here.
+        // With no query, Working, Done, External agents and Archived are Work's: there may be tasks, but none here.
         empty = searching ? "No chat or task matches." : "No chats yet. Ask about a page, or start a task with + New task.";
       } else {
         empty = searching ? "No task matches." : "No tasks yet. Start one with + New task, or type > and the task in the address bar.";
       }
       parts.push(this.el("div", "asb-dir-empty", empty));
     }
+    // A folded group's heading keeps the keyboard's focus through a render
+    // (a task's change, the tick, its own toggle), so the drawer's keys go
+    // on working; with the heading gone, the search field takes it.
+    const focused = this.doc.activeElement;
+    const focusedFold = this.list.contains(focused) && focused.classList.contains("asb-dir-fold") ? focused.dataset.group : null;
     this.list.replaceChildren(...parts);
+    if (focusedFold) {
+      (this.list.querySelector(`.asb-dir-fold[data-group="${focusedFold}"]`) ?? this.input).focus();
+    }
   }
 
   row(conv, isCurrent) {
@@ -805,7 +867,7 @@ export class Directory {
     const uids = this.rowKeys();
     if (event.key === "Enter") {
       const uid = this.active ?? (this.input.value.trim() ? uids[0] : null);
-      // A button's Enter is its own: '+ New task', Archived's heading.
+      // A button's Enter is its own: '+ New task', a folded group's heading.
       if (uid && event.target.localName !== "button") {
         event.preventDefault();
         if (uid.startsWith(CHAT_KEY)) {

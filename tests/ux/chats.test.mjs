@@ -1319,7 +1319,7 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
   );
   const needs = out.chat.heads.indexOf("needs");
   assert.ok(needs >= 0 && out.chat.heads[needs + 1] === "recent", `Recent chats comes right after Needs you: ${out.chat.heads}`);
-  assert.deepEqual(out.chat.heads.filter(h => h === "working" || h === "done" || h === "archived"), [], `and no other task's group: Working, Done and Archived are Work's: ${out.chat.heads}`);
+  assert.deepEqual(out.chat.heads.filter(h => h === "working" || h === "done" || h === "external" || h === "archived"), [], `and no other task's group: Working, Done, External agents and Archived are Work's: ${out.chat.heads}`);
   assert.equal(out.chat.heads[0], "pinned", `Pinned comes first: ${out.chat.heads}`);
   assert.deepEqual({ pinned: out.chat.pinned, done: out.chat.done, quiet: out.chat.quiet }, { pinned: "pinned", done: false, quiet: false }, "a pinned task shows under Pinned, though done; a done task that isn't pinned doesn't show");
   assert.deepEqual(out.chat.rows, [out.live, ...out.seeded, out.x], "every chat with a question, the tab's too, newest first: the newest five");

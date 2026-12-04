@@ -2,8 +2,10 @@
  * the user has shows in one place.
  *
  * A Claude or Codex session in a terminal, or a script, drives the browser
- * through zenius's CLI, SDK or MCP. Its task shows in the directory like the
- * sidebar's own, under Working, Needs you or Done, with a line naming where
+ * through zenius's CLI, SDK or MCP. Its task shows in the directory's
+ * External agents, a folded group apart from the tasks the user started in
+ * the sidebar; in Needs you while it waits for the user, and in Pinned once
+ * pinned (directory.sys.mjs's groupOf). Its row has a line naming where
  * it's driven from. Opened, it shows a read-only view (panel.js): the
  * runtime's record of its steps, the live card, Watch, Take over and Stop.
  * The sidebar can't chat with that agent.

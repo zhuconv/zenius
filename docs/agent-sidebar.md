@@ -103,9 +103,15 @@ tests in the same commit.
   missed one leaves a task waiting unseen, and a false one costs the user a
   glance. A list with no question right before it reads as a result.
   Working: a prompt runs. Done: finished, or stopped by the user. Then
-  Archived, the tasks the user archived, last archived first: collapsed,
-  with a count, and open on its own when the panel shows one of them. A
-  search shows its matches there too.
+  External agents, the tasks another agent or a script drives (a terminal's
+  Claude Code, say; `external.sys.mjs`), apart from the tasks the user
+  started in the sidebar: the running ones first, then the ended, newest
+  first. One that needs the user is in Needs you instead, and a pinned one
+  in Pinned. Then Archived, the tasks the user archived, last archived
+  first. External agents and Archived are folded: collapsed each time the
+  directory opens, with a count, and open on their own when the panel
+  shows one of their tasks, as the directory opens or as the task moves
+  there. A search shows their matches too.
 - **Pinned, and each row's menu**, so a right-click on any task offers at
   least Pin and Rename: a right-click on a row, or
   the context-menu key or Shift+F10 on the row the arrow keys are on,
@@ -807,8 +813,8 @@ The directory (in browser.xhtml, so prefixed):
 |---|---|
 | `#zenius-sidebar-directory` | Its layer; hidden while closed |
 | `.asb-dir`, `.open`, `data-side="left"\|"right"` | The drawer; the side it comes out on |
-| `.asb-dir-group[data-group="pinned"\|"needs"\|"working"\|"done"]` | Group headings; Pinned's rows have `data-pinned="true"`. From Chat mode with no query, only Pinned and Needs you: Working, Done and Archived are Work's, and a search's. With nothing to list there, `.asb-dir-empty` says "No chats yet. Ask about a page, or start a task with + New task." |
-| `button.asb-dir-group.asb-dir-archived[data-group="archived"][aria-expanded]` > `.asb-dir-chevron`, `.asb-dir-label`, `.asb-dir-count` | Archived's heading, last: it opens and closes the group, collapsed by default, with its count; disabled while a search shows its matches. Its rows have `data-archived="true"` |
+| `.asb-dir-group[data-group="pinned"\|"needs"\|"working"\|"done"]` | Group headings; Pinned's rows have `data-pinned="true"`. From Chat mode with no query, only Pinned and Needs you: Working, Done, External agents and Archived are Work's, and a search's. With nothing to list there, `.asb-dir-empty` says "No chats yet. Ask about a page, or start a task with + New task." |
+| `button.asb-dir-group.asb-dir-fold[data-group][aria-expanded]` > `.asb-dir-chevron`, `.asb-dir-label`, `.asb-dir-count` | A folded group's heading: it opens and closes the group, collapsed each time the directory opens, with its count; disabled while a search shows its matches. `.asb-dir-external[data-group="external"]`: External agents, after Done, the tasks another agent or a script drives that don't need the user and aren't pinned (`data-external="true"` rows), the running ones first. `.asb-dir-archived[data-group="archived"]`: Archived, last; its rows have `data-archived="true"` |
 | `.asb-dir-title` | "Chat" when the directory opened from Chat mode in a window that keeps chats, else "Work"; the drawer's `aria-label` and the search's placeholder follow ("Chats and tasks", "Search chats and tasks"; else "Tasks", "Search tasks") |
 | `.asb-dir-row[data-task="<uid>"][data-state]` | A task; `data-current="true"` on the one the panel shows, whose tabs are `.asb-dir-tab` |
 | `.asb-dir-group[data-group="recent"]`, `.asb-dir-more` | "Recent chats", in Chat mode while the search is empty, after Pinned and Needs you: the newest 5 chats, then "N more chats. Search to find them." |
@@ -933,8 +939,8 @@ token and shows no row.
     - From Chat mode (`#dir`, "Chats and tasks"), with no query: "Recent
       chats" after Pinned and Needs you, so a task that waits for the user
       stays first: its newest 5, then how many more the search finds. No
-      other task shows there: Working, Done and Archived are in Work's
-      drawer, and in a search's.
+      other task shows there: Working, Done, External agents and Archived
+      are in Work's drawer, and in a search's.
     - While the search has a query, in either mode: "Chats", after the
       tasks' groups and before Archived, by the chats' questions, answers,
       and their pages' titles and addresses.

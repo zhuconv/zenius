@@ -2155,8 +2155,8 @@ test("a task another program drives has Pin and Rename in All tasks' menu, and A
     try {
       await g.newTask();
       await openDir();
-      await S.until(() => row(uid), 3000);
-      res.listed = { name: nameOf(uid), pinned: V.groupOf(row(uid)) === "pinned" };
+      await S.until(() => unfoldExternal() && row(uid), 3000);
+      res.listed = { name: nameOf(uid), group: V.groupOf(row(uid)) };
       await rightClick(uid);
       res.running = items();
       await hide();
@@ -2224,7 +2224,7 @@ test("a task another program drives has Pin and Rename in All tasks' menu, and A
   `,
     { id, name, run }
   );
-  assert.deepEqual(out.listed, { name, pinned: false }, "an earlier task's pin and name under the same id aren't its");
+  assert.deepEqual(out.listed, { name, group: "external" }, "an earlier task's pin and name under the same id aren't its: it's in External agents, not Pinned");
   assert.deepEqual(out.running, [
     { id: "pin", label: "Pin", disabled: false, tip: PIN_TIP },
     { id: "rename", label: "Rename", disabled: false, tip: RENAME_EXTERNAL_TIP },
@@ -2261,7 +2261,7 @@ const EXTERNAL_ROW = `
     await S.until(() => A.taskByUid(uid)?.title === entries.get(arg.id).name, 3000);
     g.closeDirectory();
     await openDir();
-    await S.until(() => row(uid), 3000);
+    await S.until(() => unfoldExternal() && row(uid), 3000);
   };
   // Rename from the row's menu; Enter, or a click outside (the search takes the focus).
   const rename = async (id, how, value = null) => {
@@ -2289,7 +2289,7 @@ test("a sidebar name with emoji is kept whole: a name of 54 characters, 94 UTF-1
       try {
         await g.newTask();
         await openDir();
-        await S.until(() => row(uid), 3000);
+        await S.until(() => unfoldExternal() && row(uid), 3000);
         for (const typed of ["Weekly report " + "🔥".repeat(40), "🔥".repeat(100)]) {
           await rename(uid, "enter", typed);
           const label = nameOf(uid);
@@ -2345,7 +2345,7 @@ test("a Rename left as it was names nothing: Enter or a click outside on a progr
       try {
         await g.newTask();
         await openDir();
-        await S.until(() => row(uid) && row(own.uid), 3000);
+        await S.until(() => unfoldExternal() && row(uid) && row(own.uid), 3000);
         await rename(uid, "enter");
         res.enter = marked();
         await rename(uid, "blur");
@@ -4600,9 +4600,17 @@ const EXTERNAL = `
     ext.stepsModule = null;
     ext.sync();
   };
+  // External agents, where a task another agent drives is, folds each time the
+  // drawer opens: its heading opens it. In a wait, it opens the group once
+  // its heading comes, with the feed's first task, and says if it's open.
+  const unfoldExternal = () => {
+    const head = V.drawer()?.querySelector('.asb-dir-fold[data-group="external"]');
+    if (head?.getAttribute("aria-expanded") === "false") head.click();
+    return head?.getAttribute("aria-expanded") === "true";
+  };
 `;
 
-test("a task another agent drives (a terminal's Claude Code) shows in the directory under its state, with where it's driven from, and a search finds it; opened, it's read-only: the source line, its steps as text with each quoted name in its own isolate, a failed step's code, the live card, Needs you with the agent's words, and Stop, which ends it; done, it says how it ended and can go to Archived and back; a claim to be the sidebar's own counts only for a chat the sidebar has", async () => {
+test("a task another agent drives (a terminal's Claude Code) shows in the directory's External agents, apart from the user's tasks and folded, with where it's driven from, and a search finds it; while it needs the user it's in Needs you; opened, it's read-only: the source line, its steps as text with each quoted name in its own isolate, a failed step's code, the live card, Needs you with the agent's words, and Stop, which ends it; done, it says how it ended and can go to Archived and back; a claim to be the sidebar's own counts only for a chat the sidebar has", async () => {
   const name = `UI external ${run}`;
   const { id } = await h.createSpace({ name });
   await h.call("page.goto", { space: id, page: "p1", url: `${www()}/zen-ux/hidden.html?external` });
@@ -4632,7 +4640,10 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
       g.setMode("work");
       g.toggleDirectory();
       const drawer = V.drawer();
-      await S.until(() => drawer && !drawer.hidden && V.row(uid));
+      const fold = () => drawer?.querySelector('.asb-dir-fold[data-group="external"]');
+      await S.until(() => drawer && !drawer.hidden && fold());
+      res.folded = fold().getAttribute("aria-expanded");
+      await S.until(() => unfoldExternal() && V.row(uid));
       // Picking a row closes the drawer: each later look opens it again.
       const openDir = async () => {
         g.setMode("work");
@@ -4643,7 +4654,7 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
       };
       const rowOf = u => {
         const r = V.row(u);
-        return r ? { group: V.groupOf(r), src: r.querySelector(".asb-dir-src")?.textContent ?? null, chip: r.querySelector(".asb-dir-addr")?.textContent ?? null, status: r.querySelector(".asb-dir-rd")?.textContent ?? null } : null;
+        return r ? { group: V.groupOf(r), state: r.dataset.state, src: r.querySelector(".asb-dir-src")?.textContent ?? null, chip: r.querySelector(".asb-dir-addr")?.textContent ?? null, status: r.querySelector(".asb-dir-rd")?.textContent ?? null } : null;
       };
       res.row = rowOf(uid);
       res.claimedByChat = !!V.row("ext-999001");
@@ -4709,7 +4720,7 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
       const working = async () => {
         spaces.setOwnership(rec, "agent", { source: "user" });
         entries.set(arg.id, { ...entries.get(arg.id), state: "working", message: "" });
-        await S.until(() => rowOf(uid)?.group === "working" && !doc.querySelector(".ext-needs") && !handOffCard(), 5000);
+        await S.until(() => rowOf(uid)?.group === "external" && !doc.querySelector(".ext-needs") && !handOffCard(), 5000);
       };
       await working();
       // A page's permission prompt holds the task instead: its own prompt
@@ -4737,7 +4748,7 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
       entries.set(arg.id, { ...entries.get(arg.id), state: "done", ended: "stopped", endedAt: Date.now() });
       ext.sync();
       await openDir();
-      await S.until(() => rowOf(uid)?.group === "done", 5000);
+      await S.until(() => rowOf(uid)?.state === "done", 5000);
       res.done = { row: rowOf(uid), bar: view().bar, stop: view().stop };
       // Done, it can go to Archived; the feed keeps it.
       const conv = A.taskByUid(uid);
@@ -4791,7 +4802,8 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
     { id, name }
   );
   const from = `${iso("Claude Code")} on ${iso("laptop/t5x")}`;
-  assert.deepEqual(out.row, { group: "working", src: `From ${from}`, chip: "laptop/t5x", status: 'Drag "Card" to "Done"' });
+  assert.equal(out.folded, "false", "External agents is folded as the drawer opens");
+  assert.deepEqual(out.row, { group: "external", state: "working", src: `From ${from}`, chip: "laptop/t5x", status: 'Drag "Card" to "Done"' });
   assert.equal(out.claimedByChat, false, "a chat the sidebar has drives it");
   assert.equal(out.claimsNoChat, true, "a claim for no chat of the sidebar's is someone else's");
   assert.equal(out.found, true);
@@ -4815,14 +4827,14 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
   assert.deepEqual(out.pages, ["p1", "p1", "p2"], "a page chip once the task has more than one page");
   assert.equal(out.statusAfter, 'Type into "Email"', "a working row shows the latest step");
   assert.deepEqual(out.stoppedStep, { outcome: "stopped", text: "Wait for the page", names: [], code: "", page: "p2", mark: '"–"' }, "a canceled call shows stopped, with no code");
-  assert.deepEqual(out.needs.row, { group: "needs", src: `From ${from}`, chip: "laptop/t5x", status: "Log in to continue" });
+  assert.deepEqual(out.needs.row, { group: "needs", state: "needs", src: `From ${from}`, chip: "laptop/t5x", status: "Log in to continue" }, "while it needs the user, it's in Needs you");
   assert.equal(out.needs.card, null, "a hand-off has the hand-off card instead");
   assert.equal(out.needs.handOff, `${iso(name)} needs you`);
   assert.deepEqual(out.permission, { card: ["Needs you", "A page asks to use your camera", "Watch"], handOff: null, heldBy: "permission" }, "a page's permission prompt: the Needs you card, as before");
   assert.deepEqual(out.takeover, { atOnce: null, synced: null, card: null, heldBy: "user", stand: "user" }, "the user's own Take over shows no hand-off card, before the feed's next sync too");
   assert.equal(out.needs.count, out.needs.ui, "Work's count is zenius's");
   assert.equal(out.stopped, "user");
-  assert.deepEqual(out.done, { row: { group: "done", src: `From ${from}`, chip: "laptop/t5x", status: "Stopped by you" }, bar: "Stopped by you just now", stop: false });
+  assert.deepEqual(out.done, { row: { group: "external", state: "done", src: `From ${from}`, chip: "laptop/t5x", status: "Stopped by you" }, bar: "Stopped by you just now", stop: false });
   assert.equal(out.archivable, true);
   assert.deepEqual(out.item, { label: "Archive", tip: "Moves the task to Archived, at the bottom of All tasks. Its tabs stay open." });
   assert.deepEqual(out.panel, { shown: false, live: false, external: "false" }, "the panel leaves it, card and all");
@@ -4833,6 +4845,201 @@ test("a task another agent drives (a terminal's Claude Code) shows in the direct
   assert.equal(out.again, "archived");
   assert.deepEqual(out.claimed, { where: "list", state: "working" }, "claimed again, it's listed");
   assert.deepEqual(out.endedAgain, { where: "list", state: "done" }, "and still listed once that run ends");
+});
+
+test("Work's drawer keeps the tasks external agents drive apart from the user's: in External agents, after the tasks' groups and before Archived, folded each time the drawer opens, with a count; its heading opens and closes it, the keys' focus staying on it through later renders too, its running tasks first; the arrow keys skip a folded group's rows; a search shows its matches there; one that needs the user is in Needs you, and a pinned one in Pinned; it opens on its own when the panel shows one of its tasks, as the drawer opens or as the task moves there, and the user's close then holds; Chat's drawer has none, but its search finds them there, before the chats", async () => {
+  const name = `UI external agents ${run}`;
+  const { id } = await h.createSpace({ name, source: { terminal: "laptop/t5x", agent: "Claude Code" } });
+  await h.call("page.goto", { space: id, page: "p1", url: `${www()}/zen-ux/hidden.html?external-agents` });
+  try {
+    const out = await chrome(
+      `
+      ${EXTERNAL}
+      ${ROW_MENU}
+      await S.openPanel();
+      const rec = spaces.peek(arg.id);
+      // Two running (r2 the newer), one that ended after both, one to pin,
+      // and the real task, n1, whose hand-off holds it for the user.
+      const ids = { r1: 999301, r2: 999302, d1: 999303, p1: 999304, n1: arg.id };
+      const uidOf = key => "ext-" + ids[key];
+      const at = Date.now();
+      const entry = (space, more = {}) => ({ space, name: arg.name + " " + space, kind: "task", source: { terminal: "laptop/t5x", agent: "Claude Code" }, state: "working", createdAt: at, updatedAt: at, ...more });
+      const own = task("Plan a picnic " + arg.run);
+      const chatUid = "ext-chat-" + arg.run;
+      const res = {};
+      try {
+        entries.set(ids.r1, entry(ids.r1));
+        ext.sync();
+        await S.sleep(5);
+        entries.set(ids.r2, entry(ids.r2, { source: { agent: "script", folder: "zenius-eval" } }));
+        entries.set(ids.p1, entry(ids.p1));
+        ext.sync();
+        await S.sleep(5);
+        entries.set(ids.d1, entry(ids.d1, { state: "done", ended: "finished", endedAt: Date.now() }));
+        spaces.setStateText(rec, "Log in to continue");
+        entries.set(ids.n1, entry(ids.n1, { name: arg.name, state: "needs_you", message: "Log in to continue" }));
+        spaces.setOwnership(rec, "agentDelegatedToUser", { source: "agent" });
+        await S.until(() => {
+          ext.sync();
+          return ["r1", "r2", "d1", "p1"].every(k => A.taskByUid(uidOf(k))) && A.taskByUid(uidOf("n1"))?.task.state === "needs";
+        }, 5000);
+        A.pinTask(A.taskByUid(uidOf("p1")));
+        const heads = () => [...drawer().querySelectorAll(".asb-dir-group")].map(el => el.dataset.group);
+        const heading = () => drawer().querySelector('.asb-dir-fold[data-group="external"]');
+        // The rows under a group's heading, in order.
+        const rowsOf = state => {
+          const list = [];
+          let el = drawer().querySelector('.asb-dir-group[data-group="' + state + '"]')?.nextElementSibling;
+          for (; el && !el.classList.contains("asb-dir-group"); el = el.nextElementSibling) {
+            if (el.dataset.task) list.push(el.dataset.task);
+          }
+          return list;
+        };
+        const fold = () => ({
+          label: heading()?.querySelector(".asb-dir-label")?.textContent ?? null,
+          expanded: heading()?.getAttribute("aria-expanded") ?? null,
+          tip: heading()?.title ?? null,
+          count: Number(heading()?.querySelector(".asb-dir-count")?.textContent),
+          rows: rowsOf("external").length,
+        });
+        // What External agents holds: theirs that neither need the user nor are pinned.
+        const theirs = () => A.directoryList().filter(c => c.external && !c.pinnedAt && c.task.state !== "needs").length;
+        await g.newTask();
+        await openDir();
+        await S.until(() => heading() && row(own.uid) && row(uidOf("n1")) && row(uidOf("p1")), 3000);
+        const h = heads();
+        res.order = {
+          afterTasks: h.indexOf("external") > Math.max(h.indexOf("needs"), h.indexOf("working"), h.indexOf("done")),
+          beforeArchived: !h.includes("archived") || h.indexOf("external") < h.indexOf("archived"),
+        };
+        res.closed = { ...fold(), theirs: theirs(), mine: V.groupOf(row(own.uid)), r1: !!row(uidOf("r1")), d1: !!row(uidOf("d1")), n1: V.groupOf(row(uidOf("n1"))), p1: V.groupOf(row(uidOf("p1"))) };
+        // The arrow keys go through the rows shown: from none, ArrowUp is on the last.
+        const search = drawer().querySelector(".asb-dir-search input");
+        search.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+        res.arrows = { active: drawer().querySelector(".asb-dir-row.active")?.dataset.task ?? null, last: [...drawer().querySelectorAll(".asb-dir-row[data-task]")].at(-1)?.dataset.task ?? null };
+        // Its heading opens it, the keyboard's focus staying on it.
+        heading().focus();
+        heading().click();
+        await S.until(() => row(uidOf("r1")), 3000);
+        const list = rowsOf("external");
+        const states = list.map(u => A.taskByUid(u)?.task.state);
+        res.open = {
+          ...fold(),
+          focused: win.document.activeElement === heading(),
+          r2BeforeR1: list.indexOf(uidOf("r2")) >= 0 && list.indexOf(uidOf("r2")) < list.indexOf(uidOf("r1")),
+          r1BeforeD1: list.indexOf(uidOf("r1")) < list.indexOf(uidOf("d1")),
+          runningFirst: states.every((s, i) => i === 0 || states[i - 1] !== "done" || s === "done"),
+        };
+        heading().click();
+        await S.until(() => !row(uidOf("r1")), 3000);
+        res.closedAgain = { expanded: heading().getAttribute("aria-expanded"), focused: win.document.activeElement === heading() };
+        // A search shows its matches there, and its heading waits.
+        search.value = "zenius-eval";
+        search.dispatchEvent(new win.Event("input", { bubbles: true }));
+        await S.until(() => row(uidOf("r2")), 3000);
+        res.search = { group: V.groupOf(row(uidOf("r2"))), expanded: heading().getAttribute("aria-expanded"), disabled: heading().disabled, r1: !!row(uidOf("r1")) };
+        search.value = "";
+        search.dispatchEvent(new win.Event("input", { bubbles: true }));
+        await S.until(() => !row(uidOf("r2")), 3000);
+        res.cleared = heading().getAttribute("aria-expanded");
+        // Shown in the panel, one of its tasks opens it as the drawer opens; the user's own doesn't.
+        g.closeDirectory();
+        await g.openTask(uidOf("r1"));
+        await S.until(() => g.currentTask?.uid === uidOf("r1"), 5000);
+        await openDir();
+        await S.until(() => row(uidOf("r1")), 3000);
+        res.shown = { expanded: heading().getAttribute("aria-expanded"), current: row(uidOf("r1"))?.dataset.current ?? null };
+        g.closeDirectory();
+        await g.openTask(own.uid);
+        await S.until(() => g.currentTask === own, 5000);
+        await openDir();
+        await S.until(() => heading() && row(own.uid), 3000);
+        res.own = { expanded: heading().getAttribute("aria-expanded"), r1: !!row(uidOf("r1")) };
+        // The shown task moving there while the drawer is open opens it too:
+        // p1, shown and pinned, unpinned. The user's close then holds as the
+        // drawer renders again for a step of r1's, the keys' focus staying
+        // on the heading.
+        g.closeDirectory();
+        await g.openTask(uidOf("p1"));
+        await S.until(() => g.currentTask?.uid === uidOf("p1"), 5000);
+        await openDir();
+        await S.until(() => heading() && row(uidOf("p1")), 3000);
+        res.moved = { before: { group: V.groupOf(row(uidOf("p1"))), expanded: heading().getAttribute("aria-expanded") } };
+        A.unpinTask(A.taskByUid(uidOf("p1")));
+        await S.until(() => V.groupOf(row(uidOf("p1"))) === "external", 3000);
+        res.moved.after = { group: V.groupOf(row(uidOf("p1"))), expanded: heading().getAttribute("aria-expanded"), current: row(uidOf("p1"))?.dataset.current ?? null };
+        heading().focus();
+        heading().click();
+        await S.until(() => !row(uidOf("p1")), 3000);
+        const listEl = drawer().querySelector(".asb-dir-list");
+        const first = listEl.firstElementChild;
+        step(ids.r1, { id: 1, at: Date.now(), ms: 30, method: "page.goto", text: "Open https://example.com", outcome: "ok", page: "p1" });
+        await S.until(() => listEl.firstElementChild !== first, 3000);
+        res.moved.rendered = { again: listEl.firstElementChild !== first, expanded: heading().getAttribute("aria-expanded"), focused: win.document.activeElement === heading() };
+        // From Chat: the chats' drawer, which has no External agents.
+        g.closeDirectory();
+        g.setMode("chat");
+        g.toggleDirectory();
+        await S.until(() => g.directoryOpen && !drawer().hidden && drawer().querySelector(".asb-dir-title")?.textContent === "Chat", 3000);
+        res.chat = heads().includes("external");
+        // Its search finds theirs there too, before the chats: a chat of the
+        // user's holds the word as well, so there's an order to check.
+        const chatPage = { url: "http://127.0.0.1/ext-chat", title: "Eval notes" };
+        A.savedChats.set(chatUid, { uid: chatUid, harness: "mock", createdAt: Date.now(), activeAt: Date.now(), page: chatPage, session: null, instructed: false, instructedBy: null, lineage: [], messages: [{ role: "user", text: "What does zenius-eval check?", selection: "", files: [], page: chatPage }, { role: "assistant", text: "An answer.", state: "done" }] });
+        search.value = "zenius-eval";
+        search.dispatchEvent(new win.Event("input", { bubbles: true }));
+        await S.until(() => row(uidOf("r2")) && drawer().querySelector('.asb-dir-row[data-chat="' + chatUid + '"]'), 3000);
+        res.chatSearch = { group: V.groupOf(row(uidOf("r2"))), heads: heads() };
+        search.value = "";
+        search.dispatchEvent(new win.Event("input", { bubbles: true }));
+        return res;
+      } finally {
+        g.closeDirectory();
+        A.savedChats.delete(chatUid);
+        const p1 = A.taskByUid(uidOf("p1"));
+        if (p1) A.unpinTask(p1);
+        A.removeTask(own);
+        entries.clear();
+        restoreFeed();
+        try { if (rec && !rec.gone && rec.ownership !== "user") A.zeniusUI()?.stopByUser(rec); } catch {}
+        for (const t of rec ? A.zenius().pages.tabsOf(rec) : []) win.gBrowser.removeTab(t, { animate: false });
+        await A.saveTasks();
+        g.setMode("chat");
+      }
+    `,
+      { id, name, run }
+    );
+    assert.deepEqual(out.order, { afterTasks: true, beforeArchived: true }, `External agents comes after the tasks' groups and before Archived`);
+    const theirs = out.closed.theirs;
+    assert.ok(theirs >= 3, `it holds this test's three tasks at least: ${theirs}`);
+    assert.deepEqual(
+      out.closed,
+      { label: "External agents", expanded: "false", tip: "Show the tasks external agents drive", count: theirs, rows: 0, theirs, mine: "done", r1: false, d1: false, n1: "needs", p1: "pinned" },
+      "folded as the drawer opens, with its count, and none of its rows; the user's own task in Done, theirs that needs the user in Needs you, and a pinned one in Pinned"
+    );
+    assert.equal(out.arrows.active, out.arrows.last, "the arrow keys go through the rows shown, none of a folded group's");
+    assert.deepEqual(
+      out.open,
+      { label: "External agents", expanded: "true", tip: "Hide the tasks external agents drive", count: theirs, rows: theirs, focused: true, r2BeforeR1: true, r1BeforeD1: true, runningFirst: true },
+      "its heading opens it, the focus staying there: the running ones first, newest first, then the ended, though d1 ended after both started"
+    );
+    assert.deepEqual(out.closedAgain, { expanded: "false", focused: true }, "and closes it");
+    assert.deepEqual(out.search, { group: "external", expanded: "true", disabled: true, r1: false }, "a search shows its matches there, its heading disabled");
+    assert.equal(out.cleared, "false", "an empty search leaves it as the user left it");
+    assert.deepEqual(out.shown, { expanded: "true", current: "true" }, "it opens on its own on the task the panel shows from there");
+    assert.deepEqual(out.own, { expanded: "false", r1: false }, "and not on the user's own task");
+    assert.deepEqual(
+      out.moved,
+      { before: { group: "pinned", expanded: "false" }, after: { group: "external", expanded: "true", current: "true" }, rendered: { again: true, expanded: "false", focused: true } },
+      "the shown task, unpinned while the drawer is open, opens it; the user's close then holds through a render, with the keys' focus on its heading"
+    );
+    assert.equal(out.chat, false, "from Chat there's no External agents: it's Work's");
+    assert.equal(out.chatSearch.group, "external", "a search from Chat finds theirs in External agents");
+    const order = out.chatSearch.heads;
+    assert.ok(order.includes("chats") && order.indexOf("external") < order.indexOf("chats"), `before the chats: ${order.join(", ")}`);
+  } finally {
+    await h.call("spaces.finish", { space: id, keep: [] }).catch(() => {});
+  }
 });
 
 test("leaving a task another agent drives, for '+ New task', a Work chat of the sidebar's or Chat, leaves none of its read-only view behind: its bar ('Finished just now'), source line, steps and live card go, and the question box and Send come back", async () => {
@@ -4912,7 +5119,7 @@ test("leaving a task another agent drives, for '+ New task', a Work chat of the 
   assert.deepEqual(out.chat, back, "in Chat");
 });
 
-test("end to end, on the core's real feed and the input layer's real steps: a task made over zenius's RPC with a source shows in the directory as driven from there, working on its last step, which its view lists; its hand-off moves it to Needs you with the agent's words, and its finish to Done as Finished", async () => {
+test("end to end, on the core's real feed and the input layer's real steps: a task made over zenius's RPC with a source shows in the directory's External agents as driven from there, working on its last step, which its view lists; its hand-off moves it to Needs you with the agent's words, and its finish back to External agents as Finished", async () => {
   const name = `UI external feed ${run}`;
   const { id } = await h.createSpace({ name, source: { terminal: "laptop/t5x", agent: "Claude Code" } });
   await h.call("page.goto", { space: id, page: "p1", url: `${www()}/zen-ux/hidden.html?feed` });
@@ -4929,9 +5136,14 @@ test("end to end, on the core's real feed and the input layer's real steps: a ta
       const drawer = V.drawer();
       const read = () => {
         const r = V.row("ext-" + arg.id);
-        return r ? { group: V.groupOf(r), src: r.querySelector(".asb-dir-src")?.textContent ?? null, status: r.querySelector(".asb-dir-rd")?.textContent ?? null } : null;
+        return r ? { group: V.groupOf(r), state: r.dataset.state, src: r.querySelector(".asb-dir-src")?.textContent ?? null, status: r.querySelector(".asb-dir-rd")?.textContent ?? null } : null;
       };
-      await S.until(() => read()?.group === arg.want, 10000);
+      // External agents is folded as the drawer opens: its heading opens it.
+      const heading = () => drawer?.querySelector('.asb-dir-fold[data-group="external"]');
+      await S.until(() => {
+        if (heading()?.getAttribute("aria-expanded") === "false") heading().click();
+        return read()?.state === arg.want;
+      }, 10000);
       const row = read();
       g.closeDirectory();
       return row;
@@ -4959,10 +5171,10 @@ test("end to end, on the core's real feed and the input layer's real steps: a ta
     const from = `From ${iso("Claude Code")} on ${iso("laptop/t5x")}`;
     // A navigation's step names the page's origin only (the input layer's ring).
     const open = `Open ${new URL(www()).origin}`;
-    assert.deepEqual(working, { group: "working", src: from, status: open });
+    assert.deepEqual(working, { group: "external", state: "working", src: from, status: open });
     assert.deepEqual(steps.at(-1), { outcome: "ok", text: open }, JSON.stringify(steps));
-    assert.deepEqual(needs, { group: "needs", src: from, status: "Log in to continue" });
-    assert.deepEqual(done, { group: "done", src: from, status: "Finished" });
+    assert.deepEqual(needs, { group: "needs", state: "needs", src: from, status: "Log in to continue" });
+    assert.deepEqual(done, { group: "external", state: "done", src: from, status: "Finished" });
   } finally {
     await chrome(`win.ucAgentSidebar.closeDirectory(); return true;`).catch(() => {});
   }

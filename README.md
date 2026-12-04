@@ -209,7 +209,9 @@ own tabs. **Take over** hands the page to you; the agent waits until you
 press **Resume agent**. When it needs you, for a captcha, a payment or a
 sign-in only you can finish, it hands the task to you with a message in the
 tab. The sidebar's task list shows every zen(ius) task, sorted into Needs
-you, Working and Done.
+you, Working and Done. The tasks another agent or a script drives, such
+as Claude Code in your terminal, go in External agents instead, collapsed
+until you open it; one that needs you stays in Needs you.
 
 **From Claude Code or Codex.** Ask in plain words and mention zen(ius):
 

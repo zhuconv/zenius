@@ -116,7 +116,7 @@ npx skills add zhuconv/zenius
 > 在 GitHub 上找出 star 最多的三个 Rust Web 框架，比较它们的最新版本
 ```
 
-Agent 会在 Agents Space 里打开自己的标签页，聊天里的每一步都是一行看得懂的文字：`Open github.com`、`Click "Search"`。聊天末尾有一张实时卡片，显示它正在操作的页面。**Watch** 会带你到那个标签页，看 Agent 的光标在干活，⌃Tab 再带你回到自己的标签页。**Take over** 把页面交给你，Agent 会一直等到你按下 **Resume agent**。需要你出手时，比如验证码、付款，或只有你能完成的登录，它会把任务交给你，并在标签页里留言说明。侧边栏的任务列表会显示所有 zen(ius) 任务，按 Needs you、Working 和 Done 分组。
+Agent 会在 Agents Space 里打开自己的标签页，聊天里的每一步都是一行看得懂的文字：`Open github.com`、`Click "Search"`。聊天末尾有一张实时卡片，显示它正在操作的页面。**Watch** 会带你到那个标签页，看 Agent 的光标在干活，⌃Tab 再带你回到自己的标签页。**Take over** 把页面交给你，Agent 会一直等到你按下 **Resume agent**。需要你出手时，比如验证码、付款，或只有你能完成的登录，它会把任务交给你，并在标签页里留言说明。侧边栏的任务列表会显示所有 zen(ius) 任务，按 Needs you、Working 和 Done 分组。其他 Agent（比如终端里的 Claude Code）或脚本驱动的任务则放在 External agents 里，默认折叠，点开才会列出；其中需要你处理的仍在 Needs you。
 
 **在 Claude Code 或 Codex 里。** 用平常的话提要求，并提到 zen(ius)：
 

@@ -236,7 +236,9 @@ details.
   binds a chat to a zenius task instead of a tab. The agent works in a task
   of its own in the Agents Space, and the chat follows that task's tabs and
   hand-offs. The address bar's '>' row and `+ New task` start one. The
-  directory beside the sidebar lists the tasks: Needs you, Working, Done.
+  directory beside the sidebar lists the tasks: Needs you, Working, Done,
+  and, folded, External agents, the tasks another agent or a script
+  drives.
 - **The sidebar's agents get the browser and nothing else.** A Chat session
   answers from the page's text, and from zenius's own docs, such as what an
   error means. A Work session's tools are zenius's browser

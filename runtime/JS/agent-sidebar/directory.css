@@ -169,10 +169,13 @@
   padding: 8px 4px 2px;
 }
 
-/* Archived (AgentService.archivedTasks): the last group, under a line. Its
-   heading opens and closes it, with a chevron and the count; its rows read
-   quieter than the list's. Under .asb-dir, to outweigh its button rule. */
-.asb-dir .asb-dir-archived {
+/* A folded group (directory.sys.mjs's FOLDS): External agents, the tasks
+   another agent or a script drives, after Done, and Archived
+   (AgentService.archivedTasks), the last group. Each is under a line, and
+   its heading opens and closes it, with a chevron and the count. Archived's
+   rows read quieter than the list's. Under .asb-dir, to outweigh its button
+   rule. */
+.asb-dir .asb-dir-fold {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -190,15 +193,15 @@
   cursor: pointer;
 }
 
-.asb-dir-archived:hover:not(:disabled) {
+.asb-dir-fold:hover:not(:disabled) {
   color: var(--asb-fg) !important;
 }
 
-.asb-dir .asb-dir-archived:disabled {
+.asb-dir .asb-dir-fold:disabled {
   cursor: default;
 }
 
-.asb-dir-archived:focus-visible {
+.asb-dir-fold:focus-visible {
   outline: 2px solid AccentColor;
   outline-offset: -1px;
   border-radius: 6px;
@@ -213,11 +216,11 @@
   transition: transform 120ms;
 }
 
-.asb-dir-archived[aria-expanded="true"] .asb-dir-chevron {
+.asb-dir-fold[aria-expanded="true"] .asb-dir-chevron {
   transform: rotate(90deg);
 }
 
-.asb-dir-archived[aria-expanded="true"] .asb-dir-chevron:dir(rtl) {
+.asb-dir-fold[aria-expanded="true"] .asb-dir-chevron:dir(rtl) {
   transform: rotate(-90deg);
 }
 
