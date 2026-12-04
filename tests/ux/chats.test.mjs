@@ -952,6 +952,8 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
       title: v.drawer()?.querySelector(".asb-dir-title")?.textContent ?? null,
       label: v.drawer()?.querySelector(".asb-dir")?.getAttribute("aria-label") ?? null,
       search: field(v)?.placeholder ?? null,
+      button: v.drawer()?.querySelector(".asb-dir-new")?.textContent ?? null,
+      tip: v.drawer()?.querySelector(".asb-dir-new")?.title ?? null,
     });
     const more = (v = V) => v.drawer()?.querySelector(".asb-dir-more")?.textContent ?? null;
     // The rows marked as the selected tab's chat.
@@ -1306,16 +1308,20 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
   const c = `${www()}/chat/findc-${run}.html`;
   assert.deepEqual(
     out.empty,
-    { text: "No chats yet. Ask about a page, or start a task with + New task.", rows: [], heads: [], quiet: "done" },
+    { text: "No chats yet. Ask about a page to start one.", rows: [], heads: [], quiet: "done" },
     "with no chat and no task pinned or waiting, Chat's drawer lists nothing and says so, a done task being Work's"
   );
   assert.equal(out.asks, "needs", "the task that asks needs the user");
   assert.deepEqual(out.pinned, { at: true, state: "done" }, "the pinned task is done, and pinned");
-  assert.deepEqual(out.work, { title: "Work", label: "Tasks", search: "Search tasks", rows: 0, heads: [], tasks: ["done", "archived"] }, "from Work mode the drawer is the tasks', Done and Archived too, with no chat but a search's");
   assert.deepEqual(
-    { title: out.chat.title, label: out.chat.label, search: out.chat.search },
-    { title: "Chat", label: "Chats and tasks", search: "Search chats and tasks" },
-    "from Chat mode, the chats' and the tasks'"
+    out.work,
+    { title: "Work", label: "Tasks", search: "Search tasks", button: "+ New task", tip: "A new task for the agent", rows: 0, heads: [], tasks: ["done", "archived"] },
+    "from Work mode the drawer is the tasks', Done and Archived too, with no chat but a search's"
+  );
+  assert.deepEqual(
+    { title: out.chat.title, label: out.chat.label, search: out.chat.search, button: out.chat.button, tip: out.chat.tip },
+    { title: "Chat", label: "Chats and tasks", search: "Search chats and tasks", button: "+ New chat", tip: "New chat for this tab" },
+    "from Chat mode, the chats' and the tasks', and its button starts a chat"
   );
   const needs = out.chat.heads.indexOf("needs");
   assert.ok(needs >= 0 && out.chat.heads[needs + 1] === "recent", `Recent chats comes right after Needs you: ${out.chat.heads}`);
@@ -1357,7 +1363,11 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
   assert.deepEqual(out.title, [out.x], "by a page's title");
   assert.deepEqual(out.address, [out.y], "by a page's address");
   assert.deepEqual(out.nothing, []);
-  assert.deepEqual(out.privateBlank, { title: "Work", label: "Tasks", search: "Search tasks", dir: "All tasks", rows: 0, heads: [] }, "a private window's drawer is the tasks', from Chat mode too");
+  assert.deepEqual(
+    out.privateBlank,
+    { title: "Work", label: "Tasks", search: "Search tasks", button: "+ New task", tip: "A new task for the agent", dir: "All tasks", rows: 0, heads: [] },
+    "a private window's drawer is the tasks', from Chat mode too"
+  );
   assert.deepEqual(out.private, { task: true, rows: 0, group: false }, "and its search lists no chat");
   assert.equal(out.active, true, "the arrow keys reach a chat's row");
   assert.deepEqual(out.opened, { page: true, uid: true, thread: out.xThread, value: true, mode: "chat", closed: true }, "Enter brings it back on a new tab on its newest question's page");
@@ -1368,6 +1378,71 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
   assert.deepEqual(out.space, { space: true, selected: true, uid: true, mode: "chat", tabs: true, copies: 1 }, "the row of a chat a tab in another Space shows brings that Space, on that tab, with no copy");
   assert.deepEqual(out.farRow, { listed: true, current: null }, "a chat another window's tab shows is listed, not marked");
   assert.deepEqual(out.far, { selected: true, mode: "chat", panel: true, tabs: true, uid: true, here: true }, "its row selects that tab in its window, in Chat beside the panel, and makes no copy");
+});
+
+test("from Chat, the directory's button is '+ New chat', 'New chat for this tab': it starts the selected tab's chat over as More > New does, the old chat kept, in Recent chats, and the panel on the tab's empty chat, still in Chat, with the cursor in the box; from Work the button is '+ New task', which starts a task", async () => {
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("chat");
+    const doc = V.pdoc();
+    const button = () => V.drawer()?.querySelector(".asb-dir-new") ?? null;
+    const look = () => ({ text: button()?.textContent ?? null, tip: button()?.title ?? null });
+    const title = () => V.drawer()?.querySelector(".asb-dir-title")?.textContent ?? null;
+    const res = {};
+    const tab = await openTab(arg.a);
+    const chats = [];
+    let draft = null;
+    try {
+      const conv = await ask(tab, "NEWCHAT-" + arg.run);
+      const before = conv.uid;
+      chats.push(before);
+      res.asked = conv.messages.length > 0;
+      await V.openDirectory();
+      await S.until(() => title() === "Chat" && button(), 3000);
+      res.chat = look();
+      button().click();
+      await S.until(() => !g.directoryOpen && g.conversationFor(tab).uid !== before, 5000);
+      const now = g.conversationFor(tab);
+      chats.push(now.uid);
+      res.after = {
+        mode: g.mode,
+        same: now === conv,
+        messages: now.messages.length,
+        kept: A.savedChats.has(before) && !A.liveChats.has(before),
+        focused: doc.activeElement === doc.getElementById("input"),
+      };
+      await V.openDirectory();
+      await S.until(() => V.drawer()?.querySelector('.asb-dir-row[data-chat="' + before + '"]'), 3000);
+      res.recent = !!V.drawer()?.querySelector('.asb-dir-row[data-chat="' + before + '"]');
+      g.closeDirectory();
+      // From Work, a task.
+      g.setMode("work");
+      await V.openDirectory();
+      await S.until(() => title() === "Work" && button(), 3000);
+      res.work = look();
+      button().click();
+      await S.until(() => !g.directoryOpen && g.mode === "work" && g.currentTask?.task?.state === "new", 5000);
+      draft = g.currentTask;
+      res.workAfter = { mode: g.mode, state: draft?.task?.state ?? null, messages: draft?.messages.length ?? null };
+      return res;
+    } finally {
+      g.closeDirectory();
+      g.setMode("chat");
+      if (draft && !draft.messages.length) A.removeTask(draft);
+      win.gBrowser.removeTab(tab, { animate: false });
+      for (const uid of chats) A.savedChats.delete(uid);
+      await A.saveChats();
+    }
+  `,
+    { a: `${www()}/chat/newchat-${run}.html`, run }
+  );
+  assert.equal(out.asked, true, "the tab's chat has a question");
+  assert.deepEqual(out.chat, { text: "+ New chat", tip: "New chat for this tab" }, "from Chat, '+ New chat'");
+  assert.deepEqual(out.after, { mode: "chat", same: true, messages: 0, kept: true, focused: true }, "it starts the tab's chat over, in Chat, the old thread kept, the cursor in the box");
+  assert.equal(out.recent, true, "the old chat is in Recent chats");
+  assert.deepEqual(out.work, { text: "+ New task", tip: "A new task for the agent" }, "from Work, '+ New task'");
+  assert.deepEqual(out.workAfter, { mode: "work", state: "new", messages: 0 }, "which starts a task in Work mode");
 });
 
 test("a chat asked on more than one page has a chip under its row for each, by its whole URL, its newest five in the order first asked: an arrow and the page's title, else its address (never a title that is the address), with both as its tooltip; a chip brings the chat back on that question's page, a local file's too, and takes the tab that shows the chat there, the chat with it; a tab that keeps the chat, restored at the start and not shown since, goes to the chip's page once its restore is done; a chat on local files alone comes back on an empty tab from its row; a page of another scheme has no chip and opens nothing", async () => {

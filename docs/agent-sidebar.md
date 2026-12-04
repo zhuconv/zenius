@@ -586,6 +586,7 @@ toolbar isn't visible, such as a site's sign-in window, has no sidebar):
 | `mode`, `setMode("chat"\|"work")` | Which chat the panel shows |
 | `showTask(uid)` | Work mode on a task (a conversation works too) |
 | `newTask()` | Work mode on a new task, ready to type |
+| `newChat()` | Chat mode on the selected tab's chat, started over as More > New does (its thread stays saved, except in a private window, which keeps no chats), ready to type |
 | `toggleDirectory()`, `closeDirectory()`, `directoryOpen` | The directory |
 | `watch(uid, { tab })` | Watch a task (on `tab`, one of its tabs, if given) with zenius's `ZeniusUI.watch`; resolves to whether the window shows it. Watching another task keeps the way back |
 | `stopWatching({ back = true })` | End the watch; with `back`, return to the user's Space and tab. Resolves to whether a watch ended |
@@ -813,9 +814,10 @@ The directory (in browser.xhtml, so prefixed):
 |---|---|
 | `#zenius-sidebar-directory` | Its layer; hidden while closed |
 | `.asb-dir`, `.open`, `data-side="left"\|"right"` | The drawer; the side it comes out on |
-| `.asb-dir-group[data-group="pinned"\|"needs"\|"working"\|"done"]` | Group headings; Pinned's rows have `data-pinned="true"`. From Chat mode with no query, only Pinned and Needs you: Working, Done, External agents and Archived are Work's, and a search's. With nothing to list there, `.asb-dir-empty` says "No chats yet. Ask about a page, or start a task with + New task." |
+| `.asb-dir-group[data-group="pinned"\|"needs"\|"working"\|"done"]` | Group headings; Pinned's rows have `data-pinned="true"`. From Chat mode with no query, only Pinned and Needs you: Working, Done, External agents and Archived are Work's, and a search's. With nothing to list there, `.asb-dir-empty` says "No chats yet. Ask about a page to start one." |
 | `button.asb-dir-group.asb-dir-fold[data-group][aria-expanded]` > `.asb-dir-chevron`, `.asb-dir-label`, `.asb-dir-count` | A folded group's heading: it opens and closes the group, collapsed each time the directory opens, with its count; disabled while a search shows its matches. `.asb-dir-external[data-group="external"]`: External agents, after Done, the tasks another agent or a script drives that don't need the user and aren't pinned (`data-external="true"` rows), the running ones first. `.asb-dir-archived[data-group="archived"]`: Archived, last; its rows have `data-archived="true"` |
 | `.asb-dir-title` | "Chat" when the directory opened from Chat mode in a window that keeps chats, else "Work"; the drawer's `aria-label` and the search's placeholder follow ("Chats and tasks", "Search chats and tasks"; else "Tasks", "Search tasks") |
+| `.asb-dir-new[data-mode="work"\|"chat"]` | The button at the top: "+ New task" ("A new task for the agent"), Work mode on a new task; where the title is "Chat", "+ New chat" ("New chat for this tab"), the selected tab's chat started over as the panel's More > New does |
 | `.asb-dir-row[data-task="<uid>"][data-state]` | A task; `data-current="true"` on the one the panel shows, whose tabs are `.asb-dir-tab` |
 | `.asb-dir-group[data-group="recent"]`, `.asb-dir-more` | "Recent chats", in Chat mode while the search is empty, after Pinned and Needs you: the newest 5 chats, then "N more chats. Search to find them." |
 | `.asb-dir-group[data-group="chats"]` | "Chats", while the search has a query, in either mode, before Archived |
@@ -903,8 +905,9 @@ token and shows no row.
     sources, never one only in the old thread: an earlier answer may carry
     a link a page planted.
   - Closing a tab ends its chat's session, as before, and its thread stays
-    saved. New chat, or another agent, starts a new chat, and the old
-    thread stays saved too.
+    saved. New chat (the panel's More > New, or '+ New chat' in Chat's
+    directory), or another agent, starts a new chat, and the old thread
+    stays saved too.
   - A private window's chats are never saved, its tabs get no value, and
     no saved chat comes into a private window.
   - The prune (`keptChats`): a chat unused for 30 days goes, unless a tab

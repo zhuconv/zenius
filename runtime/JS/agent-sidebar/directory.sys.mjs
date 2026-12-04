@@ -14,8 +14,9 @@
  * task the sidebar shows is in it, as the drawer opens or as the task moves
  * there; a search shows their matches there too. The current task is
  * expanded to its tabs in the Agents space. '+ New task' and a search field
- * are at the top. A click on a row shows that task in the sidebar; a click
- * outside, or Esc, closes the drawer.
+ * are at the top; from Chat the button is '+ New chat', which starts the
+ * selected tab's chat over. A click on a row shows that task in the sidebar;
+ * a click outside, or Esc, closes the drawer.
  *
  * Chats (the glue's chats, in a window whose chats are kept): opened from
  * Chat mode, the drawer is "Chat", and Recent chats, the newest
@@ -214,8 +215,14 @@ export class Directory {
       true
     );
     listen(this.newButton, "click", () => {
+      // What its label says, as the last render set it.
+      const chat = this.newButton.dataset.mode === "chat";
       this.close();
-      this.glue.newTask();
+      if (chat) {
+        this.glue.newChat();
+      } else {
+        this.glue.newTask();
+      }
     });
     listen(this.input, "input", () => {
       this.active = null;
@@ -673,6 +680,12 @@ export class Directory {
     const what = chatMode ? "Chats and tasks" : "Tasks";
     const search = chatMode ? "Search chats and tasks" : "Search tasks";
     this.title.textContent = chatMode ? "Chat" : "Work";
+    // From Chat, the button starts the selected tab's chat over, as the
+    // panel's More > New does: a chat is the tab's, so there's no other to
+    // start. From Work, a task.
+    this.newButton.dataset.mode = chatMode ? "chat" : "work";
+    this.newButton.textContent = chatMode ? "+ New chat" : "+ New task";
+    this.newButton.title = chatMode ? "New chat for this tab" : "A new task for the agent";
     this.drawer.setAttribute("aria-label", what);
     this.list.setAttribute("aria-label", what);
     this.input.placeholder = search;
@@ -719,7 +732,7 @@ export class Directory {
       let empty;
       if (chatMode) {
         // With no query, Working, Done, External agents and Archived are Work's: there may be tasks, but none here.
-        empty = searching ? "No chat or task matches." : "No chats yet. Ask about a page, or start a task with + New task.";
+        empty = searching ? "No chat or task matches." : "No chats yet. Ask about a page to start one.";
       } else {
         empty = searching ? "No task matches." : "No tasks yet. Start one with + New task, or type > and the task in the address bar.";
       }
@@ -867,7 +880,7 @@ export class Directory {
     const uids = this.rowKeys();
     if (event.key === "Enter") {
       const uid = this.active ?? (this.input.value.trim() ? uids[0] : null);
-      // A button's Enter is its own: '+ New task', a folded group's heading.
+      // A button's Enter is its own: '+ New task' or '+ New chat', a folded group's heading.
       if (uid && event.target.localName !== "button") {
         event.preventDefault();
         if (uid.startsWith(CHAT_KEY)) {

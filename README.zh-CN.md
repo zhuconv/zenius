@@ -110,7 +110,7 @@ npx skills add zhuconv/zenius
 
 ### 2. 跑第一个任务
 
-**在 Zen 的侧边栏里。** 按 ⌘⇧A（Linux 上是 Ctrl+Shift+A）打开 Agent 侧边栏。它运行的是你已经装好的 Claude Code、Codex 或 Gemini，所以请先像在终端里一样登录其中一个。点 **+ New task**，或者在地址栏输入 `>` 再写上你的任务，例如：
+**在 Zen 的侧边栏里。** 按 ⌘⇧A（Linux 上是 Ctrl+Shift+A）打开 Agent 侧边栏。它运行的是你已经装好的 Claude Code、Codex 或 Gemini，所以请先像在终端里一样登录其中一个。切到 **Work** 再点 **+ New task**，或者在地址栏输入 `>` 再写上你的任务，例如：
 
 ```
 > 在 GitHub 上找出 star 最多的三个 Rust Web 框架，比较它们的最新版本

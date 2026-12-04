@@ -2192,14 +2192,22 @@ els.menu.addEventListener("keydown", event => {
     items[next]?.focus();
   }
 });
-els.newChat.addEventListener("click", () => {
-  closeMenu();
+/**
+ * New chat for this tab, from the menu's New or Chat's directory: the tab's
+ * chat starts over, its thread kept as an earlier chat (AgentService.reset),
+ * and the cursor goes in the empty box.
+ */
+function startChatOver() {
   if (conv && conv.kind !== "work") {
     AgentService.reset(conv);
     els.input.value = "";
     autoGrow();
     els.input.focus();
   }
+}
+els.newChat.addEventListener("click", () => {
+  closeMenu();
+  startChatOver();
 });
 els.newTask.addEventListener("click", () => {
   closeMenu();
@@ -3603,6 +3611,11 @@ const api = {
   focus() {
     glue.releaseAddressBar?.();
     els.input.focus();
+  },
+  /** Chat's directory's '+ New chat': the tab's chat starts over, as the menu's New does. */
+  newChat() {
+    glue.releaseAddressBar?.();
+    startChatOver();
   },
   /** The window started or stopped watching a task (the live card's Watch says Back). */
   watchChanged() {

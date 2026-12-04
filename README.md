@@ -194,8 +194,8 @@ allows.
 
 **In Zen's sidebar.** Press ⌘⇧A (Ctrl+Shift+A on Linux) to open the agent
 sidebar. It runs the Claude Code, Codex or Gemini you've installed, so
-sign in to one first, as in a terminal. Choose **+ New task**, or type
-`>` and your task in the address bar, for example:
+sign in to one first, as in a terminal. Switch it to **Work** and choose
+**+ New task**, or type `>` and your task in the address bar, for example:
 
 ```
 > Find the three most-starred Rust web frameworks on GitHub and compare their latest releases

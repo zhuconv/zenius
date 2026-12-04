@@ -631,6 +631,17 @@
       return true;
     }
 
+    /**
+     * '+ New chat', Chat's directory's: Chat mode on the selected tab's chat,
+     * started over as the panel's More > New does, ready to type.
+     */
+    async function newChat() {
+      if (mode !== "chat") {
+        setMode("chat");
+      }
+      (await openPanel()).newChat();
+    }
+
     /** '+ New task': Work mode on a new task, ready to type. */
     async function newTask() {
       const conv = newDraft();
@@ -1303,6 +1314,7 @@
       openTask,
       openChatOfSpace,
       newTask,
+      newChat,
       startWorkChat,
       watch,
       stopWatching,
