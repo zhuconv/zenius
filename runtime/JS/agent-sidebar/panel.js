@@ -15,7 +15,7 @@ import { copyText, extensionFor, fileName, saveText } from "./saving.mjs";
 import { mountFeedback } from "./feedback.mjs";
 import { isolated, setLabelled } from "./labels.mjs";
 
-const { AgentService, USER_SEND, editLossText, isCredentialAsk, MODEL_OPTION, EFFORT_OPTIONS, optionValues, concreteModel, modelGeneration, newestModels, STATE_LABELS, age, ago, pageAddress, pageTitle, remoteSource, remoteEnd, accountsLeftLine, taskName, SCRIPT_LINES_FIRST } = ChromeUtils.importESModule(
+const { AgentService, USER_SEND, editLossText, isCredentialAsk, MODEL_OPTION, EFFORT_OPTIONS, optionValues, concreteModel, modelGeneration, newestModels, STATE_LABELS, age, ago, pageAddress, pageTitle, remoteSource, remoteEnd, accountsLeftLine, ownTaskName, taskName, taskTip, SCRIPT_LINES_FIRST } = ChromeUtils.importESModule(
   new URL("AgentService.sys.mjs", import.meta.url).href
 );
 const { ENDED_TEXT, replyLine, sourceParts } = ChromeUtils.importESModule(new URL("external.sys.mjs", import.meta.url).href);
@@ -141,7 +141,7 @@ const els = {
 let conv = null;
 let unsubscribe = null;
 let editing = null; // the question being edited: { message, el }
-let renaming = null; // the task whose name the header edits: { conv, field } (startRename)
+let renaming = null; // the task whose name the header edits: { conv, field, start }, start being the name it began with (startRename)
 let waitingFor = null; // the conversation whose files are still being read for a send
 // A self-check window's panel lists and counts its own tasks alone, and has
 // no agent to pick (glue.scope; selfcheck.sys.mjs). A browser window's has none.
@@ -2126,7 +2126,9 @@ function renderBinding() {
       // Another chat shows: what the field said stays, as after a click outside.
       endRename({ keep: true, render: false });
       els.title.textContent = name;
-      els.title.title = state === "new" ? name : `${name}\n${STATE_LABELS[state]} · ${age(since)}${text ? `: ${text}` : ""}`;
+      // With the first question whole where the name isn't it (taskTip).
+      const tip = taskTip(conv) || name;
+      els.title.title = state === "new" ? tip : `${tip}\n${STATE_LABELS[state]} · ${age(since)}${text ? `: ${text}` : ""}`;
     }
   } else {
     endRename({ keep: true, render: false });
@@ -2345,8 +2347,9 @@ els.unarchive.addEventListener("click", unarchive);
 // --- Renaming a task ---------------------------------------------------------
 // More's Rename task, or a double-click on the header's name, turns the name
 // into a field. Enter, or a click outside, keeps what it says, and an empty
-// one gives the task its own title back (AgentService.renameTask); Esc
-// leaves the name as it was. A task another program drives keeps its name.
+// one gives the task its own name back (AgentService.renameTask,
+// ownTaskName); Esc leaves the name as it was. A task another program
+// drives keeps its name.
 
 function renamable() {
   return conv?.kind === "work" && !conv.external;
@@ -2360,10 +2363,10 @@ function startRename() {
   const field = document.createElement("input");
   field.type = "text";
   field.value = taskName(conv);
-  // The task's own title: what an empty name goes back to.
-  field.placeholder = conv.title || "New task";
+  // The task's own name: what an empty name goes back to.
+  field.placeholder = ownTaskName(conv) || "New task";
   field.setAttribute("aria-label", "Task name");
-  renaming = { conv, field };
+  renaming = { conv, field, start: field.value };
   els.title.title = "";
   els.title.replaceChildren(field);
   field.addEventListener("keydown", event => {
@@ -2388,14 +2391,19 @@ function startRename() {
   field.select();
 }
 
-/** The header's name again, the field's words kept if `keep`. */
+/**
+ * The header's name again, the field's words kept if `keep`. A name left as
+ * it was renames nothing, as in All tasks: it would make the name it shows
+ * the user's own, which the agent's title for the session, coming later,
+ * would never change, and a question cut short would keep its "…".
+ */
 function endRename({ keep = false, render = true } = {}) {
   const edit = renaming;
   if (!edit) {
     return;
   }
   renaming = null;
-  if (keep) {
+  if (keep && edit.field.value !== edit.start) {
     AgentService.renameTask(edit.conv, edit.field.value);
   }
   if (render) {

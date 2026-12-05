@@ -36,7 +36,7 @@ Each call's timeout option sets its own.
 
 - read_page returns at most 60,000 characters: read a part with root: ref=N.
 - evaluate returns at most 20,000 characters.
-- open names the task in at most 80 characters.
+- open names the task in at most 80 characters. The user reads the name in their task lists: give it two to four words in their language.
 - wait: 10 s unless its seconds says otherwise, at most 50 s. With user: true, 50 s, at most 600 s.
 - report_problem answers within 50 s, unless its wait asks for longer: at most 600 s.
 - script: 50 s unless its seconds says otherwise, at most 600 s. At its limit its call ends with the output so far, and its later calls fail.

@@ -27,7 +27,7 @@
  */
 
 import { setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { AgentService, SELF_CHECK_HARNESS } from "./AgentService.sys.mjs";
+import { AgentService, SELF_CHECK_HARNESS, taskName } from "./AgentService.sys.mjs";
 import { Directory } from "./directory.sys.mjs";
 import { sidebarView, stopIfAborted, waitFor } from "./sidebarview.sys.mjs";
 
@@ -578,7 +578,9 @@ async function archiveCheck(t) {
     t.must(conv, "the menu check's task");
     t.state.menuTask = conv.uid;
     t.glue.showTask(conv);
-    await t.until(() => t.$("title").textContent === conv.title, "the task in the panel");
+    // The header shows the task's name, which isn't its question as asked
+    // (FIRST's period goes).
+    await t.until(() => t.$("title").textContent === taskName(conv), "the task in the panel");
     // Archive's tooltip is checked by its text, with no shot of its own. A
     // native tooltip is drawn outside the window, so no capture shows it,
     // and the open menu would only repeat the menu check's shot.
@@ -588,7 +590,7 @@ async function archiveCheck(t) {
     await t.until(() => conv.archivedAt && t.glue.currentTask !== conv, "the task archived");
     const next = AgentService.taskList(t.scope)[0];
     t.must(t.glue.currentTask === next, "the panel on the newest of the other tasks");
-    await t.until(() => t.$("title").textContent === next.title, "the newest other task in the panel");
+    await t.until(() => t.$("title").textContent === taskName(next), "the newest other task in the panel");
     return t.panelRect();
   });
   await t.step("group", async () => {

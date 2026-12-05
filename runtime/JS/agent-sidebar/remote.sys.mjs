@@ -188,7 +188,9 @@ export function remoteStatus(conv, { answer = true } = {}) {
     ...(r.requestId ? { requestId: r.requestId } : {}),
     state: now.state,
     source: sourceOf(r),
-    // The user's name for the task, if they gave one (AgentService.taskName).
+    // The user's name for the task if they gave one, else its own title,
+    // whole: the caller reads neither the agent's title for the session nor
+    // the short name the sidebar shows (AgentService.taskName).
     title: conv.userTitle || conv.title || "Task",
     harness: conv.harness,
     turn: now.turn ?? 0,

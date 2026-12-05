@@ -79,7 +79,7 @@ const shim = join(root, "shim");
 const launcherDir = join(root, "bin");
 
 /** Task spaces the examples name themselves: no sweep matches them. */
-const NAMED = ["inspect example page", "descriptive goal name"];
+const NAMED = ["inspect example page", "Tokyo flights"];
 
 before(() => {
   for (const dir of [work, files, shim]) mkdirSync(dir, { recursive: true });

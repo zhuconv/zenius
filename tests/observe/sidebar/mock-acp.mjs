@@ -22,8 +22,11 @@
 // before it asks. MODE:<id> in a prompt switches the session's mode before
 // the answer, as agy would tell its client. READ:<name> reads a file of the
 // session's folder as agy's read_file shows it, titled by its path from the
-// process's folder. agy's own arguments follow --gemini, as a wrapper named
-// agy passes them.
+// process's folder. TITLE:<words> (up to a full stop) titles the session as
+// agy titles its conversations itself: session/list has the title, newest
+// session first (MOCK_AGY_LIST_PAGE a page, else 50), and no
+// session_info_update says so. agy's own arguments follow --gemini, as a
+// wrapper named agy passes them.
 //   node mock-acp.mjs LOG [--no-close] [--gemini ...agy's arguments]
 import { appendFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -36,6 +39,7 @@ const MODES = ["default", "accept-edits", "auto", "plan"];
 const modes = new Map(); // each session's mode, for --gemini
 const picked = new Map(); // "<session> <option>" -> its value, for --gemini
 const folders = new Map(); // each session's cwd, for --gemini's READ
+const titles = new Map(); // each session's title, for --gemini's session/list
 const log = entry => appendFileSync(LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 
@@ -112,6 +116,10 @@ async function prompt(id, params) {
   if (wanted) {
     const result = await ask(params.sessionId, wanted[1]);
     reply = `permission outcome: ${JSON.stringify(result?.outcome ?? null)}`;
+  }
+  const title = GEMINI ? /\bTITLE:([^.]+)/.exec(text) : null;
+  if (title) {
+    titles.set(params.sessionId, title[1].trim());
   }
   const read = GEMINI ? /\bREAD:(\S+)/.exec(text) : null;
   if (read) {
@@ -228,6 +236,18 @@ createInterface({ input: process.stdin }).on("line", line => {
       break;
     case "session/prompt":
       prompt(message.id, message.params);
+      break;
+    case "session/list":
+      if (!GEMINI) {
+        send({ id: message.id, error: { code: -32601, message: `${message.method} isn't mocked` } });
+      } else {
+        // agy's undeclared session/list: its sessions, newest first, a page at a time.
+        const size = Number(process.env.MOCK_AGY_LIST_PAGE) || 50;
+        const from = Number(/^p(\d+)$/.exec(message.params?.cursor ?? "")?.[1] ?? 0);
+        const all = [...folders.keys()].reverse();
+        const sessions = all.slice(from, from + size).map(sessionId => ({ sessionId, cwd: folders.get(sessionId), title: titles.get(sessionId) ?? null }));
+        answer(message.id, { sessions, ...(from + size < all.length ? { nextCursor: `p${from + size}` } : {}) });
+      }
       break;
     case "session/close":
     case "session/cancel":

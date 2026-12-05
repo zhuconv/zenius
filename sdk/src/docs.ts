@@ -339,7 +339,7 @@ function limitsBody(): string {
     "",
     `- read_page returns at most ${MAX_SNAPSHOT_CHARS.toLocaleString("en-US")} characters: read a part with root: ref=N.`,
     `- evaluate returns at most ${MAX_RESULT_CHARS.toLocaleString("en-US")} characters.`,
-    `- open names the task in at most ${TASK_NAME_MAX} characters.`,
+    `- open names the task in at most ${TASK_NAME_MAX} characters. The user reads the name in their task lists: give it two to four words in their language.`,
     `- wait: ${WAIT_DEFAULT_S} s unless its seconds says otherwise, at most ${WAIT_MAX_S} s. With user: true, ${WAIT_USER_DEFAULT_S} s, at most ${WAIT_USER_MAX_S} s.`,
     `- report_problem answers within ${REPORT_CALL_S} s, unless its wait asks for longer: at most ${WAIT_USER_MAX_S} s.`,
     `- script: ${SCRIPT_DEFAULT_S} s unless its seconds says otherwise, at most ${SCRIPT_MAX_S} s. At its limit its call ends with the output so far, and its later calls fail.`,

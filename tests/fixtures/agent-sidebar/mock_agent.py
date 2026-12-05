@@ -143,6 +143,11 @@ Prompts are answered according to a keyword in the prompt text:
               MCP call, then its answer. Only the question's own line
               counts, so a task that carries the chat doesn't offer again
   QUESTION    (the sidebar) an answer that ends with a question
+  TITLE:<title>  (the sidebar) with any other keyword: the agent's title for
+              its session, the rest of the line, as claude-agent-acp sends
+              Claude Code's (session_info_update), before the answer
+  AFTERTITLE:<title>  (the sidebar) the same once the turn has ended, as
+              codex-acp sends Codex's after the first turn
   CHOICES     (the sidebar) a question, its choices as a numbered list, then
               a closing line over 80 characters (the eval harness's retake,
               2026-11-22, word for word)
@@ -809,6 +814,9 @@ def prompt(request):
     steers.pop(session, None)
     running.add(session)
     stop = "end_turn"
+    title = re.search(r"(?:^|\s)TITLE:([^\n]*)", text)
+    if title:
+        update(session, {"sessionUpdate": "session_info_update", "title": title.group(1).strip()})
     if "CRASH" in text:
         os._exit(3)
     elif "THINKTITLES" in text:
@@ -1097,6 +1105,11 @@ def prompt(request):
         say(session, f"Echo: {question} | resources={len(resources)} | model={state['model']} effort={state['effort']}{extra}")
     running.discard(session)
     send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": stop}})
+    after = re.search(r"AFTERTITLE:([^\n]*)", text)
+    if after:
+        # After the client has seen the turn end, as Codex's title comes.
+        time.sleep(0.5)
+        update(session, {"sessionUpdate": "session_info_update", "title": after.group(1).strip()})
 
 
 load_histories()

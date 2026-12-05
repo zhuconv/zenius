@@ -391,7 +391,8 @@ test("Continue in Work: a new task's draft in Work, the question in its box and 
   assert.equal(next?.session, firstPrompt.session, "the second question goes on in the task's session");
   assert.ok(!next.text.includes(TAG), "the second question doesn't carry the chat again");
   assert.deepEqual(out.note, {
-    text: "Continued in Work: Book it for Friday WORKQ-" + run + "Open task",
+    // The task's name, as its row shows it: its question cut at a word.
+    text: "Continued in Work: Book it for Friday…Open task",
     notes: [{ text: "Continued in Work", task: true }],
     last: true,
   });

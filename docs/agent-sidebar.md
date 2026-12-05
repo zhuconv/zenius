@@ -32,6 +32,38 @@ tests in the same commit.
   server gets it from `CODEX_CONFIG`, so each Codex Work chat has a codex-acp
   process of its own, and one from before the chat's task is replaced
   before the chat's next session.
+  - A task's name, in the header, the directory and its search, the panel's
+    notes and the file names of what the user saves from it: the user's own
+    (Rename, below); else the name the agent gave its zenius task, which the
+    Agents space and the task's tabs' tags show too, or for a task another
+    program drives, the name its program gave; else the agent's own title for
+    its session; else its first question cut short (`shortName`). The agents
+    title their sessions themselves, in the language of the first question,
+    and say so over ACP (`session_info_update`): Claude Code's title comes a
+    few seconds into the first turn, Codex's once that turn has ended, and
+    agy's from its session list (`session/list`), which the sidebar reads as
+    each of agy's turns ends. The title is saved with the task or the chat
+    (`sessionTitle`), and a chat that starts over drops it. It is only a
+    name: it never links a chat to a zenius task nor renames one. The
+    agent makes it from the question's text, which can hold the user's
+    selection or an earlier chat, so a page's words can reach it as they
+    can reach an answer; it shows on one line, at most 80 characters. A
+    title that is only a question the user asked, whole or cut with an
+    ellipsis, as Claude Code's is when it can't make one, names nothing
+    (`questionAgain`). A question cut short
+    is its first line's first sentence, at most 28 columns wide (a CJK or
+    other wide character takes two), cut at a clause's end (a CJK clause
+    mark, or a comma, semicolon or colon before a space), else at a word's,
+    with "…" (`shortName`); a task keeps its first question as asked, line
+    breaks and all, its first 400 characters, with it in the tasks file
+    (`question`). The name's tooltip has the first question, its first 200
+    characters on one line, after the name when the name is another
+    (`taskTip`), and the directory's search reads it too. An
+    external agent names its zenius task itself: open's `task` asks for two
+    to four words in the user's language, and the skill's `taskSpace`
+    example names one so. An agent reads these words as its session starts,
+    or as it runs `zenius skill`: one that read them before an update names
+    its tasks as the older words asked.
   - The header's ⋯ menu is short, so it reads at a glance: New,
     Rename, Archive, and Close with its key, ⌘⇧A, each with a tooltip that
     says what it does. New is the mode's: a new chat for this tab in Chat,
@@ -40,11 +72,14 @@ tests in the same commit.
   - The user can rename a task: the header's
     ⋯ menu has Rename, and a double-click on the task's name does the
     same. The name turns into a field in place. Enter, or a click outside,
-    keeps what it says, and an empty one gives the task its own title back;
+    keeps what it says, and an empty one gives the task its own name back
+    (`ownTaskName`), which the field shows as its placeholder; a name left
+    as it was renames nothing, so the agent's title can still come.
     Esc leaves the name as it was. The user's name (`userTitle`, saved with
     the task) shows in the header, the directory and its search, and on the
     task's zenius task, for zenius's strip, Watch and the task's tabs'
     tags. Nothing later changes it: not the first question, nor the agent's
+    title for its session, nor the agent's
     name for a zenius task its open starts, nor a name the agent gives that
     task later (a claim's), which the sidebar renames back
     (`AgentService.renameTask`, `nameZen`). While another live task has the
@@ -999,9 +1034,12 @@ token and shows no row.
       other task shows there: Working, Done, External agents and Archived
       are in Work's drawer, and in a search's.
     - While the search has a query, in either mode: "Chats", after the
-      tasks' groups and before Archived, by the chats' questions, answers,
-      and their pages' titles and addresses.
-    - A row shows the first question, its newest question's page title
+      tasks' groups and before Archived, by the chats' titles, questions,
+      answers, and their pages' titles and addresses.
+    - A row shows the chat's name: its agent's title for the session, else
+      its first question cut short (`shortName`), as a task's name goes
+      (above), with the first question whole in its tooltip after the title.
+      Then its newest question's page title
       (else its address), the age, and a gray dot where a task shows its
       state; in Chat mode the selected tab's chat is marked current. A
       page's address is its origin and path, with no query or fragment

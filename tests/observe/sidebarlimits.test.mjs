@@ -1126,6 +1126,40 @@ test("Gemini reads the PDF the user asks about from the chat's own folder: zeniu
   assert.equal(result.closed, false);
 });
 
+test("agy's title for a chat's session comes from its session list once a turn ends, as agy titles its sessions without a session_info_update, through the list's pages; Claude Code and Codex are never asked for it", async t => {
+  // A page of the list is one session long, so the older chat's is on its second.
+  const gemini = geminiAgent("gemini-title", { MOCK_AGY_LIST_PAGE: "1" });
+  const result = await withGemini(
+    gemini,
+    `const first = A.createConversation("chat");
+     const second = A.createConversation("chat");
+     first.harness = second.harness = "gemini";
+     await A.send(first, { question: "FIRST check the hc version TITLE:Check HC version." });
+     await until(() => first.sessionTitle, 5000);
+     await A.send(second, { question: "SECOND plan the week TITLE:Weekly plan." });
+     await until(() => second.sessionTitle, 5000);
+     const titles = [first.sessionTitle, second.sessionTitle];
+     // Its next turn's end finds the first chat's session on the list's second page.
+     await A.send(first, { question: "FIRST again" });
+     await sleep(500);
+     return { titles, again: first.sessionTitle };`
+  );
+  assert.deepEqual(result, { titles: ["Check HC version", "Weekly plan"], again: "Check HC version" });
+  const lists = requests(gemini.log, "session/list");
+  assert.ok(lists.length >= 3, `agy's list is asked as each turn ends: ${JSON.stringify(lists)}`);
+  assert.ok(lists.some(params => params?.cursor === "p1"), `and through its pages: ${JSON.stringify(lists)}`);
+  // The file's earlier tests ran Claude Code's and Codex's turns: their logs
+  // say neither was asked. A log with no turn in it says nothing, as when
+  // this test runs alone.
+  for (const name of ["claude.log", "codex.log"]) {
+    if (!requests(join(dir, name), "session/prompt").length) {
+      t.diagnostic(`${name} holds no turn: not checked`);
+      continue;
+    }
+    assert.deepEqual(requests(join(dir, name), "session/list"), [], `${name}: only agy's list is asked`);
+  }
+});
+
 test("a new chat's agent: the user's last pick, else config.json's default when it may run, else Claude Code; a fallback isn't kept as a pick", async () => {
   // config.json here: { default: "codex", agents: { claude, codex } }.
   const r = await chrome(

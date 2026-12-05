@@ -446,7 +446,7 @@ const entry =
     ? undefined
     : (await listTaskSpaces()).find((s) => s.id === SPACE_ID);
 const task = !entry
-  ? await taskSpace("descriptive goal name") // new goal, or the earlier space was closed
+  ? await taskSpace("Tokyo flights") // new goal (two to four words), or the earlier space was closed
   : entry.ownership === "user"
     ? await claimTaskSpace(SPACE_ID) // you finished it with kept Pages
     : entry.ownership === "agentDelegatedToUser"

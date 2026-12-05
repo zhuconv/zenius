@@ -847,7 +847,7 @@ const TOOLS: Tool[] = [
       type: "object",
       properties: {
         url: { type: "string", description: "The page's http or https URL." },
-        task: { type: "string", description: "A short name for the task, shown to the user (used when the task starts; a name another task has gets a number)." },
+        task: { type: "string", description: "A short name for the task, shown to the user: two to four words in the user's language, such as \"Tokyo flights\" (used when the task starts; a name another task has gets a number)." },
       },
       required: ["url"],
     },

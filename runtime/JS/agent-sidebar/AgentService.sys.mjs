@@ -670,10 +670,19 @@ class Conversation {
   // A work chat's task:
   uid = null; // its id in TASKS_FILE, the same across restarts
   title = ""; // its name: the zenius task's once the agent names it, else the first request
+  // The first request as the user asked it, its first QUESTION_KEPT
+  // characters with their line breaks (addTask): its first line names the
+  // task until a title comes (ownTaskName), and the tooltips show its start
+  // (taskTip). Null for a task another program opened, or one saved before.
+  question = null;
   named = false; // the title is the agent's name for the task
   // The user's name for the task (renameTask), which shows instead of the
   // title (taskName): nothing the agent or the chat does changes it.
   userTitle = null;
+  // The agent's own title for its session (takeSessionTitle): a chat's
+  // name, and a task's until the agent names its zenius task (taskName,
+  // earlierEntry). Saved with the chat or the task.
+  sessionTitle = null;
   forgotten = false; // AgentService.forget dropped it: no panel shows it again
   // A self-check window's (AgentService.openScope), else null: its tasks are
   // that scope's alone, never saved or listed anywhere else.
@@ -2753,9 +2762,146 @@ function newUid() {
 /** How the header and the directory name a task's state. */
 export const STATE_LABELS = { new: "Not started", working: "Working", needs: "Needs you", done: "Done" };
 
-/** The name a task shows: the user's (renameTask), else its own title. */
+// The most of a session title a chat or a task keeps (takeSessionTitle):
+// Claude Code's, Codex's ("3-7 words") and agy's are a few words.
+const SESSION_TITLE_MAX = 80;
+// agy's session/list: how many of its pages to look through for a chat's
+// session, and how long each may take (geminiTitle).
+const GEMINI_LIST_PAGES = 3;
+const GEMINI_LIST_MS = 10000;
+
+// How wide a question cut short may be (shortName), in columns: about what a
+// directory row shows beside its age at the sidebar's usual width. A wide
+// character (CJK, kana, Hangul, fullwidth forms) takes two, so a name in
+// Chinese is as wide as one in English.
+const SHORT_NAME_COLUMNS = 28;
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u;
+const SENTENCE_ENDS = new RegExp(SENTENCE_END.source, "g");
+// Where a clause ends, for a question cut short there (shortName): a CJK
+// mark wherever it is, an ASCII one before a space or the end only, so that
+// a time ("10:30"), a number ("2,000") or a ratio ("16:9") stays whole.
+const CLAUSE_END = /[\u3001\uff0c\uff1b\uff1a]/u;
+const ASCII_CLAUSE_END = /[,;:]/;
+// How much of a task's first question it keeps (addTask), and how much of a
+// first question the tooltips show, on one line (taskTip, earlierEntry).
+const QUESTION_KEPT = 400;
+const QUESTION_SHOWN = 200;
+// A closing ellipsis, or three stops: where a title was cut (questionAgain).
+const CUT_END = /(?:\u2026|\.\.\.)$/u;
+
+/** How many columns `text` takes: two for a wide character (WIDE), else one. */
+function columnsOf(text) {
+  return Array.from(text).reduce((sum, c) => sum + (WIDE.test(c) ? 2 : 1), 0);
+}
+
+/**
+ * A task's first question as it keeps it (Conversation.question): as asked,
+ * line breaks and all, its first QUESTION_KEPT characters; null for one
+ * with nothing to show.
+ */
+function keptQuestion(text) {
+  const asked = String(text ?? "").trim();
+  return oneLine(asked, QUESTION_KEPT) ? Array.from(asked).slice(0, QUESTION_KEPT).join("") : null;
+}
+
+/**
+ * A question cut short, which names a chat or a task until its agent's
+ * title for the session comes (taskName, earlierEntry), and for good when
+ * none does: its first line's first sentence, at most SHORT_NAME_COLUMNS
+ * wide, cut at a clause's end (CLAUSE_END), else at a word's end where the
+ * words have spaces between them, with "…" where it was cut. A stop that
+ * ends the first few words (an "Mr.") isn't the sentence's end. Its callers
+ * pass the question as asked, line breaks and all: the tooltips show the
+ * question, its first QUESTION_SHOWN characters (taskTip, earlierEntry).
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function shortName(text) {
+  let line = "";
+  for (const part of String(text ?? "").split(/\r?\n/)) {
+    line = oneLine(part, QUESTION_KEPT);
+    if (line) {
+      break;
+    }
+  }
+  const end = [...line.matchAll(SENTENCE_ENDS)].find(m => m.index >= 8);
+  const sentence = (end ? line.slice(0, end.index + 1) : line).replace(/[.\u3002]$/u, "").trim() || line;
+  if (columnsOf(sentence) <= SHORT_NAME_COLUMNS) {
+    return sentence;
+  }
+  const chars = Array.from(sentence);
+  const clauseEnds = i => CLAUSE_END.test(chars[i]) || (ASCII_CLAUSE_END.test(chars[i]) && (i + 1 === chars.length || /\s/u.test(chars[i + 1])));
+  // The characters that fit with the "…", and the last clause's end and
+  // the last space among them.
+  let width = 0;
+  let fit = 0;
+  let clause = -1;
+  let space = -1;
+  for (; fit < chars.length; fit++) {
+    width += columnsOf(chars[fit]);
+    if (width > SHORT_NAME_COLUMNS - 1) {
+      break;
+    }
+    if (clauseEnds(fit)) {
+      clause = fit;
+    } else if (/\s/u.test(chars[fit])) {
+      space = fit;
+    }
+  }
+  // A clause or a word that ends just where the room does.
+  if (clauseEnds(fit)) {
+    clause = fit;
+  } else if (/\s/u.test(chars[fit])) {
+    space = fit;
+  }
+  // At a clause's end, else a word's, unless that loses more than half of
+  // what fits.
+  const keep = clause > fit / 2 ? clause : space > fit / 2 ? space : fit;
+  return `${chars.slice(0, keep).join("").trimEnd()}…`;
+}
+
+/** The name a task shows: the user's (renameTask), else its own (ownTaskName). */
 export function taskName(conv) {
-  return conv?.userTitle || conv?.title || "";
+  return conv?.userTitle || ownTaskName(conv);
+}
+
+/**
+ * A task's own name, which an empty Rename gives back: the agent's name for
+ * its zenius task (linkZen), which the Agents space and the tab tags show
+ * too, or the name an external task's program gave it; else the agent's
+ * title for its session (takeSessionTitle); else its first question cut
+ * short (shortName), as asked where the task kept it (a task saved before
+ * kept only its title, the question on one line).
+ */
+export function ownTaskName(conv) {
+  if (!conv) {
+    return "";
+  }
+  if (conv.named || conv.external) {
+    return conv.title || "";
+  }
+  return conv.sessionTitle || shortName(conv.question || conv.title) || "";
+}
+
+/**
+ * The lines that name a task in a tooltip, which the directory's search
+ * reads too: its name, then its first question where another name shows (a
+ * Rename, the agent's title); the question alone where the name is that
+ * question cut short. The question shows on one line, its first
+ * QUESTION_SHOWN characters, as a chat's does (earlierEntry). A task its
+ * agent or its program named shows its name alone.
+ */
+export function taskTip(conv) {
+  const name = taskName(conv);
+  if (!conv || conv.named || conv.external || !conv.title) {
+    return name;
+  }
+  const question = (conv.question && oneLine(conv.question, QUESTION_SHOWN)) || conv.title;
+  if (!conv.userTitle && !conv.sessionTitle) {
+    return question;
+  }
+  return question === name ? name : `${name}\n${question}`;
 }
 
 /**
@@ -3085,8 +3231,10 @@ function serializeTask(conv) {
   return {
     uid: conv.uid,
     title: conv.title,
+    question: conv.question,
     named: conv.named,
     userTitle: conv.userTitle,
+    sessionTitle: conv.sessionTitle,
     archivedAt: conv.archivedAt,
     pinnedAt: conv.pinnedAt,
     source: conv.source,
@@ -3134,6 +3282,7 @@ function serializeChat(conv) {
     createdAt: conv.createdAt,
     activeAt: conv.activeAt,
     page: last ? { url: last.page.url, title: last.page.title ?? "" } : null,
+    sessionTitle: conv.sessionTitle,
     session: conv.sessionId ?? conv.parkedId,
     instructed: conv.instructed,
     instructedBy: conv.instructedBy,
@@ -3211,9 +3360,9 @@ function chatTime(chat) {
   return Number.isFinite(chat?.activeAt) ? chat.activeAt : 0;
 }
 
-/** What the directory's search reads of a chat: its questions and answers, and its questions' pages' titles (pageTitle) and addresses (pageAddress). */
+/** What the directory's search reads of a chat: its agent's title for the session, its questions and answers, and its questions' pages' titles (pageTitle) and addresses (pageAddress). */
 function chatSearchText(chat) {
-  const parts = [];
+  const parts = typeof chat?.sessionTitle === "string" ? [chat.sessionTitle] : [];
   for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
     if (m?.role === "user" || m?.role === "assistant") {
       parts.push(String(m.text ?? ""));
@@ -3252,18 +3401,65 @@ function chatPages(chat) {
 }
 
 /**
+ * A chat's first question that says something, as asked, line breaks and
+ * all (its attachments' names for a question of files alone); "" before
+ * one.
+ */
+function firstAsked(chat) {
+  for (const m of askedOf(chat)) {
+    const files = (Array.isArray(m.files) ? m.files : []).map(file => file?.name).filter(Boolean).join(", ");
+    const asked = oneLine(m.text, QUESTION_SHOWN) ? String(m.text) : files;
+    if (oneLine(asked, QUESTION_SHOWN)) {
+      return asked;
+    }
+  }
+  return "";
+}
+
+/**
+ * Is a session's title (`name`, on one line) only a question again? When
+ * Claude Code can't make a title, it sends the session's summary instead:
+ * the first prompt after the first turn, the newest from the second on, on
+ * one line, whole or cut with an ellipsis. The chat or the task would be
+ * named by a whole question, where its first question cut short
+ * (shortName) names it better. Such a title is a question asked so far,
+ * whole, or its start with a closing "…" or "..." (CUT_END), and wider
+ * than a question cut short. A title no wider than that is kept, and so is
+ * one that only begins with a question's words, without an ellipsis.
+ *
+ * @param {string} name
+ * @param {Conversation} conv
+ * @returns {boolean}
+ */
+function questionAgain(name, conv) {
+  const start = name.replace(CUT_END, "").trimEnd();
+  if (columnsOf(start) <= SHORT_NAME_COLUMNS) {
+    return false;
+  }
+  const cut = start !== name;
+  const asked = askedOf(conv).map(m => m.text);
+  if (conv.kind === "work") {
+    asked.push(conv.question || conv.title);
+  }
+  return asked.some(text => {
+    const line = oneLine(text, QUESTION_KEPT);
+    return cut ? line.startsWith(start) : line === name;
+  });
+}
+
+/**
  * A chat as the panel's way back and the directory show it: named by its
- * first question (an attachment's name for a question of files alone), with
- * the page of its newest question, and the pages its questions were asked
- * on (chatPages).
+ * agent's title for the session (`titled`), else by its first question cut
+ * short (shortName); its first question (firstAsked) for the tooltip, on
+ * one line, its first QUESTION_SHOWN characters; the page of its newest
+ * question, and the pages its questions were asked on (chatPages).
  */
 function earlierEntry(chat) {
-  const question =
-    askedOf(chat)
-      .map(m => oneLine(m.text, 200) || oneLine((Array.isArray(m.files) ? m.files : []).map(file => file?.name).filter(Boolean).join(", "), 200))
-      .find(Boolean) || "Chat";
+  const asked = firstAsked(chat);
+  const question = oneLine(asked, QUESTION_SHOWN) || "Chat";
+  const title = typeof chat.sessionTitle === "string" ? oneLine(chat.sessionTitle, SESSION_TITLE_MAX) : "";
   const page = chat.page?.url ? { title: pageTitle(chat.page), address: pageAddress(chat.page.url) } : null;
-  return { uid: chat.uid, at: chatTime(chat), question, page, pages: chatPages(chat) };
+  return { uid: chat.uid, at: chatTime(chat), name: title || shortName(asked) || question, titled: !!title, question, page, pages: chatPages(chat) };
 }
 
 /**
@@ -3816,6 +4012,7 @@ export const AgentService = {
     this.conversations.set(conv.id, conv);
     conv.uid = saved.uid;
     conv.createdAt = Number.isFinite(saved.createdAt) ? saved.createdAt : Date.now();
+    conv.sessionTitle = typeof saved.sessionTitle === "string" ? oneLine(saved.sessionTitle, SESSION_TITLE_MAX) || null : null;
     conv.parkedId = typeof saved.session === "string" && saved.session ? saved.session : null;
     conv.instructed = !!conv.parkedId && !!saved.instructed;
     conv.instructedBy = conv.parkedId ? (saved.instructedBy ?? null) : null;
@@ -3861,7 +4058,7 @@ export const AgentService = {
    *
    * @param {string} url
    * @param {Set<string>} [held]  the chats tabs keep
-   * @returns {{uid: string, at: number, question: string, page: {url: string, title: string}|null}|null}
+   * @returns {{uid: string, at: number, name: string, titled: boolean, question: string, page: {title: string, address: string}|null, pages: {question: number, title: string, address: string, file: boolean}[]}|null}
    */
   earlierChatFor(url, held = new Set()) {
     const key = pageKey(url);
@@ -3881,8 +4078,9 @@ export const AgentService = {
    * The chats the directory lists, newest first: its Recent chats, and its
    * Chats while the search has a query. Every chat with a question, a tab's
    * (liveChats) and a saved one alike, a tab's as it would be saved. With a
-   * `query`, those it matches: by the words of their questions and answers,
-   * and their questions' pages' titles and addresses (chatSearchText). Only
+   * `query`, those it matches: by their agents' titles for their sessions,
+   * the words of their questions and answers, and their questions' pages'
+   * titles and addresses (chatSearchText). Only
    * for a window whose chats are kept (the glue's).
    *
    * @param {string} [query]
@@ -4164,6 +4362,7 @@ export const AgentService = {
     }
     if (!conv.title) {
       conv.title = oneLine(question, 80) || "Task";
+      conv.question = keptQuestion(question);
     }
     conv.createdAt = Date.now();
     store.set(conv.uid, conv);
@@ -4178,10 +4377,11 @@ export const AgentService = {
    * its name). Their name shows wherever the task's does, and nothing later
    * changes it: not the first question, nor the agent's name for a zenius task,
    * nor a name the agent gives that task later (nameZen). An empty name gives
-   * the task its own title back, and its zenius task the agent's name. A task
-   * another program drives (external) keeps the name its program gave: a script
-   * finds its task by that name (zenius's taskSpace), and zenius's strip and
-   * tags show it. All tasks' Rename names one in the sidebar only (labelTask).
+   * the task its own name back (ownTaskName), and its zenius task the agent's
+   * name. A task another program drives (external) keeps the name its program
+   * gave: a script finds its task by that name (zenius's taskSpace), and
+   * zenius's strip and tags show it. All tasks' Rename names one in the
+   * sidebar only (labelTask).
    */
   renameTask(conv, name) {
     if (conv?.kind !== "work" || conv.external) {
@@ -4206,6 +4406,82 @@ export const AgentService = {
     this.noteWaiting();
     if (this.isListed(conv)) {
       this.tasksChanged(conv, { now: true });
+    }
+  },
+
+  /**
+   * The agent's own title for its session: ACP's session_info_update
+   * (Claude's comes seconds after the first question, Codex's once the first
+   * turn has ended), or agy's session list (geminiTitle). It names a chat,
+   * and a task until the user renames it or the agent names its zenius task
+   * (taskName), and it's saved with them. It's only a name: it never links a
+   * chat to a zenius task (startedTask) nor renames one (nameZen). The agent
+   * makes it from the question's text, which may carry the user's selection
+   * or an earlier chat, so a page's words can reach it as they can reach an
+   * answer: it's the agent's words, as the answer is, on one line and at
+   * most SESSION_TITLE_MAX characters. A title that is only the first
+   * question again (questionAgain) changes nothing.
+   *
+   * @param {Conversation} conv
+   * @param {unknown} title
+   */
+  takeSessionTitle(conv, title) {
+    const name = typeof title === "string" ? oneLine(title, SESSION_TITLE_MAX) : "";
+    if (!name || name === conv.sessionTitle || questionAgain(name, conv)) {
+      return;
+    }
+    conv.sessionTitle = name;
+    if (conv.kind === "work") {
+      conv.emit({ type: "task", stateChanged: false });
+      this.noteWaiting();
+      if (this.isListed(conv)) {
+        this.tasksChanged(conv, { now: true });
+      }
+      return;
+    }
+    // A chat a tab keeps: the directory's Recent chats name it (chats).
+    if (conv.keep && this.liveChats.get(conv.uid) === conv) {
+      this.saveChatsSoon();
+      this.tellTaskListeners(conv);
+    }
+  },
+
+  /**
+   * agy's title for a chat's session, from its session/list, asked each time
+   * a turn ends: agy titles its sessions itself, and may not say so with a
+   * session_info_update. agy 1.5.21 answers session/list, though its
+   * initialize doesn't declare it; an agy without it is asked no more. The
+   * newest sessions come first, so the chat's is on the first pages.
+   *
+   * @param {Conversation} conv
+   * @param {object} conn  the chat's agy
+   */
+  async geminiTitle(conv, conn) {
+    if (conn.noSessionList) {
+      return;
+    }
+    const sessionId = conv.sessionId;
+    let cursor = null;
+    try {
+      for (let page = 0; page < GEMINI_LIST_PAGES; page++) {
+        const result = await conn.request("session/list", cursor ? { cursor } : {}, GEMINI_LIST_MS);
+        const entry = (Array.isArray(result?.sessions) ? result.sessions : []).find(session => session?.sessionId === sessionId);
+        if (entry) {
+          if (conv.conn === conn && conv.sessionId === sessionId) {
+            this.takeSessionTitle(conv, entry.title);
+          }
+          return;
+        }
+        cursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
+        if (!cursor) {
+          return;
+        }
+      }
+    } catch (e) {
+      if (e?.code === -32601) {
+        conn.noSessionList = true;
+      }
+      debug("agy's session list failed:", e.message);
     }
   },
 
@@ -4714,8 +4990,9 @@ export const AgentService = {
 
   /**
    * listener(conv | null) after a task changed, was added or removed (null:
-   * all of them). With `scope`, a self-check window's tasks alone, which no
-   * other listener hears of.
+   * all of them), or a kept chat got its agent's title (takeSessionTitle).
+   * With `scope`, a self-check window's tasks alone, which no other listener
+   * hears of.
    */
   subscribeTasks(listener, scope = null) {
     const listeners = scope?.listeners ?? this.taskListeners;
@@ -4742,6 +5019,11 @@ export const AgentService = {
     }
     clearTimeout(this.taskTimers.get(conv));
     this.taskTimers.delete(conv);
+    this.tellTaskListeners(conv);
+  },
+
+  /** subscribeTasks' listeners, for every window but a self-check one. */
+  tellTaskListeners(conv) {
     for (const listener of [...this.taskListeners]) {
       try {
         listener(conv);
@@ -4911,8 +5193,10 @@ export const AgentService = {
     this.conversations.set(conv.id, conv);
     conv.uid = saved.uid || newUid();
     conv.title = saved.title || "Task";
+    conv.question = typeof saved.question === "string" ? keptQuestion(saved.question) : null;
     conv.named = !!saved.named;
     conv.userTitle = typeof saved.userTitle === "string" ? oneLine(saved.userTitle, 80) || null : null;
+    conv.sessionTitle = typeof saved.sessionTitle === "string" ? oneLine(saved.sessionTitle, SESSION_TITLE_MAX) || null : null;
     conv.archivedAt = Number.isFinite(saved.archivedAt) ? saved.archivedAt : null;
     conv.pinnedAt = !conv.archivedAt && Number.isFinite(saved.pinnedAt) ? saved.pinnedAt : null;
     conv.source = saved.source ?? null;
@@ -7368,6 +7652,9 @@ export const AgentService = {
       conv.setStatus("");
       conv.emit({ type: "busy" });
       this.refreshTask(conv);
+      if (conn?.gemini && conv.conn === conn && conv.sessionId) {
+        this.geminiTitle(conv, conn);
+      }
       // A model picked during the turn goes to the session now, however the
       // turn ended, ahead of whatever goes next, whose question waits for it.
       if (conv.pickedModel) {
@@ -7786,6 +8073,8 @@ export const AgentService = {
     conv.stopped = false;
     conv.interrupted = false;
     conv.workOffer = null;
+    // The title was the session's, for the thread that went.
+    conv.sessionTitle = null;
     conv.emit({ type: "reset" });
     this.refreshTask(conv);
   },
@@ -7981,6 +8270,14 @@ export const AgentService = {
         conv.configOptions = update.configOptions;
         this.remember(conv);
         conv.emit({ type: "options" });
+      }
+      return;
+    }
+    if (update.sessionUpdate === "session_info_update") {
+      // The agent's title for its session, busy or not: Codex's comes once
+      // the turn has ended. Only the chat's own agent names its session.
+      if (conv.conn === conn) {
+        this.takeSessionTitle(conv, update.title);
       }
       return;
     }

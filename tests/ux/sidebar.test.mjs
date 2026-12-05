@@ -11246,7 +11246,8 @@ for (const [keys, realKeys] of IME_KEYS) test(`IME (${keys}) in the directory's 
 for (const [keys, realKeys] of IME_KEYS) test(`IME (${keys}) in a task's name as the user renames it: an Enter that commits a composition only commits, the field staying open; Escape in a composition cancels only it, the field keeping its words and the focus; Enter with no composition keeps the name`, async () => {
   const id = `imerename${realKeys ? "-real" : ""}`;
   const { file } = ownMock(id);
-  const question = `Rename me ${id} ${run}`;
+  // Short enough to be the task's name whole (AgentService.shortName).
+  const question = `Rename ${id} ${run}`;
   const out = await chrome(`${STEER_PANEL}${IME}
     const chat = await tabChat();
     const field = () => $("title").querySelector("input");

@@ -1,0 +1,491 @@
+// The names of the sidebar's chats and tasks (docs/agent-sidebar.md, "A
+// task's name"): the title an agent gives its session, which Claude Code
+// sends during the first turn and Codex once that turn has ended (ACP's
+// session_info_update; agy's comes from its session list, which
+// tests/observe/sidebarlimits.test.mjs covers), else the first question cut
+// short. A task's Rename comes first, then the name its agent gave its
+// zenius task. The agents are the sidebar's mock (tests/fixtures/agent-sidebar),
+// on loopback only.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { connect } from "../../scripts/lib/rpc.mjs";
+
+const FIX = new URL("../fixtures/agent-sidebar/", import.meta.url).pathname;
+const SCENE = readFileSync(join(FIX, "scene.js"), "utf8");
+const instance = process.env.ZENIUS_INSTANCE;
+const PREF = "uc.agent-sidebar.config";
+const PREF_UNKNOWN = "zenius.agentSidebar.allowUnknownAgents";
+const run = Date.now().toString(36).slice(-5);
+// A question too long for a name, which is cut at a word's end.
+const LONG = "Find the cheapest flight from Austin to Tokyo in March and book the morning one";
+const LONG_CUT = "Find the cheapest flight…";
+// Two questions in Chinese, as escapes: a wide character takes two
+// columns, and the CJK comma ends a clause wherever it is.
+const WIDE = "\u5e2e\u6211\u67e5\u4e00\u4e0b\u4e0b\u5468\u4ece\u5965\u65af\u6c40\u98de\u4e1c\u4eac\u6700\u4fbf\u5b9c\u7684\u822a\u73ed\uff0c\u7136\u540e\u8ba2\u65e9\u4e0a\u90a3\u73ed";
+const WIDE_CUT = "\u5e2e\u6211\u67e5\u4e00\u4e0b\u4e0b\u5468\u4ece\u5965\u65af\u6c40\u98de\u4e1c\u2026";
+const WIDE_CLAUSE = "\u67e5\u4e00\u4e0b\u4e1c\u4eac\u7684\u5929\u6c14\uff0c\u7136\u540e\u544a\u8bc9\u6211\u660e\u5929\u8981\u4e0d\u8981\u5e26\u4f1e\u548c\u5916\u5957";
+const WIDE_CLAUSE_CUT = "\u67e5\u4e00\u4e0b\u4e1c\u4eac\u7684\u5929\u6c14\u2026";
+// A question asked on two lines: its first names it.
+const LINES = "Tokyo trip\nFind the cheapest flight from Austin in March, mornings only";
+
+let client;
+let server;
+let dir;
+
+const www = () => `http://127.0.0.1:${server.address().port}`;
+/** Chrome JS with the sidebar's scene helpers (`S`) first; `arg` is bound to `arg`. */
+const chrome = (code, arg) => client.call("dev.evalChrome", { code: `${SCENE}\n${HELPERS}\n${code}`, arg });
+
+// Chrome helpers: the panel's header, a row of the directory, its search, a
+// task with no agent run, and a question in a tab's chat.
+const HELPERS = `
+  const g = win.ucAgentSidebar;
+  const A = g?.AgentService;
+  const M = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
+  const { sidebarView } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/sidebarview.sys.mjs");
+  const V = sidebarView(win, { frameMs: null });
+  const $ = id => V.$(id);
+  const header = () => ({ name: $("title").textContent, tip: $("title").title });
+  const rowOf = uid => V.drawer()?.querySelector('.asb-dir-row[data-task="' + uid + '"], .asb-dir-row[data-chat="' + uid + '"]') ?? null;
+  const shownRow = uid => {
+    const row = rowOf(uid);
+    return row && { name: row.querySelector(".asb-dir-rt > b")?.textContent ?? null, tip: row.title };
+  };
+  const search = query => {
+    const field = V.drawer().querySelector(".asb-dir-search input");
+    field.value = query;
+    field.dispatchEvent(new win.Event("input", { bubbles: true }));
+  };
+  const openDirectory = async () => {
+    if (!g.directoryOpen) g.toggleDirectory();
+    await S.until(() => g.directoryOpen && !V.drawer().hidden, 3000);
+  };
+  /** A task of the user's that no agent ran: its question and an answer. */
+  const task = text => {
+    const conv = A.createTask({ source: "new" });
+    conv.push({ role: "user", text, selection: "", files: [], attachments: [] });
+    conv.push({ role: "assistant", text: "Done.", state: "done" });
+    A.addTask(conv, text);
+    A.refreshTask(conv);
+    return conv;
+  };
+  const openTab = async url => {
+    const tab = win.gBrowser.addTab(url, { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+    win.gBrowser.selectedTab = tab;
+    await S.until(() => tab.linkedBrowser.currentURI.spec === url && !tab.hasAttribute("busy"), 10000);
+    return tab;
+  };
+  /** Ask in the chat of \`tab\`, through the glue as the panel does, and wait for the answer. */
+  const ask = async (tab, question) => {
+    const conv = g.conversationFor(tab);
+    g.submit(conv, { question, selection: "", attachments: [] }).catch(() => {});
+    await S.until(() => conv.busy, 5000);
+    await S.until(() => !conv.busy, 30000);
+    return conv;
+  };
+`;
+
+before(async () => {
+  if (!instance) {
+    throw new Error("ZENIUS_INSTANCE is not set; run tests/ux/run.sh");
+  }
+  client = await connect(instance, { callTimeout: 60000 });
+  server = createServer((req, res) => {
+    const name = new URL(req.url, "http://x").pathname.match(/^\/names\/([a-z0-9-]+)\.html$/)?.[1];
+    if (!name) {
+      res.writeHead(404).end("not found");
+      return;
+    }
+    res
+      .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      .end(`<!doctype html><html><head><meta charset="utf-8"><title>Prices ${name}</title></head><body><p>This year's prices for ${name}.</p></body></html>`);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  dir = mkdtempSync(join(tmpdir(), "zen-ux-names-"));
+  const config = join(dir, "config.json");
+  execFileSync(process.execPath, [join(FIX, "config.mjs"), "--instance", instance, "--out", config, "--www", www(), "--logs", join(dir, "logs")]);
+  await chrome(
+    `
+    await A.tasksReady;
+    Services.prefs.setBoolPref(${JSON.stringify(PREF_UNKNOWN)}, true);
+    Services.prefs.setStringPref(${JSON.stringify(PREF)}, arg);
+    await A.loadConfig();
+    return true;
+  `,
+    config
+  );
+});
+
+after(async () => {
+  try {
+    await chrome(`
+      Services.prefs.setStringPref(${JSON.stringify(PREF)}, "none");
+      Services.prefs.clearUserPref(${JSON.stringify(PREF_UNKNOWN)});
+      // This file's agents log into its folder, which goes below: they end
+      // here, as continuework.test.mjs's do.
+      for (const conn of [...A.conns.values()]) A.stop(conn);
+      g.closeDirectory();
+      g.setMode("chat");
+      if (win.SidebarController.isOpen && win.SidebarController.currentID === "viewAgentSidebar") win.SidebarController.hide();
+      return true;
+    `).catch(() => {});
+  } finally {
+    client?.close();
+    server?.closeAllConnections();
+    server?.close();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a question cut short names a chat or a task until its agent's title comes: its first line's first sentence, at most 28 columns with a wide character taking two, cut at a clause's end (an ASCII mark's before a space only), else a word's, with …; a task shows the user's name, else its agent's zenius task's or its program's, else its session's title, else its question as asked cut short, and its tooltip has the question on one line", async () => {
+  const out = await chrome(
+    `
+    const names = conv => ({ name: M.taskName(conv), own: M.ownTaskName(conv), tip: M.taskTip(conv) });
+    return {
+      short: {
+        fits: M.shortName("Plan a picnic"),
+        stop: M.shortName("Summarize this page."),
+        early: M.shortName("Mr. Lee's trip notes"),
+        sentence: M.shortName("What is the refund policy? I bought it last week."),
+        line: M.shortName("\\n  Compare the two plans  \\nwith their prices"),
+        word: M.shortName(arg.long),
+        edge: M.shortName("Show me the cheapest hotels near the station tonight"),
+        clause: M.shortName("Book a room in Kyoto, near the station, for two nights"),
+        time: M.shortName("Remind me at 10:30 to call the bank about my card"),
+        number: M.shortName("Compare prices for 2,000 and 3,500 units of paper"),
+        ratio: M.shortName("Resize the photo to 16:9 and then crop the edges a bit"),
+        wide: M.shortName(arg.wide),
+        wideClause: M.shortName(arg.wideClause),
+        oneWord: M.shortName("a".repeat(50)),
+        empty: M.shortName(""),
+      },
+      names: {
+        asked: names({ title: arg.long }),
+        short: names({ title: "Plan a picnic" }),
+        titled: names({ title: arg.long, sessionTitle: "Tokyo flights" }),
+        renamed: names({ title: arg.long, sessionTitle: "Tokyo flights", userTitle: "March trip" }),
+        renamedUntitled: names({ title: arg.long, userTitle: "March trip" }),
+        lines: names({ title: M.oneLine(arg.lines, 80), question: arg.lines }),
+        linesTitled: names({ title: M.oneLine(arg.lines, 80), question: arg.lines, sessionTitle: "Tokyo flights" }),
+        zen: names({ title: "Tokyo flights 2", named: true, sessionTitle: "Flights to Tokyo" }),
+        external: names({ title: "nightly-report", external: true, sessionTitle: "Nightly report" }),
+        none: names(null),
+      },
+    };
+  `,
+    { long: LONG, wide: WIDE, wideClause: WIDE_CLAUSE, lines: LINES }
+  );
+  const asked = LINES.replace("\n", " ");
+  assert.deepEqual(out.short, {
+    fits: "Plan a picnic",
+    stop: "Summarize this page",
+    early: "Mr. Lee's trip notes",
+    sentence: "What is the refund policy?",
+    line: "Compare the two plans",
+    word: LONG_CUT,
+    edge: "Show me the cheapest hotels…",
+    clause: "Book a room in Kyoto…",
+    time: "Remind me at 10:30 to call…",
+    number: "Compare prices for 2,000…",
+    ratio: "Resize the photo to 16:9…",
+    wide: WIDE_CUT,
+    wideClause: WIDE_CLAUSE_CUT,
+    oneWord: `${"a".repeat(27)}…`,
+    empty: "",
+  });
+  assert.deepEqual(out.names, {
+    asked: { name: LONG_CUT, own: LONG_CUT, tip: LONG },
+    short: { name: "Plan a picnic", own: "Plan a picnic", tip: "Plan a picnic" },
+    titled: { name: "Tokyo flights", own: "Tokyo flights", tip: `Tokyo flights\n${LONG}` },
+    renamed: { name: "March trip", own: "Tokyo flights", tip: `March trip\n${LONG}` },
+    renamedUntitled: { name: "March trip", own: LONG_CUT, tip: `March trip\n${LONG}` },
+    lines: { name: "Tokyo trip", own: "Tokyo trip", tip: asked },
+    linesTitled: { name: "Tokyo flights", own: "Tokyo flights", tip: `Tokyo flights\n${asked}` },
+    zen: { name: "Tokyo flights 2", own: "Tokyo flights 2", tip: "Tokyo flights 2" },
+    external: { name: "nightly-report", own: "nightly-report", tip: "nightly-report" },
+    none: { name: "", own: "", tip: "" },
+  });
+});
+
+test("a Work task shows the title its agent gives the session, which Claude Code sends during the first turn, and its question cut short until one comes: in the header and its row, whose tooltips have the question whole, and the search finds it by the question's words too; a Rename left as it was renames nothing; a Rename wins, its field offers the title back, and an empty one brings it back; the tasks file keeps the title, and a task restored from it shows it", async () => {
+  const title = `Tokyo flights ${run}`;
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("work");
+    const plain = task(arg.long + " " + arg.run);
+    const conv = await g.newTask();
+    const res = {};
+    let back = null;
+    try {
+      // No agent has titled it: its question cut short, whole in the tooltips.
+      g.showTask(plain);
+      await S.until(() => header().name === arg.cut, 3000);
+      res.plain = { header: header() };
+      // A Rename left as it was renames nothing, so the agent's title can
+      // still come, and the name shown keeps no "…" as the user's.
+      const pview = V.pdoc().defaultView;
+      $("title").dispatchEvent(new pview.MouseEvent("dblclick", { bubbles: true }));
+      await S.until(() => $("title").querySelector("input"), 3000);
+      const kept = $("title").querySelector("input");
+      res.leftAsItWas = { value: kept.value };
+      kept.dispatchEvent(new pview.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await S.until(() => !$("title").querySelector("input"), 3000);
+      Object.assign(res.leftAsItWas, { header: header().name, user: plain.userTitle ?? null });
+      await openDirectory();
+      await S.until(() => rowOf(plain.uid), 3000);
+      res.plainRow = shownRow(plain.uid);
+      g.closeDirectory();
+      // Claude Code's title comes during the first turn.
+      g.showTask(conv);
+      await A.send(conv, { question: arg.long + ", then email me the times TITLE:" + arg.title });
+      await S.until(() => header().name === arg.title, 5000);
+      res.titled = { header: header(), title: conv.sessionTitle };
+      await openDirectory();
+      await S.until(() => shownRow(conv.uid)?.name === arg.title, 3000);
+      res.row = shownRow(conv.uid);
+      // Found by the question's words, which its name doesn't show.
+      search("austin to tokyo in march");
+      await S.until(() => rowOf(conv.uid), 3000);
+      res.found = !!rowOf(conv.uid);
+      search("");
+      g.closeDirectory();
+      // The user's name wins; the field offers the agent's title back, and
+      // an empty name brings it.
+      A.renameTask(conv, "March trip " + arg.run);
+      await S.until(() => header().name === "March trip " + arg.run, 3000);
+      res.renamed = { header: header().name, tip: header().tip.split("\\n").slice(0, 2) };
+      const view = V.pdoc().defaultView;
+      $("title").dispatchEvent(new view.MouseEvent("dblclick", { bubbles: true }));
+      await S.until(() => $("title").querySelector("input"), 3000);
+      const field = $("title").querySelector("input");
+      res.field = { value: field.value, placeholder: field.placeholder };
+      field.value = "";
+      field.dispatchEvent(new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await S.until(() => header().name === arg.title, 3000);
+      res.emptied = { header: header().name, user: conv.userTitle ?? null };
+      // Saved with the task, and back with it.
+      await A.saveTasks();
+      const data = await IOUtils.readJSON(A.tasksPath());
+      const saved = data.tasks.find(t => t.uid === conv.uid);
+      res.saved = saved?.sessionTitle ?? null;
+      back = A.restoreTask(JSON.parse(JSON.stringify({ ...saved, uid: "restored-" + conv.uid, zen: null })));
+      res.restored = { title: back.sessionTitle, name: M.taskName(back) };
+      return res;
+    } finally {
+      g.closeDirectory();
+      if (back) A.forget(back);
+      A.removeTask(plain);
+      A.removeTask(conv);
+      g.setMode("chat");
+    }
+  `,
+    { long: LONG, cut: LONG_CUT, run, title }
+  );
+  // The tooltips have the questions whole: neither is 200 characters long.
+  const plain = `${LONG} ${run}`;
+  const asked = `${LONG}, then email me the times TITLE:${title}`;
+  assert.equal(out.plain.header.name, LONG_CUT, "an untitled task's header: its question cut short");
+  assert.equal(out.plain.header.tip.split("\n")[0], plain, "and its tooltip, the question whole");
+  assert.deepEqual(out.leftAsItWas, { value: LONG_CUT, header: LONG_CUT, user: null }, "a Rename left as it was renames nothing");
+  assert.deepEqual(out.plainRow, { name: LONG_CUT, tip: out.plainRow.tip }, "its row too");
+  assert.equal(out.plainRow.tip.split("\n")[0], plain, "with the question whole in the row's tooltip");
+  assert.equal(out.titled.title, title, "the agent's title, from its session_info_update");
+  assert.equal(out.titled.header.name, title, "names the task in the header");
+  assert.deepEqual(out.titled.header.tip.split("\n").slice(0, 2), [title, asked], "whose tooltip has the question after it");
+  assert.deepEqual([out.row.name, ...out.row.tip.split("\n").slice(0, 2)], [title, title, asked], "and in its row");
+  assert.equal(out.found, true, "the search finds the task by its question's words");
+  assert.deepEqual(out.renamed, { header: `March trip ${run}`, tip: [`March trip ${run}`, asked] }, "a Rename wins");
+  assert.deepEqual(out.field, { value: `March trip ${run}`, placeholder: title }, "Rename's field offers the agent's title as what an empty name brings back");
+  assert.deepEqual(out.emptied, { header: title, user: null }, "and an empty name brings it back");
+  assert.equal(out.saved, title, "the tasks file keeps the title");
+  assert.deepEqual(out.restored, { title, name: title }, "and a task restored from it shows it");
+});
+
+test("a title comes to a task the directory shows at once, on one line and at most 80 characters, and the search finds the task by it; a title that is no text, or only spaces, changes nothing", async () => {
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("work");
+    const conv = task("Plan a picnic " + arg.run);
+    const res = {};
+    try {
+      await openDirectory();
+      await S.until(() => rowOf(conv.uid), 3000);
+      res.before = shownRow(conv.uid).name;
+      A.takeSessionTitle(conv, "Weekend\\n  picnic   plan " + arg.run);
+      await S.until(() => shownRow(conv.uid)?.name !== res.before, 3000);
+      res.after = shownRow(conv.uid).name;
+      search("weekend picnic plan");
+      await S.until(() => rowOf(conv.uid), 3000);
+      res.found = !!rowOf(conv.uid);
+      search("");
+      for (const junk of [42, null, undefined, "   ", { title: "x" }]) A.takeSessionTitle(conv, junk);
+      res.junk = conv.sessionTitle;
+      A.takeSessionTitle(conv, "x".repeat(200));
+      res.long = conv.sessionTitle;
+      return res;
+    } finally {
+      g.closeDirectory();
+      A.removeTask(conv);
+      g.setMode("chat");
+    }
+  `,
+    { run }
+  );
+  assert.deepEqual(
+    { before: out.before, after: out.after, found: out.found, junk: out.junk },
+    { before: `Plan a picnic ${run}`, after: `Weekend picnic plan ${run}`, found: true, junk: `Weekend picnic plan ${run}` }
+  );
+  assert.equal(out.long, `${"x".repeat(79)}…`, "a title of 200 characters is cut at 80");
+});
+
+test("a chat shows the title its agent gives the session, as Codex's comes once the first turn has ended, and its first question cut short while it has none: in the directory's chats, whose tooltip has the question whole; a title that comes while the directory is open shows at once, and the search finds the chat by it; the chats file keeps the title, and a chat restored from it has it", async () => {
+  const title = `Price changes ${run}`;
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("chat");
+    const tabs = [];
+    const res = {};
+    const uids = [];
+    try {
+      tabs.push(await openTab(arg.www + "/names/plain-" + arg.run + ".html"));
+      const plain = await ask(tabs[0], "Compare the prices on this page with last year's and tell me which went up the most " + arg.run);
+      tabs.push(await openTab(arg.www + "/names/titled-" + arg.run + ".html"));
+      const titled = await ask(tabs[1], "Which prices went up since last year AFTERTITLE:" + arg.title);
+      uids.push(plain.uid, titled.uid);
+      // Codex's title, after the turn.
+      await S.until(() => titled.sessionTitle, 5000);
+      res.title = titled.sessionTitle;
+      await openDirectory();
+      await S.until(() => shownRow(titled.uid)?.name === arg.title && rowOf(plain.uid), 3000);
+      res.plain = shownRow(plain.uid);
+      res.titled = shownRow(titled.uid);
+      // A title while the drawer is open: the row follows at once.
+      A.takeSessionTitle(plain, "Price rises " + arg.run);
+      await S.until(() => shownRow(plain.uid)?.name === "Price rises " + arg.run, 3000);
+      res.live = shownRow(plain.uid)?.name ?? null;
+      // The search, by a title alone: its question has none of these words.
+      search("price rises " + arg.run);
+      await S.until(() => rowOf(plain.uid), 3000);
+      res.found = !!rowOf(plain.uid);
+      search("");
+      g.closeDirectory();
+      // Saved with the chat, and back with it.
+      await A.saveChats();
+      const data = await IOUtils.readJSON(A.chatsPath());
+      const saved = data.chats.find(c => c.uid === titled.uid);
+      res.saved = saved?.sessionTitle ?? null;
+      const back = A.restoreChat(JSON.parse(JSON.stringify({ ...saved, uid: "restored-" + titled.uid })));
+      res.restored = back.sessionTitle;
+      A.forget(back);
+      // A chat that starts over (New chat) has no title: it was the old thread's.
+      A.reset(titled);
+      res.reset = titled.sessionTitle;
+      return res;
+    } finally {
+      g.closeDirectory();
+      for (const tab of tabs) win.gBrowser.removeTab(tab, { animate: false });
+      for (const uid of uids) A.savedChats.delete(uid);
+      await A.saveChats();
+    }
+  `,
+    { www: www(), run, title }
+  );
+  const question = `Compare the prices on this page with last year's and tell me which went up the most ${run}`;
+  assert.equal(out.title, title, "Codex's title, which comes once the turn has ended");
+  assert.deepEqual([out.plain.name, out.plain.tip.split("\n")[0]], ["Compare the prices on this…", question], "an untitled chat's row: its question cut short, and whole in the tooltip");
+  assert.deepEqual([out.titled.name, ...out.titled.tip.split("\n").slice(0, 2)], [title, title, `Which prices went up since last year AFTERTITLE:${title}`], "a titled chat's row: the title, then the question whole in the tooltip");
+  assert.equal(out.live, `Price rises ${run}`, "a title shows in the open directory at once");
+  assert.equal(out.found, true, "and the search finds the chat by it");
+  assert.equal(out.saved, title, "the chats file keeps the title");
+  assert.equal(out.restored, title, "and a chat restored from it has it");
+  assert.equal(out.reset, null, "a chat that starts over has no title");
+});
+
+test("a question asked on two lines names its task and its chat by its first line, in the task's header and row and in the chat's row, whose tooltips have the question on one line; a title that is only a question asked so far, whole or cut with an ellipsis, as Claude Code's is when it can't make one, names nothing, where a title no wider than a question cut short, or one that only begins with the question's words, names the task; the tasks file keeps the question as asked", async () => {
+  const question = `${LINES} ${run}`;
+  const second = `And which of the morning flights is the cheapest of all ${run}`;
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("work");
+    const conv = task(arg.question);
+    const tabs = [];
+    const uids = [];
+    const res = {};
+    let back = null;
+    try {
+      g.showTask(conv);
+      await S.until(() => header().name === "Tokyo trip", 3000);
+      res.header = header();
+      await openDirectory();
+      await S.until(() => rowOf(conv.uid), 3000);
+      res.row = shownRow(conv.uid);
+      g.closeDirectory();
+      // Claude Code's title when it can't make one: the question on one
+      // line, whole or cut. Neither names the task.
+      A.takeSessionTitle(conv, M.oneLine(arg.question, 200));
+      A.takeSessionTitle(conv, M.oneLine(arg.question, 60));
+      A.takeSessionTitle(conv, M.oneLine(arg.question, 200).slice(0, 50) + "...");
+      res.again = { title: conv.sessionTitle ?? null, name: M.taskName(conv) };
+      // Saved with the task, and back with it.
+      await A.saveTasks();
+      const data = await IOUtils.readJSON(A.tasksPath());
+      const saved = data.tasks.find(t => t.uid === conv.uid);
+      res.saved = saved?.question ?? null;
+      back = A.restoreTask(JSON.parse(JSON.stringify({ ...saved, uid: "restored-" + conv.uid, zen: null })));
+      res.restored = { question: back.question, name: M.taskName(back) };
+      // An agent's title that only begins with the question's words, with
+      // no ellipsis, names the task; so does one as short as a question cut
+      // short, though it is the question's start.
+      A.takeSessionTitle(conv, "Tokyo trip Find the cheapest flight");
+      res.begins = conv.sessionTitle ?? null;
+      A.takeSessionTitle(conv, "Tokyo trip");
+      res.short = conv.sessionTitle ?? null;
+      // A chat asked the same.
+      g.setMode("chat");
+      tabs.push(await openTab(arg.www + "/names/lines-" + arg.run + ".html"));
+      const chat = await ask(tabs[0], arg.question);
+      uids.push(chat.uid);
+      A.takeSessionTitle(chat, M.oneLine(arg.question, 200));
+      // From its second turn on, Claude Code's is the newest question.
+      await ask(tabs[0], arg.second);
+      A.takeSessionTitle(chat, M.oneLine(arg.second, 200));
+      A.takeSessionTitle(chat, M.oneLine(arg.second, 40));
+      res.chatTitle = chat.sessionTitle ?? null;
+      await openDirectory();
+      await S.until(() => rowOf(chat.uid), 3000);
+      res.chatRow = shownRow(chat.uid);
+      return res;
+    } finally {
+      g.closeDirectory();
+      if (back) A.forget(back);
+      A.removeTask(conv);
+      for (const tab of tabs) win.gBrowser.removeTab(tab, { animate: false });
+      for (const uid of uids) A.savedChats.delete(uid);
+      await A.saveChats();
+      g.setMode("chat");
+    }
+  `,
+    { question, second, run, www: www() }
+  );
+  const asked = question.replace("\n", " ");
+  assert.deepEqual([out.header.name, out.header.tip.split("\n")[0]], ["Tokyo trip", asked], "the task's header: the question's first line, and the question on one line in the tooltip");
+  assert.deepEqual([out.row.name, out.row.tip.split("\n")[0]], ["Tokyo trip", asked], "and its row");
+  assert.deepEqual(out.again, { title: null, name: "Tokyo trip" }, "a title that is only the question again names nothing");
+  assert.equal(out.saved, question, "the tasks file keeps the question as asked");
+  assert.deepEqual(out.restored, { question, name: "Tokyo trip" }, "and a task restored from it is named by its first line");
+  assert.equal(out.begins, "Tokyo trip Find the cheapest flight", "a title that only begins with the question's words names the task");
+  assert.equal(out.short, "Tokyo trip", "a title no wider than a question cut short names the task");
+  assert.equal(out.chatTitle, null, "a chat's title that is only its first or its newest question again, whole or cut, names nothing");
+  assert.deepEqual([out.chatRow.name, out.chatRow.tip.split("\n")[0]], ["Tokyo trip", asked], "the chat's row: its question's first line, and the question on one line in the tooltip");
+});

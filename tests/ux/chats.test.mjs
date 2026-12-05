@@ -933,7 +933,7 @@ test("the way back shows only where it may: not in Work mode, not on a tab whose
   assert.deepEqual(out.private, { there: true, line: false, offer: null, keeps: false, opened: false, thread: 0, value: "" }, "never in a private window");
 });
 
-test("the directory lists the window's chats: from Chat mode it is 'Chat', with Recent chats right after Needs you and no other tasks but Pinned, which comes first, and with no chat and no task pinned or waiting it says there's no chat yet; every chat with a question, a tab's too, newest first, its newest five and a line for the rest; from Work mode it is 'Work', with no chat but a search's; a search lists the chats it matches in Chats, after the tasks' groups and before Archived, by their questions, answers and pages' titles and addresses, never a title that is the page's own address; a row shows the first question, its newest question's page, the age and a gray dot, and the chat the selected tab shows is marked; a row brings its chat back on a new tab on that page, or in place on a selected tab on the page whose chat is empty, and a chat a tab shows, in any Space of this window or another, comes to that tab with no copy; a private window's drawer is 'Work', with no chat", async () => {
+test("the directory lists the window's chats: from Chat mode it is 'Chat', with Recent chats right after Needs you and no other tasks but Pinned, which comes first, and with no chat and no task pinned or waiting it says there's no chat yet; every chat with a question, a tab's too, newest first, its newest five and a line for the rest; from Work mode it is 'Work', with no chat but a search's; a search lists the chats it matches in Chats, after the tasks' groups and before Archived, by their questions, answers and pages' titles and addresses, never a title that is the page's own address; a row shows the first question cut short at a word, its newest question's page, the age and a gray dot, and the chat the selected tab shows is marked; a row brings its chat back on a new tab on that page, or in place on a selected tab on the page whose chat is empty, and a chat a tab shows, in any Space of this window or another, comes to that tab with no copy; a private window's drawer is 'Work', with no chat", async () => {
   const out = await chrome(
     `
     await S.openPanel();
@@ -1340,7 +1340,7 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
   assert.deepEqual(
     out.row,
     {
-      name: `${q} on the first page`,
+      name: `${q} on the first…`,
       page: `Chat page findb-${run}`,
       age: "2 d",
       state: "chat",
@@ -1350,7 +1350,7 @@ test("the directory lists the window's chats: from Chat mode it is 'Chat', with 
       tip: `${q} on the first page\nChat page findb-${run}\n${www()}/chat/findb-${run}.html`,
       chips: [`↗Chat page finda-${run}`, `↗Chat page findb-${run}`],
     },
-    "a row: the first question, the newest question's page, the age, a dot, and a chip for each page"
+    "a row: the first question cut short at a word, and whole in the tooltip; the newest question's page, the age, a dot, and a chip for each page"
   );
   assert.deepEqual(out.token, { page: c, tip: `TOKQ-${run}\n${c}` }, "a page with no title shows its origin and path, without its query or fragment, in its row and its tooltip alike");
   assert.deepEqual(out.tokenSearch, { query: false, fragment: false }, "and the search doesn't read its query or fragment either");

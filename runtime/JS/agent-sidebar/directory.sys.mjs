@@ -38,7 +38,7 @@
  * time the user opens it.
  */
 
-import { AgentService, STATE_LABELS, age, pageAddress, remoteSource, taskName } from "./AgentService.sys.mjs";
+import { AgentService, STATE_LABELS, age, ownTaskName, pageAddress, remoteSource, taskName, taskTip } from "./AgentService.sys.mjs";
 import { externalSource, sourceParts } from "./external.sys.mjs";
 import { TIPS, archivable, archiveTip } from "./taskmenu.sys.mjs";
 
@@ -378,10 +378,11 @@ export class Directory {
   /**
    * Rename: the row's name becomes a field, as the header's Rename makes
    * its name one. Enter, or a click outside, keeps what it says, and an
-   * empty one gives the task its own title back (AgentService.renameTask;
-   * labelTask, the sidebar's name only, for a task another program drives);
-   * Esc leaves the name as it was. The IME's own keys only compose. The list
-   * waits while the field is out, so a task changing meanwhile keeps it.
+   * empty one gives the task its own name back (AgentService.renameTask,
+   * ownTaskName; labelTask, the sidebar's name only, for a task another
+   * program drives); Esc leaves the name as it was. The IME's own keys
+   * only compose. The list waits while the field is out, so a task
+   * changing meanwhile keeps it.
    */
   startRename(uid) {
     this.endRename({ keep: true });
@@ -394,7 +395,7 @@ export class Directory {
     field.type = "text";
     field.value = taskName(conv);
     // What an empty name goes back to.
-    field.placeholder = conv.title || "New task";
+    field.placeholder = ownTaskName(conv) || "New task";
     field.setAttribute("aria-label", "Task name");
     this.renaming = { uid, field, start: field.value };
     name.replaceWith(field);
@@ -593,8 +594,9 @@ export class Directory {
    */
   groups() {
     const query = this.input.value.trim().toLowerCase();
-    // A task another program drives, renamed here, is found by its program's name too.
-    const words = conv => `${taskName(conv)}\n${conv.external ? conv.title : ""}\n${conv.task.text}\n${sourceWords(conv)}`;
+    // A task another program drives, renamed here, is found by its program's
+    // name too, and one of the sidebar's by its whole first question (taskTip).
+    const words = conv => `${taskName(conv)}\n${taskTip(conv)}\n${conv.external ? conv.title : ""}\n${conv.task.text}\n${sourceWords(conv)}`;
     const matches = conv => !query || words(conv).toLowerCase().includes(query);
     const tasks = AgentService.directoryList(this.scope).filter(matches);
     const inGroup = state => tasks.filter(conv => groupOf(conv) === state);
@@ -764,7 +766,7 @@ export class Directory {
     // Which of the user's agents sent a remote task, or where a task the
     // sidebar doesn't drive is driven from.
     const from = conv.external ? externalSource(conv) : remoteSource(conv);
-    row.title = `${taskName(conv)}\n${from ? `${from}\n` : ""}${STATE_LABELS[state] ?? ""}${text ? `: ${text}` : ""}`;
+    row.title = `${taskTip(conv)}\n${from ? `${from}\n` : ""}${STATE_LABELS[state] ?? ""}${text ? `: ${text}` : ""}`;
     if (conv.external) {
       row.dataset.external = "true";
     }
@@ -834,9 +836,11 @@ export class Directory {
     // query or fragment, which may hold a token. Its title is never an
     // address (pageTitle).
     const page = chat.page?.title || chat.page?.address || "";
-    row.title = [chat.question, chat.page?.title, chat.page?.address].filter(Boolean).join("\n");
+    // Named by its agent's title, or its first question cut short: the
+    // tooltip has the question whole.
+    row.title = [chat.titled ? chat.name : "", chat.question, chat.page?.title, chat.page?.address].filter(Boolean).join("\n");
     const top = this.el("div", "asb-dir-rt");
-    top.append(this.el("span", "asb-dot"), this.el("b", "", chat.question), this.el("span", "asb-dir-age", age(chat.at)));
+    top.append(this.el("span", "asb-dot"), this.el("b", "", chat.name), this.el("span", "asb-dir-age", age(chat.at)));
     row.append(top, this.el("div", "asb-dir-rd", page));
     if (chat.pages?.length > 1) {
       const box = this.el("div", "asb-dir-tabs");

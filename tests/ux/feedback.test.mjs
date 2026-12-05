@@ -305,6 +305,9 @@ test("the lead names the task whose agent wrote the report, by the report's sour
       return view().lead.split(" Nothing is sent")[0];
     };
     try {
+      // The agent's name for the task's zenius task names it: here one with a
+      // bidi control, which reaches the lead as it is, and which the lead drops.
+      conv.named = true;
       conv.title = "Tokyo \\u202eflights";
       const named = await leadFor({ sidebar: conv.uid, terminal: "devbox/t1" });
       // The user's name for the task wins, as everywhere the task shows.
@@ -877,11 +880,11 @@ test("the report's title and body, the names its lead takes from the sidebar, an
   const AGENT = '<i onmouseover="window.__fbHit = 4">Agent</i>';
   const out = await chrome(
     `
-    // The lead's names: the task's, which its agent may have given it, and
-    // the agent's, by the name the sidebar lists.
+    // The lead's names: the task's, here the title its agent gave the
+    // session, and the agent's, by the name the sidebar lists.
     const conv = A.createTask();
     A.addTask(conv, "Find flights to Tokyo");
-    conv.title = arg.task;
+    A.takeSessionTitle(conv, arg.task);
     const harnessList = A.harnessList;
     A.harnessList = () => [{ id: conv.harness, name: arg.agent }];
     try {
