@@ -7,6 +7,10 @@
 #   ZENIUS_UX_FRESH=1 tests/ux/run.sh   start from an empty profile
 #   ZENIUS_UX_HEADED=1 tests/ux/run.sh  in a visible window (Mac checks)
 #   ZENIUS_UX_TIMEOUT=1800 (default)  stop a run that hangs, after that many seconds
+#   ZENIUS_SHARD=2/4 tests/ux/run.sh    shard 2 of 4, instance "uxtest-<suffix>-s2"
+#
+# test-all runs the suite as shards, each in a lane with a Zen of its own
+# (tests/lib/node-test.sh, shard_pick).
 #
 # On Linux every run starts from an empty profile. On the Mac the profile is
 # kept between runs, as in scripts/test-smoke.sh: a new profile makes Zen
@@ -26,7 +30,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [[ -d $HOME/opt/node-v24.22.2-linux-x64/bin ]] && export PATH=$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH
 [[ -d /opt/homebrew/opt/node@24/bin ]] && export PATH=/opt/homebrew/opt/node@24/bin:$PATH
 suffix=$(basename "$ROOT" | sed 's/^zenius-\{0,1\}//' | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n-' '-')
-NAME=${ZENIUS_UX_INSTANCE:-uxtest-${suffix:-main}}
+NAME=${ZENIUS_UX_INSTANCE:-uxtest-${suffix:-main}}${ZENIUS_SHARD:+-s${ZENIUS_SHARD%%/*}}
 DEV="$ROOT/scripts/zen-dev.sh"
 # The agent's scripts (the sidebar and '>') load in this suite's Zen:
 # tests/ux/sidebar.test.mjs drives them, with the mock's agents only.
@@ -37,6 +41,18 @@ export ZENIUS_AGENT_SCRIPTS=1
 # about 49: there it's in /tmp.
 . "$ROOT/tests/lib/scratch-home.sh"
 . "$ROOT/tests/lib/node-test.sh"
+# Files named here run as named: test-all's shard splits only the suite's own.
+if (($#)); then
+  files=("$@")
+else
+  files=("$ROOT"/tests/ux/*.test.mjs)
+  shard_pick || exit 2
+fi
+if ((${#files[@]} == 0)); then
+  echo "tests/ux: shard $ZENIUS_SHARD has no files"
+  exit 0
+fi
+node_test_reporters
 scratch_parent=${TMPDIR:-/tmp}
 [[ $(uname) == Darwin ]] && scratch_parent=/tmp
 scratch_home ux "${scratch_parent%/}" || exit 2
@@ -69,13 +85,12 @@ if [[ ${ZENIUS_UX_HEADED:-} == 1 ]]; then
 else
   "$DEV" "$NAME" start
 fi
-if (($#)); then files=("$@"); else files=("$ROOT"/tests/ux/*.test.mjs); fi
 # A hung run mustn't keep Zen open: stop the tests after ZENIUS_UX_TIMEOUT seconds
 # (default 1800). On a loaded Linux server, beside the other suites of a test-all
 # run, the whole suite took 596 s at first and over 900 s by 0.2.2, so the limit
 # leaves it about twice its time.
 limit=${ZENIUS_UX_TIMEOUT:-1800}
-ZENIUS_INSTANCE=$NAME node --test $(node_test_flags "$@") --test-concurrency=1 "${files[@]}" &
+ZENIUS_INSTANCE=$NAME node --test $(node_test_flags "$@") ${REPORTERS[@]+"${REPORTERS[@]}"} --test-concurrency=1 "${files[@]}" &
 pid=$!
 (
   waited=0

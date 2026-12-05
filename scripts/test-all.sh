@@ -6,12 +6,27 @@
 #
 #   scripts/test-all.sh            all suites; exits non-zero if any fails
 #   scripts/test-all.sh smoke ux   only the named suites (smoke, <area>, sdk-unit, sdk-it)
+#   scripts/test-all.sh ux-2       only shard 2 of ux, the same files as in a whole run
 #
 # Each suite starts its own fresh dev instance named after this checkout, so
 # workers sharing a machine don't collide. On Linux the suites run in
 # parallel: a run then takes about as long as the longest suite instead of the
 # sum, and main moves less while a merge check runs. ZENIUS_SERIAL=1 runs them
 # one after another, which is the default on the Mac (the user's laptop).
+# ZENIUS_JOBS=<n> runs at most n lanes at once, the longest first by the lane
+# times in tests/lib/test-times.json (a lane it doesn't time yet first), on
+# the Mac too (1 is serial).
+#
+# The longest suites run as shards when lanes run in parallel (SHARDS below):
+# core-1 to core-4 and so on, each a lane with a dev Zen of its own and a run
+# of the suite's files in the order node --test runs them (sorted by name),
+# which tests/lib/shard.mjs cuts by each file's time in
+# tests/lib/test-times.json. So a run takes about as long as its longest
+# shard, and a shard that failed reruns alone, with the same files, on any
+# machine. The summary names each shard's lane. ZENIUS_SHARDS replaces the
+# list ("core:4 ux:4", or "" for none); a serial run keeps each suite whole,
+# since more Zens one after another only cost time.
+# scripts/lib/test-times.mjs refreshes the table from a run's logs.
 # Logs go to $TMPDIR/zenius-test-all/. Each suite gets a zenius home of its
 # own, never the user's ~/.zenius, and on Linux a temporary folder of its own
 # too (see "lane_home" and "lane" below). A failed suite's summary
@@ -23,11 +38,16 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 [[ -d $HOME/opt/node-v24.22.2-linux-x64/bin ]] && export PATH=$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH
 suffix=$(basename "$ROOT" | sed 's/^zenius-\{0,1\}//' | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n-' '-')
 # On Linux each suite's temporary folder sits right in TMPDIR (see "lane"
-# below), and a test's Unix socket path inside it must fit in 108 bytes. The
-# deepest, the input lane's keyring control socket, ends 61 bytes below
-# TMPDIR. A longer TMPDIR, such as a tool's scratch folder, fails the
-# socket tests in ways that don't name it, so it stops the run here, before
-# anything is written there.
+# below), and a test's Unix socket path inside it must fit in 108 bytes, its
+# closing NUL counted. The deepest are input-1's keyring control socket, 63
+# bytes below TMPDIR, and, in a checkout with the ux suite, a ux shard's
+# self-check socket,
+# /zt-ux-<i>-XXXXXX/zt-ux-XXXXXX/zhome/selfcheck/uxtest-<suffix>-s<i>.sock,
+# 60 bytes below plus the checkout's suffix (for a shard number of one
+# digit). So TMPDIR may have 40 bytes, or fewer in a checkout whose folder
+# name makes a long suffix. A longer TMPDIR, such as a tool's scratch
+# folder, fails the socket tests in ways that don't name it, so it stops the
+# run here, before anything is written there.
 TMPDIR_MAX=40
 if [[ $(uname) == Linux ]]; then
   base=${TMPDIR:-/tmp}
@@ -35,8 +55,17 @@ if [[ $(uname) == Linux ]]; then
   # Bytes, as the socket limit counts them: in a UTF-8 locale ${#base}
   # counts characters.
   bytes=$(printf '%s' "$base" | LC_ALL=C wc -c)
-  if ((bytes > TMPDIR_MAX)); then
-    echo "test-all: TMPDIR is $((bytes)) bytes long, too long for the tests' Unix sockets (108 bytes). Use one of at most $TMPDIR_MAX bytes, or unset it for /tmp." >&2
+  deepest=63
+  if [[ -x $ROOT/tests/ux/run.sh ]]; then
+    ux=$((60 + $(printf '%s' "${suffix:-main}" | LC_ALL=C wc -c)))
+    ((ux > deepest)) && deepest=$ux
+  fi
+  most=$((108 - 1 - deepest))
+  ((most > TMPDIR_MAX)) && most=$TMPDIR_MAX
+  if ((bytes > most)); then
+    why=
+    ((most < TMPDIR_MAX)) && why=" This checkout's suffix, \"${suffix:-main}\", is in a ux shard's socket path: a checkout folder with a shorter name leaves more room."
+    echo "test-all: TMPDIR is $((bytes)) bytes long, too long for the tests' Unix sockets (108 bytes). Use one of at most $most bytes, or unset it for /tmp.$why" >&2
     exit 1
   fi
 fi
@@ -84,9 +113,66 @@ fi
 cd "$ROOT"
 
 serial=${ZENIUS_SERIAL:-}
-[[ -z $serial && $(uname) == Darwin ]] && serial=1
+max_jobs=0
+if [[ -n ${ZENIUS_JOBS:-} ]]; then
+  if [[ ! $ZENIUS_JOBS =~ ^[1-9][0-9]*$ ]]; then
+    echo "test-all: ZENIUS_JOBS is \"$ZENIUS_JOBS\": give the most lanes to run at once, 1 or more." >&2
+    exit 1
+  fi
+  max_jobs=$ZENIUS_JOBS
+  ((max_jobs == 1)) && serial=1
+fi
+[[ -z $serial && $(uname) == Darwin && $max_jobs == 0 ]] && serial=1
+
+# The suites that run as shards, <suite>:<number of shards>: on the server
+# core and ux took about 890 s each as one lane, and input 630 and observe 320,
+# while every other suite took under 230 s (a whole test-all on the server at
+# 0.2.2). With these, the longest shards are a file each (input's
+# zenius.test.mjs, ux's sidebar.test.mjs), about 330 s. Only a suite whose
+# run.sh takes a shard (shard_pick, tests/lib/node-test.sh) can be split:
+# another would run whole in each of its lanes, on one dev Zen.
+SHARDS=${ZENIUS_SHARDS-core:4 ux:4 input:2 observe:2}
+for entry in $SHARDS; do
+  if [[ ! $entry =~ ^[a-z0-9_-]+:[1-9][0-9]*$ ]]; then
+    echo "test-all: \"$entry\" in ZENIUS_SHARDS isn't <suite>:<number of shards>." >&2
+    exit 1
+  fi
+  split_suite=${entry%%:*}
+  if [[ ${entry#*:} != 1 ]]; then
+    case $split_suite in
+      # Their runners, scripts/test-smoke.sh and the SDK's own, take no shard.
+      smoke | sdk-unit | sdk-it) ;;
+      # A suite this checkout doesn't have runs in no lane, split or not.
+      *) [[ ! -e tests/$split_suite/run.sh ]] || grep -q shard_pick "tests/$split_suite/run.sh" && continue ;;
+    esac
+    echo "test-all: ZENIUS_SHARDS splits $split_suite, whose runner takes no shard: only a suite whose tests/<suite>/run.sh calls shard_pick can be split." >&2
+    exit 1
+  fi
+done
+shards_of() {
+  local entry
+  for entry in $SHARDS; do
+    if [[ ${entry%%:*} == "$1" ]]; then
+      echo "${entry#*:}"
+      return
+    fi
+  done
+  echo 1
+}
+# A caller's shard or times file would reach every lane: test-all sets them
+# for the lanes it splits, and only there.
+unset ZENIUS_SHARD ZENIUS_TEST_TIMES
 
 wanted() { ((${#ONLY[@]} == 0)) && return 0; local s; for s in "${ONLY[@]}"; do [[ $s == "$1" ]] && return 0; done; return 1; }
+# A shard named, <suite>-<i>, of this suite.
+shard_named() {
+  local s
+  for s in ${ONLY[@]+"${ONLY[@]}"}; do
+    [[ $s =~ ^(.+)-[1-9][0-9]*$ && ${BASH_REMATCH[1]} == "$1" ]] && return 0
+  done
+  return 1
+}
+wanted_suite() { wanted "$1" || shard_named "$1"; }
 ONLY=("$@")
 now() { node -e 'console.log(Date.now())'; }
 entries() { if (($1 == 1)); then echo "1 entry"; else echo "$1 entries"; fi; }
@@ -134,7 +220,16 @@ lane_home() {
 # Runs one suite and leaves "PASS|FAIL <ms> <entries left in its temporary
 # folder>" in its .result file.
 lane() {
-  local t0 tmp= kept entry verdict=FAIL left=0; local -a leftovers=(); t0=$(now)
+  local t0 tmp= kept entry verdict=FAIL left=0 base=$1 shard= n; local -a leftovers=(); t0=$(now)
+  # A shard's lane, <suite>-<i>: the suite's runner, given ZENIUS_SHARD=i/n.
+  if [[ $1 =~ ^(.+)-([1-9][0-9]*)$ ]]; then
+    n=$(shards_of "${BASH_REMATCH[1]}")
+    if ((n > 1)); then
+      base=${BASH_REMATCH[1]}
+      shard=${BASH_REMATCH[2]}/$n
+    fi
+  fi
+  rm -f -- "$LOGS/$1.times"
   if [[ -n $TMPBASE ]]; then
     # The folder a failing run of this suite kept: removed only if its path
     # is exactly one that mktemp makes for this suite (no "..", nothing
@@ -151,8 +246,12 @@ lane() {
   # or the zenius home (lane_home), which goes when the subshell ends.
   if (
     if [[ -n $tmp ]]; then export TMPDIR=$tmp; fi
+    if [[ -n $shard ]]; then export ZENIUS_SHARD=$shard; fi
+    # The split suites' runners write each file's time there, for
+    # scripts/lib/test-times.mjs (tests/lib/node-test.sh, node_test_reporters).
+    if (($(shards_of "$base") > 1)); then export ZENIUS_TEST_TIMES=$LOGS/$1.times; fi
     lane_home || exit 1
-    suite "$1"
+    suite "$base"
   ) >"$LOGS/$1.log" 2>&1; then verdict=PASS; fi
   if [[ -n $tmp ]]; then
     # The CLI's compile cache (Node's own folder, from a CLI before 0.1.4),
@@ -171,14 +270,14 @@ lane() {
 }
 
 names=()
-wanted smoke && names+=(smoke)
+wanted_suite smoke && names+=(smoke)
 for dir in tests/*/; do
   area=$(basename "$dir")
   # live runs agents against public sites (the eval harness's live rounds):
   # never here. mac holds every area's Mac-only tests (tests/mac/README.md),
   # run on the Mac against a checkout with the agent's sidebar: not here either.
   case $area in fixtures | golden | bench | live | mac) continue ;; esac
-  [[ -x $dir/run.sh ]] && wanted "$area" && names+=("$area")
+  [[ -x $dir/run.sh ]] && wanted_suite "$area" && names+=("$area")
 done
 sdk=()
 failed=()
@@ -195,13 +294,42 @@ elif wanted sdk-unit || wanted sdk-it; then
   failed+=(sdk)
 fi
 
+# The lanes, in the summary's order: each suite whole, or as its shards when
+# it has more than one and lanes run in parallel, or a shard of it is named.
+lanes=()
+for name in ${names[@]+"${names[@]}"}; do
+  n=$(shards_of "$name")
+  if ((n > 1)) && { [[ -z $serial ]] || shard_named "$name"; }; then
+    for ((i = 1; i <= n; i++)); do
+      if wanted "$name" || wanted "$name-$i"; then lanes+=("$name-$i"); fi
+    done
+  else
+    lanes+=("$name")
+  fi
+done
+# Every name given must be a suite or one of its lanes: a shard that doesn't
+# exist (ux-4 of 3) would otherwise run nothing and pass.
+for s in ${ONLY[@]+"${ONLY[@]}"}; do
+  case " ${names[*]-} ${lanes[*]-} sdk-unit sdk-it " in
+    *" $s "*) ;;
+    *)
+      echo "test-all: no suite or shard named $s here (suites: smoke, the folders in tests/ with a run.sh, sdk-unit, sdk-it; shards: $SHARDS)." >&2
+      exit 1
+      ;;
+  esac
+done
+
 # A suite whose last run failed keeps that run's log as <suite>.log.failed:
 # the rerun that shows a failure was a flake would otherwise write over the
 # only log of it, which the suite's owner needs. One per suite, the latest,
 # with the failed run's time as its own (ls -l shows it). Its name doesn't
 # end in .log, so a check over the folder's *.log reads this run's logs only.
 rotated=" "
-for name in ${names[@]+"${names[@]}"} ${sdk[@]+"${sdk[@]}"}; do
+# A whole run starts the times afresh: scripts/lib/test-times.mjs folds every
+# .times file in the folder, and one an earlier run left, such as a serial
+# run's core.times beside core-1.times, would bring its old times back.
+if ((${#ONLY[@]} == 0)); then rm -f -- "$LOGS"/*.times; fi
+for name in ${lanes[@]+"${lanes[@]}"} ${sdk[@]+"${sdk[@]}"}; do
   if [[ -f $LOGS/$name.result && -f $LOGS/$name.log && $(<"$LOGS/$name.result") == FAIL* ]]; then
     mv -f -- "$LOGS/$name.log" "$LOGS/$name.log.failed" && rotated+="$name "
   fi
@@ -209,15 +337,28 @@ for name in ${names[@]+"${names[@]}"} ${sdk[@]+"${sdk[@]}"}; do
 done
 t0=$(now)
 if [[ -n $serial ]]; then
-  for name in ${names[@]+"${names[@]}"} ${sdk[@]+"${sdk[@]}"}; do lane "$name"; done
+  for name in ${lanes[@]+"${lanes[@]}"} ${sdk[@]+"${sdk[@]}"}; do lane "$name"; done
 else
-  for name in ${names[@]+"${names[@]}"}; do lane "$name" & done
-  # sdk-unit and sdk-it both rebuild sdk/dist, so they share one lane.
-  if ((${#sdk[@]})); then (for name in "${sdk[@]}"; do lane "$name"; done) & fi
+  # sdk-unit and sdk-it both rebuild sdk/dist, so they share one lane, which
+  # the order names sdk-unit+sdk-it. The longest lanes start first
+  # (tests/lib/shard.mjs --order), which matters with ZENIUS_JOBS.
+  queue=(${lanes[@]+"${lanes[@]}"})
+  if ((${#sdk[@]})); then queue+=("$(IFS=+; echo "${sdk[*]}")"); fi
+  ordered=$(node tests/lib/shard.mjs --order ${queue[@]+"${queue[@]}"} 2>/dev/null) && [[ -n $ordered ]] && queue=($ordered)
+  for name in ${queue[@]+"${queue[@]}"}; do
+    if ((max_jobs > 0)); then
+      while (($(jobs -pr | wc -l) >= max_jobs)); do sleep 1; done
+    fi
+    if [[ $name == *+* ]]; then
+      (for part in ${name//+/ }; do lane "$part"; done) &
+    else
+      lane "$name" &
+    fi
+  done
   wait
 fi
 
-for name in ${names[@]+"${names[@]}"} ${sdk[@]+"${sdk[@]}"}; do
+for name in ${lanes[@]+"${lanes[@]}"} ${sdk[@]+"${sdk[@]}"}; do
   verdict=FAIL ms='?' left=0 earlier=
   read -r verdict ms left 2>/dev/null <"$LOGS/$name.result"
   [[ $rotated == *" $name "* ]] && earlier="; its failed run before this one is in $LOGS/$name.log.failed"
@@ -243,6 +384,7 @@ for name in ${names[@]+"${names[@]}"} ${sdk[@]+"${sdk[@]}"}; do
   fi
 done
 mode=$([[ -n $serial ]] && echo serial || echo parallel)
+[[ -z $serial ]] && ((max_jobs > 1)) && mode="$mode, at most $max_jobs at once"
 if ((${#failed[@]})); then
   echo "test-all: ${#failed[@]} failed: ${failed[*]} ($mode, $(( ($(now) - t0) / 1000 )) s)"
   exit 1

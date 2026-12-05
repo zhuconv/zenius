@@ -11,6 +11,11 @@
 # With no files named and no visible Zen, tests/input/keyring.sh then runs
 # the saved-card test on a Zen with a private keyring (Linux only).
 #
+#   ZENIUS_SHARD=2/2 tests/input/run.sh      shard 2 of 2, instance "inputtest-<suffix>-s2"
+#
+# test-all runs the suite as shards, each in a lane with a Zen of its own
+# (tests/lib/node-test.sh, shard_pick); the keyring test goes with shard 1.
+#
 # A visible Zen on the Mac shares the user's pasteboard. Only
 # tests/input/system-clipboard.mjs may touch the system clipboard (on the Mac
 # it only reads the change count), so this refuses to run while any other
@@ -19,7 +24,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [[ -d $HOME/opt/node-v24.22.2-linux-x64/bin ]] && export PATH=$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH
 suffix=$(basename "$ROOT" | sed 's/^zenius-\{0,1\}//' | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n-' '-')
-NAME=${ZENIUS_INPUT_INSTANCE:-inputtest-${suffix:-main}}
+NAME=${ZENIUS_INPUT_INSTANCE:-inputtest-${suffix:-main}}${ZENIUS_SHARD:+-s${ZENIUS_SHARD%%/*}}
 DEV="$ROOT/scripts/zen-dev.sh"
 
 # The dev Zen's zenius home: the caller's (test-all gives each lane one), or
@@ -42,8 +47,15 @@ elif [[ ${ZENIUS_INPUT_HEADED:-} == 1 && $(uname -s) == Darwin ]]; then
   files=("$ROOT"/tests/input/mac/*.test.mjs)
   echo "tests/input/run.sh: a visible Zen on the Mac runs only tests/input/mac/ unless you name files" >&2
 else
+  # test-all's shard splits only the suite's own files, never ones named here.
   files=("$ROOT"/tests/input/*.test.mjs)
+  shard_pick || exit 2
 fi
+if ((${#files[@]} == 0)); then
+  echo "tests/input: shard $ZENIUS_SHARD has no files"
+  exit 0
+fi
+node_test_reporters
 CLIPBOARD_API='Services\.clipboard|nsIClipboard|widget/clipboard|clipboardhelper|navigator\.clipboard|NSPasteboard|pbcopy|pbpaste|osascript'
 rc=0
 found=$(grep -rlE -e "$CLIPBOARD_API" --include='*.mjs' -- "$ROOT/tests/input" "${files[@]}") || rc=$?
@@ -68,8 +80,8 @@ else
   "$DEV" "$NAME" start
 fi
 status=0
-ZENIUS_INSTANCE=$NAME node --test $(node_test_flags ${opts[@]+"${opts[@]}"}) --test-concurrency=1 ${opts[@]+"${opts[@]}"} "${files[@]}" || status=$?
-if ((!$#)) && [[ ${ZENIUS_INPUT_HEADED:-} != 1 ]]; then
+ZENIUS_INSTANCE=$NAME node --test $(node_test_flags ${opts[@]+"${opts[@]}"}) ${REPORTERS[@]+"${REPORTERS[@]}"} --test-concurrency=1 ${opts[@]+"${opts[@]}"} "${files[@]}" || status=$?
+if ((!$#)) && shard_first && [[ ${ZENIUS_INPUT_HEADED:-} != 1 ]]; then
   "$DEV" "$NAME" stop >/dev/null || true
   "$ROOT/tests/input/keyring.sh" || status=$?
 fi

@@ -26,6 +26,19 @@ own `~/.zenius`, which holds the user's config and their daily Zen's socket.
 `scripts/test-all.sh` gives each suite a zenius home of its own, and a
 suite's `run.sh` makes one when its caller gave none.
 
+On Linux test-all runs its suites in parallel lanes, and the longest (core,
+ux, input and observe) as shards: lanes `core-1` to `core-4` and so on, each
+with a dev Zen of its own and a run of the suite's files in the order
+`node --test` runs them (sorted by name), cut by their times in
+`lib/test-times.json` (`lib/shard.mjs`). The same files and the same table
+always make the same shards, on any machine, so `scripts/test-all.sh ux-2`
+reruns a failed shard alone.
+`ZENIUS_JOBS=<n>` caps the lanes at once, the longest first, on the Mac too,
+where they otherwise run one at a time and each suite whole. After a whole
+run on the server, `node scripts/lib/test-times.mjs <its log folder>`
+refreshes the times. New times move the cuts, so a refreshed table lands with
+a whole test-all that passed on it.
+
 ## e2e
 
 - `e2e/run.sh` runs the zenius target on a fresh headless dev instance of

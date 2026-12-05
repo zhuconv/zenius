@@ -6,6 +6,10 @@
 #   tests/observe/run.sh tests/observe/dialogs.test.mjs
 #   ZENIUS_OBSERVE_HEADED=1 tests/observe/run.sh tests/observe/mac/mac.test.mjs   (the Mac checks)
 #   ZENIUS_OBSERVE_TIMEOUT=<s>   the run's limit (default 900, headed 180)
+#   ZENIUS_SHARD=2/2 tests/observe/run.sh         shard 2 of 2, instance "obstest-<suffix>-s2"
+#
+# test-all runs the suite as shards, each in a lane with a Zen of its own
+# (tests/lib/node-test.sh, shard_pick).
 #
 # The boundary tests (surfaces, I5, caps, control) are their own suite,
 # tests/observe-vectors, which runs through this script on another instance.
@@ -13,13 +17,25 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [[ -d $HOME/opt/node-v24.22.2-linux-x64/bin ]] && export PATH=$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH
 suffix=$(basename "$ROOT" | sed 's/^zenius-\{0,1\}//' | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n-' '-')
-NAME=${ZENIUS_OBSERVE_INSTANCE:-obstest-${suffix:-main}}
+NAME=${ZENIUS_OBSERVE_INSTANCE:-obstest-${suffix:-main}}${ZENIUS_SHARD:+-s${ZENIUS_SHARD%%/*}}
 DEV="$ROOT/scripts/zen-dev.sh"
 
 # The dev Zen's zenius home: the caller's (test-all gives each lane one), or
 # one of this run's own, which every way out removes once Zen has stopped.
 . "$ROOT/tests/lib/scratch-home.sh"
 . "$ROOT/tests/lib/node-test.sh"
+# Files named here run as named: test-all's shard splits only the suite's own.
+if (($#)); then
+  files=("$@")
+else
+  files=("$ROOT"/tests/observe/*.test.mjs)
+  shard_pick || exit 2
+fi
+if ((${#files[@]} == 0)); then
+  echo "tests/observe: shard $ZENIUS_SHARD has no files"
+  exit 0
+fi
+node_test_reporters
 own_zenius_home observe || exit 2
 trap drop_own_zenius_home EXIT
 # The agent's scripts (the sidebar and '>') load in this suite's Zen too:
@@ -53,8 +69,7 @@ if [[ $HEADED == 1 ]]; then
 else
   "$DEV" "$NAME" start
 fi
-if (($#)); then files=("$@"); else files=("$ROOT"/tests/observe/*.test.mjs); fi
-ZENIUS_INSTANCE=$NAME node --test $(node_test_flags "$@") --test-concurrency=1 --test-timeout=120000 "${files[@]}" &
+ZENIUS_INSTANCE=$NAME node --test $(node_test_flags "$@") ${REPORTERS[@]+"${REPORTERS[@]}"} --test-concurrency=1 --test-timeout=120000 "${files[@]}" &
 run=$!
 # The watchdog does nothing once its sleep is killed (&&), and keeps its own
 # stderr quiet ("Terminated"); its message goes to ours (fd 3).
