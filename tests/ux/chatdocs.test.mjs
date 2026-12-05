@@ -1,9 +1,10 @@
-// The agent sidebar's Chat has one zenius tool, its docs: zenius's own text,
-// which never touches the browser, so a user can ask Chat what an error
-// means. Every other zenius tool stays out of Chat at each layer: Chat's
-// zenius server serves the docs alone (zenius mcp --docs-only), Claude
-// Code's options and settings allow no other, and the zenius-only hook
-// refuses the rest. The docs answer while no Zen runs. The sidebar's agents
+// The agent sidebar's Chat has two zenius tools: its docs, zenius's own
+// text, which never touches the browser, so a user can ask Chat what an
+// error means; and offer_work, a signal with no arguments that has the
+// panel offer Continue in Work. Every other zenius tool stays out of Chat at
+// each layer: Chat's zenius server serves those two alone (zenius mcp
+// --docs-only), Claude Code's options and settings allow no other, and the
+// zenius-only hook refuses the rest. Both answer while no Zen runs. The sidebar's agents
 // and their zenius servers also take this Zen's zenius home and working
 // folder, so a dev Zen's never reach the user's own.
 import assert from "node:assert/strict";
@@ -129,7 +130,7 @@ async function zeniusTools() {
   return names;
 }
 
-test("Chat's zenius server is zenius mcp --docs-only, for Claude Code and Codex alike, and Claude Code's Chat allows only its docs of zenius's tools", async () => {
+test("Chat's zenius server is zenius mcp --docs-only, for Claude Code and Codex alike, and Claude Code's Chat allows only its docs and offer_work of zenius's tools", async () => {
   const s = await sessions();
   const env = ["ZENIUS_INSTANCE", "ZENIUS_HOME", "ZENIUS_WORKING_DIR"];
   assert.deepEqual(
@@ -139,8 +140,8 @@ test("Chat's zenius server is zenius mcp --docs-only, for Claude Code and Codex 
   assert.deepEqual([s.codex.command, s.codex.args, Object.keys(s.codex.env)], [CLI, ["mcp", "--docs-only"], env]);
   assert.deepEqual(s.codexWork.args, ["mcp", "--sidebar"], "Work's server is the whole one, with the sidebar's grants under the launcher");
   const zenius = list => list.filter(tool => tool.startsWith("mcp__"));
-  assert.deepEqual(zenius(s.options.allowedTools), ["mcp__zenius__docs"]);
-  assert.deepEqual(zenius(s.options.settings.permissions.allow), ["mcp__zenius__docs"]);
+  assert.deepEqual(zenius(s.options.allowedTools), ["mcp__zenius__docs", "mcp__zenius__offer_work"]);
+  assert.deepEqual(zenius(s.options.settings.permissions.allow), ["mcp__zenius__docs", "mcp__zenius__offer_work"]);
   assert.equal(s.options.settings.permissions.defaultMode, "dontAsk", "a tool not allowed is refused, not asked about");
   assert.equal(s.options.strictMcpConfig, true);
   assert.deepEqual(s.options.mcpServers, {});
@@ -169,7 +170,7 @@ test("the sidebar's agents and their zenius servers, Chat's and Work's, take thi
   }
 });
 
-test("Chat's server, run as the sidebar runs it, answers with zenius's docs while no Zen runs, and has no other tool", async () => {
+test("Chat's server, run as the sidebar runs it, answers with zenius's docs and offer_work while no Zen runs, and has no other tool", async () => {
   const [server] = (await sessions()).claude;
   const others = (await zeniusTools()).filter(name => name !== "docs");
   const env = { ...Object.fromEntries(server.env.map(e => [e.name, e.value])), ZENIUS_INSTANCE: NO_ZEN };
@@ -177,15 +178,18 @@ test("Chat's server, run as the sidebar runs it, answers with zenius's docs whil
     { method: "tools/list" },
     { method: "tools/call", params: { name: "docs", arguments: { topic: "ZEN_URL_NOT_ALLOWED" } } },
     { method: "resources/read", params: { uri: "zenius://docs/urls" } },
+    { method: "tools/call", params: { name: "offer_work", arguments: {} } },
     ...others.map(name => ({ method: "tools/call", params: { name, arguments: { url: "https://example.com/" } } })),
   ]);
   assert.equal(chat.code, 0, chat.err);
-  assert.match(chat.init.instructions, /zenius's docs only, and no browser tools/);
-  const [list, docs, urls, ...refused] = chat.answers;
+  assert.match(chat.init.instructions, /zenius's docs and offer_work, and no browser tools/);
+  const [list, docs, urls, offer, ...refused] = chat.answers;
   assert.deepEqual(
     list.result.tools.map(t => t.name),
-    ["docs"]
+    ["docs", "offer_work"]
   );
+  assert.equal(offer.result.isError, undefined, offer.result.content[0].text);
+  assert.match(offer.result.content[0].text, /^Offer Continue in Work\nThe user now sees Continue in Work under your answer\./);
   assert.equal(docs.result.isError, undefined, docs.result.content[0].text);
   assert.match(docs.result.content[0].text, /^Read zenius's docs: "ZEN_URL_NOT_ALLOWED"\nzenius \S+\n\n# ZEN_URL_NOT_ALLOWED\n\nAgents load only http:/);
   assert.match(urls.result.contents[0].text, /^# URLs$/m);
@@ -195,8 +199,9 @@ test("Chat's server, run as the sidebar runs it, answers with zenius's docs whil
   });
 });
 
-test("the zenius-only hook lets Chat read zenius's docs and refuses every other zenius tool there", async () => {
+test("the zenius-only hook lets Chat read zenius's docs and offer Work, and refuses every other zenius tool there", async () => {
   assert.equal(chatHook("mcp__zenius__docs", { topic: "errors" }), "runs");
+  assert.equal(chatHook("mcp__zenius__offer_work", {}), "runs");
   for (const name of await zeniusTools()) {
     if (name === "docs") continue;
     assert.match(chatHook(`mcp__zenius__${name}`, { url: "https://example.com/" }), /isn't available in the sidebar's Chat/, name);

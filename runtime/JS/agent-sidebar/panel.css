@@ -2787,3 +2787,240 @@ body.dragging::after {
   content: "–";
   color: var(--faint);
 }
+
+/* --- Continue in Work ----------------------------------------------------------
+ * Chat hands its thread to a Work task: the offer its agent raises, an
+ * answer's ⋯ with Retry and Branch into Work, the chat a new task takes
+ * along (the composer's chip), and that chat's card over the task's first
+ * question. */
+
+/* The offer (renderOffer): the arrival card's look, over the box, with
+ * Continue in Work as its one filled button. */
+#offer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "text close"
+    "go go";
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--box-bg);
+  box-shadow: 0 6px 16px -8px light-dark(rgba(0, 0, 0, 0.22), rgba(0, 0, 0, 0.6));
+  font-size: 12px;
+  line-height: 18px;
+  animation: arrival-in 180ms ease-out;
+}
+
+#offer[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #offer {
+    animation: none;
+  }
+}
+
+#offer-text {
+  grid-area: text;
+  align-self: start;
+  overflow-wrap: anywhere;
+}
+
+#offer .ghost {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--box-bg);
+  color: var(--fg);
+  font: inherit;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#offer .ghost#offer-go {
+  grid-area: go;
+  justify-self: end;
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+}
+
+#offer .ghost#offer-go:hover {
+  filter: brightness(0.92);
+}
+
+#offer .ghost#offer-close {
+  grid-area: close;
+  align-self: start;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 20px;
+}
+
+#offer .ghost#offer-close:hover {
+  background: var(--code-bg);
+  color: var(--fg);
+}
+
+/* An answer's ⋯, beside Copy and Save in Chat. */
+.actions .more::before {
+  background-image: url("chrome://browser/skin/zen-icons/menu.svg");
+}
+
+/* Its menu (openAnswerMenu): the header menu's look, under the ⋯ it opened
+ * from, or over it near the panel's bottom. */
+#answer-menu {
+  position: fixed;
+  z-index: 6;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+#answer-menu[hidden] {
+  display: none;
+}
+
+#answer-menu button {
+  border: none;
+  border-radius: 6px;
+  padding: 5px 8px;
+  text-align: start;
+}
+
+#answer-menu button:hover:not(:disabled),
+#answer-menu button:focus-visible {
+  background: var(--code-bg);
+  outline: none;
+}
+
+#answer-menu button:disabled {
+  color: var(--muted);
+}
+
+/* The chat a new task takes along (renderCarry): the selection chip's look. */
+#carry {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border-inline-start: 3px solid var(--quote);
+  background: var(--user-bg);
+  border-radius: 6px;
+  padding: 4px 4px 4px 8px;
+}
+
+#carry[hidden] {
+  display: none;
+}
+
+#carry-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+#carry-text b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+:root:not([data-carry="true"]) #empty .carry-only,
+:root[data-carry="true"] #empty .work-only,
+#empty:has(#no-agent:not([hidden])) .carry-only {
+  display: none;
+}
+
+/* That chat over the task's first question (fillCarried), as a quote:
+ * where it came from, its count, Show and Open chat, and when shown its
+ * lines, each cut to a few. */
+.msg.user .carried {
+  margin-bottom: 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--quote);
+  font-size: 12px;
+}
+
+.msg.user .carried-head {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.msg.user .carried-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  color: var(--muted);
+}
+
+.msg.user .carried-meta button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.msg.user .carried-meta button:hover {
+  text-decoration: underline;
+}
+
+.msg.user .carried-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.msg.user .carried-list[hidden] {
+  display: none;
+}
+
+.msg.user .carried-line {
+  color: var(--muted);
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.msg.user .carried-line b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* A chat's note that a task took it up (fillNote): its Open task. */
+.msg.note .note-task {
+  margin-inline-start: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.msg.note .note-task:hover {
+  text-decoration: underline;
+}

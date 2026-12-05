@@ -54,7 +54,8 @@ export function usage(): string {
   zenius mcp [--docs-only | --sidebar]
                                  serve browser tools to Claude Code or Codex over MCP (stdio);
                                  see docs/mcp.md for registering it. --docs-only serves the
-                                 docs tool alone, which needs no Zen; --sidebar narrows the
+                                 docs tool and the sidebar Chat's offer_work, which need no
+                                 Zen; --sidebar narrows the
                                  sandboxed launcher's grants to the agent sidebar's
   zenius sidebar start|send|status|list|stop
                                  remote tasks in the sidebar: zenius sidebar --help
@@ -150,8 +151,9 @@ export async function main(argv: string[], launch: LaunchTimes = {}): Promise<nu
     case "doctor":
       return doctorCommand(args);
     case "mcp": {
-      // --docs-only: the docs tool alone, for the agent sidebar's Chat. A CLI
-      // older than it refuses the flag, so it never serves Chat its browser tools.
+      // --docs-only: the agent sidebar's Chat's server, the docs tool and
+      // offer_work, neither of which reaches Zen. A CLI older than the flag
+      // refuses it, so it never serves Chat its browser tools.
       // --sidebar: Work's server. The sandboxed launcher grants it the working
       // folder alone, and the server offers its script tool only once that
       // launcher says so (docs/mcp.md, "script").

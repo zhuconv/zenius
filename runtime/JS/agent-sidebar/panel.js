@@ -127,6 +127,15 @@ const els = {
   archivedBar: $("archived-bar"),
   archivedText: $("archived-text"),
   unarchive: $("unarchive"),
+  offer: $("offer"),
+  offerGo: $("offer-go"),
+  offerClose: $("offer-close"),
+  answerMenu: $("answer-menu"),
+  answerRetry: $("answer-retry"),
+  answerBranch: $("answer-branch"),
+  carry: $("carry"),
+  carryText: $("carry-text"),
+  carryRemove: $("carry-remove"),
 };
 
 let conv = null;
@@ -501,10 +510,67 @@ function pageLinkButton(link, className = "") {
   return button;
 }
 
+/**
+ * The chat a task's first question took along (Continue in Work,
+ * AgentService.carryChat), over its words: the page it was about, how many
+ * of its messages came, Show for them, each cut to a few lines, and Open
+ * chat, back to the chat itself while it's kept (glue.openChat).
+ */
+function fillCarried(el, carried) {
+  const messages = (Array.isArray(carried?.messages) ? carried.messages : []).filter(m => typeof m?.text === "string");
+  const title = pageTitle(carried) || pageAddress(String(carried?.url ?? ""));
+  const head = div("carried-head", title ? `From your chat about “${title}”` : "From your chat");
+  head.dir = "auto";
+  const count = `${messages.length} ${messages.length === 1 ? "message" : "messages"}`;
+  const meta = div("carried-meta");
+  meta.append(span("carried-count", carried?.cut ? `${count}, the latest` : count));
+  const list = div("carried-list");
+  list.hidden = true;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.textContent = "Show";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    if (!list.childElementCount) {
+      for (const m of messages) {
+        const line = div(`carried-line ${m.role === "user" ? "user" : "answer"}`);
+        const who = document.createElement("b");
+        who.textContent = m.role === "user" ? "You: " : "Chat: ";
+        line.append(who, m.text);
+        line.dir = "auto";
+        list.append(line);
+      }
+    }
+    list.hidden = !list.hidden;
+    toggle.textContent = list.hidden ? "Show" : "Hide";
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
+  });
+  meta.append(toggle);
+  const uid = typeof carried?.uid === "string" ? carried.uid : "";
+  if (uid && glue?.keepsChats) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = "Open chat";
+    open.title = "The chat in its tab, as it is now";
+    open.addEventListener("click", async event => {
+      if (event.isTrusted && !(await glue.openChat?.(uid))) {
+        open.replaceWith(span("carried-gone", "That chat is no longer kept"));
+      }
+    });
+    meta.append(open);
+  }
+  el.replaceChildren(head, meta, list);
+  return el;
+}
+
 /** A question: where it came from, the passage it is about, its files, its
- * text, its page and a link to it, and a button to edit it. */
+ * text, its page and a link to it, and a button to edit it. A task's first
+ * question may carry a chat (fillCarried). */
 function fillQuestion(el, message) {
   const parts = [];
+  if (message.carried) {
+    parts.push(fillCarried(div("carried"), message.carried));
+  }
   if (message.steered) {
     // Sent into the running turn (Steer, Cmd+Enter): the answer above it was
     // still coming, and it goes on below.
@@ -1181,6 +1247,31 @@ function renderMessage(message, index) {
  * could hold any URL.
  */
 function fillNote(el, message) {
+  // A chat a task took up (Continue in Work): the task's name, and Open
+  // task while the task is there.
+  const task = typeof message.task === "string" && message.task ? AgentService.taskByUid(message.task, scope) : null;
+  if (task) {
+    const name = span("note-name", taskName(task) || "New task");
+    name.dir = "auto";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "note-task";
+    open.textContent = "Open task";
+    open.addEventListener("click", event => {
+      if (!event.isTrusted) {
+        return;
+      }
+      // Removed since the note was drawn: the note as it shows after a
+      // restart, without the task.
+      if (!AgentService.taskByUid(message.task, scope)) {
+        fillNote(el, message);
+        return;
+      }
+      glue.showTask?.(message.task);
+    });
+    el.replaceChildren(`${message.text}: `, name, open);
+    return;
+  }
   const link = message.link;
   const at = link?.text && /^https:\/\//.test(link.url ?? "") ? message.text.indexOf(link.text) : -1;
   if (at < 0) {
@@ -1309,9 +1400,14 @@ function turnParts(message) {
 /**
  * One copy and save row per turn, on its last part, once the turn has ended:
  * the parts between thoughts and steps are one answer, which the row copies
- * and saves whole (act). Code blocks keep their own buttons.
+ * and saves whole (act). In Chat, its ⋯ opens Retry and Branch into Work
+ * (openAnswerMenu). Code blocks keep their own buttons.
  */
 function renderAnswerActions() {
+  const buttons = [["copy", "Copy the Markdown"], ["save", "Save as .md"]];
+  if (conv.kind !== "work" && !conv.external) {
+    buttons.push(["more", "More"]);
+  }
   // The turn the agent is on, steers and all, hasn't ended.
   const going = conv.busy ? conv.messages.findLastIndex(m => m.role === "user" && !m.steered) : conv.messages.length;
   const ends = new Set();
@@ -1333,7 +1429,9 @@ function renderAnswerActions() {
     const has = el.querySelector(":scope > .actions");
     const wanted = ends.has(messageOf.get(el));
     if (wanted && !has) {
-      el.append(actionRow([["copy", "Copy the Markdown"], ["save", "Save as .md"]]));
+      const row = actionRow(buttons);
+      row.querySelector(".more")?.setAttribute("aria-haspopup", "menu");
+      el.append(row);
     } else if (!wanted && has) {
       has.remove();
     }
@@ -2134,6 +2232,10 @@ document.addEventListener(
     if (!els.menu.hidden && !event.target.closest?.("#menu, #more")) {
       closeMenu();
     }
+    // Not on a ⋯: its click opens that answer's menu, or closes this one.
+    if (!els.answerMenu.hidden && !event.target.closest?.("#answer-menu, .actions .more")) {
+      closeAnswerMenu({ focus: false });
+    }
     if (!els.picker.hidden && !event.target.closest?.("#picker, #pick-fly, #pick")) {
       closePicker({ focus: false });
     }
@@ -2468,6 +2570,8 @@ function renderAll() {
   renderExternal();
   renderBinding();
   renderOptions();
+  renderOffer();
+  renderCarry();
   renderChip();
   renderHandBack();
   renderAttachments();
@@ -2479,10 +2583,18 @@ function renderAll() {
 function onChange(change) {
   if (change.type === "reset") {
     editing = null;
+    closeAnswerMenu({ focus: false });
     listFor(conv).replaceChildren();
     renderAll();
+  } else if (change.type === "offer") {
+    renderOffer();
+  } else if (change.type === "carry") {
+    renderCarry();
   } else if (change.type === "truncate") {
     // An edited question: it and what came after it go.
+    if (answerFor && change.dropped.includes(answerFor.message)) {
+      closeAnswerMenu({ focus: false });
+    }
     for (const message of change.dropped) {
       rendered.get(message)?.el.remove();
     }
@@ -2502,6 +2614,10 @@ function onChange(change) {
       scheduleRender(); // steps stop running with the turn
       renderOptions();
       renderLive();
+      // Retry waits for the turn's end (renderAnswerMenu).
+      if (!els.answerMenu.hidden) {
+        renderAnswerMenu();
+      }
     }
   } else if (change.type === "task" || change.type === "zen") {
     scheduleBinding();
@@ -3088,10 +3204,184 @@ function sendEdit(text) {
   editing = null; // the question's element goes with it
   els.input.focus();
   // The edit is the user's own words, even of a question another of their
-  // agents sent (a remote task's): it doesn't keep that source.
-  glue.submit(conv, { question, selection: message.selection, attachments, replace: message, source: message.source === "remote" ? null : message.source });
+  // agents sent (a remote task's): it doesn't keep that source. A task's
+  // first question keeps the chat it carries.
+  glue.submit(conv, {
+    question,
+    selection: message.selection,
+    attachments,
+    replace: message,
+    source: message.source === "remote" ? null : message.source,
+    carried: message.carried ?? null,
+  });
   followUp(conv);
 }
+
+// --- An answer's ⋯ (Chat): Retry and Branch into Work ------------------------
+
+let answerFor = null; // the answer whose ⋯ opened the menu: { message, button }
+
+/** The question an answer replies to: the user's message its turn started with. */
+function questionOf(message) {
+  const i = conv?.messages.indexOf(message) ?? -1;
+  return i < 0 ? null : (conv.messages.slice(0, i).findLast(m => m.role === "user" && !m.hidden) ?? null);
+}
+
+/** Open the ⋯ menu of an answer's row under its button, or over it where the panel ends; a second click closes it. */
+function openAnswerMenu(button) {
+  const message = messageOf.get(button.closest(".msg"));
+  if (!els.answerMenu.hidden && answerFor?.button === button) {
+    closeAnswerMenu();
+    return;
+  }
+  closeAnswerMenu({ focus: false });
+  if (!message || !conv || conv.kind === "work" || conv.external) {
+    return;
+  }
+  answerFor = { message, button };
+  renderAnswerMenu();
+  els.answerMenu.hidden = false;
+  placeAnswerMenu();
+  button.setAttribute("aria-expanded", "true");
+  els.answerMenu.querySelector("button:not(:disabled)")?.focus();
+}
+
+/** The menu by its button: under it, or over it where the panel ends. Once the button leaves the thread's view, the menu closes. */
+function placeAnswerMenu() {
+  const button = answerFor?.button;
+  const at = button?.isConnected ? button.getBoundingClientRect() : null;
+  const view = els.messages.getBoundingClientRect();
+  if (!at || at.bottom <= view.top || at.top >= view.bottom) {
+    closeAnswerMenu({ focus: false });
+    return;
+  }
+  const menu = els.answerMenu.getBoundingClientRect();
+  const below = at.bottom + 4 + menu.height <= window.innerHeight - 8;
+  els.answerMenu.style.top = `${below ? at.bottom + 4 : Math.max(8, at.top - 4 - menu.height)}px`;
+  els.answerMenu.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - menu.width - 8))}px`;
+}
+
+/** Retry waits while the agent works, as Edit does; both need the answer's question. */
+function renderAnswerMenu() {
+  const question = answerFor ? questionOf(answerFor.message) : null;
+  els.answerRetry.disabled = !question || !!conv?.busy;
+  els.answerBranch.disabled = !question || !glue?.branchIntoWork;
+}
+
+function closeAnswerMenu({ focus = true } = {}) {
+  if (els.answerMenu.hidden) {
+    return;
+  }
+  els.answerMenu.hidden = true;
+  const button = answerFor?.button;
+  answerFor = null;
+  button?.setAttribute("aria-expanded", "false");
+  if (focus && button?.isConnected) {
+    button.focus();
+  }
+}
+
+/** Retry: the answer's question goes again as it was, as Edit with the same words does. */
+function retry(message) {
+  const question = questionOf(message);
+  if (!question || !conv || conv.busy || conv.kind === "work") {
+    return;
+  }
+  stopEditing();
+  els.input.focus();
+  glue.submit(conv, {
+    question: question.text,
+    selection: question.selection,
+    attachments: question.attachments ?? [],
+    replace: question,
+    source: question.source === "remote" ? null : question.source,
+  });
+  followUp(conv);
+}
+
+els.answerRetry.addEventListener("click", () => {
+  const message = answerFor?.message;
+  closeAnswerMenu({ focus: false });
+  if (message) {
+    retry(message);
+  }
+});
+els.answerBranch.addEventListener("click", () => {
+  const message = answerFor?.message;
+  closeAnswerMenu({ focus: false });
+  if (message && conv && conv.kind !== "work") {
+    glue.branchIntoWork?.(conv, { upTo: message, question: questionOf(message)?.text ?? "" });
+  }
+});
+els.answerMenu.addEventListener("keydown", event => {
+  const items = [...els.answerMenu.querySelectorAll("button:not(:disabled)")];
+  const i = items.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeAnswerMenu();
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
+    event.preventDefault();
+    items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+  }
+});
+// The menu follows its button as the thread scrolls: an answer streaming in, or the user's scroll.
+els.messages.addEventListener(
+  "scroll",
+  () => {
+    if (!els.answerMenu.hidden) {
+      placeAnswerMenu();
+    }
+  },
+  { passive: true }
+);
+
+// --- Continue in Work: the offer (Chat) and the chat a new task takes along --
+
+/**
+ * The offer of Work under a Chat answer, while the chat has one
+ * (AgentService.offerWork), in a window that can branch into Work: not the
+ * self-check window's.
+ */
+function renderOffer() {
+  els.offer.hidden = !(conv && conv.kind !== "work" && !conv.external && conv.workOffer && glue?.branchIntoWork);
+}
+
+els.offerGo.addEventListener("click", () => {
+  const chat = conv;
+  const offer = chat?.workOffer;
+  if (!offer || chat.kind === "work") {
+    return;
+  }
+  AgentService.dropOffer(chat);
+  glue.branchIntoWork?.(chat, { upTo: null, question: offer.question?.text ?? "" });
+});
+els.offerClose.addEventListener("click", () => {
+  AgentService.dropOffer(conv);
+  els.input.focus();
+});
+
+/** A new task's chip for the tab chat it takes along (AgentService.carryChat), and the empty view's words for it. */
+function renderCarry() {
+  const carried = conv?.kind === "work" && !conv.messages.length ? (conv.carry?.carried ?? null) : null;
+  document.documentElement.dataset.carry = String(!!carried);
+  els.carry.hidden = !carried;
+  if (!carried) {
+    els.carryText.replaceChildren();
+    return;
+  }
+  const count = carried.messages.length;
+  const title = pageTitle(carried) || pageAddress(carried.url);
+  const from = document.createElement("b");
+  from.textContent = "From your chat";
+  const about = span("carry-about", `${title ? ` · ${title}` : ""} · ${count} ${count === 1 ? "message" : "messages"}`);
+  about.dir = "auto";
+  els.carryText.replaceChildren(from, about);
+}
+
+els.carryRemove.addEventListener("click", () => {
+  AgentService.dropCarry(conv);
+  els.input.focus();
+});
 
 // --- Copying and saving answers ---------------------------------------------
 
@@ -3167,6 +3457,8 @@ els.messages.addEventListener("click", event => {
   if (button) {
     if (button.dataset.action === "edit") {
       startEditing(button.closest(".msg"));
+    } else if (button.dataset.action === "more") {
+      openAnswerMenu(button);
     } else {
       act(button);
     }
@@ -3573,6 +3865,7 @@ const api = {
     stopEditing();
     saveDraft();
     closePicker({ focus: false });
+    closeAnswerMenu({ focus: false });
     unsubscribe?.();
     conv = next;
     // A chat shown starts at its end (renderAll), following nothing.
@@ -3583,16 +3876,30 @@ const api = {
     autoGrow();
     renderAll();
   },
-  /** Show the conversation with the selection ready, and the cursor in the box. */
-  compose(next, { selection }) {
+  /**
+   * Show the conversation with the selection ready, and the cursor in the
+   * box; with `text` (Continue in Work's question), the box holds it,
+   * selected, so typing replaces it; with `empty` ('+ New task' taking that
+   * question out again), the box starts empty.
+   */
+  compose(next, { selection, text = "", empty = false }) {
     this.show(next);
     if (selection) {
       AgentService.setDraft(conv, { ...conv.draft, text: els.input.value, selection });
       renderChip();
     }
+    if (text || empty) {
+      els.input.value = text;
+      autoGrow();
+      saveDraft();
+      updateSend();
+    }
     // From ⌘⇧A or the '>' row the address bar may be open: it closes first.
     glue.releaseAddressBar?.();
     els.input.focus();
+    if (text) {
+      els.input.select();
+    }
   },
   /** The selected tab changed or went to another page: the Page header follows. */
   pageChanged() {

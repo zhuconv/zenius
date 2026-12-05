@@ -88,6 +88,18 @@
         <p>It works in its own tabs, in the Agents space, while you keep browsing. This chat stays on the task when you switch tabs.</p>
         <p>You can also type <kbd>&gt;</kbd> and the task in the address bar.</p>
       </div>
+      <!-- A new task that takes a tab's chat along (Continue in Work). -->
+      <div class="carry-only">
+        <p class="lead">Say what the agent should do.</p>
+        <p>It reads your chat first, then works in its own tabs, in the Agents space, while you keep browsing.</p>
+      </div>
+    </div>
+    <!-- A Chat answer's ⋯ (renderAnswerActions): Retry asks its question
+         again, as Edit with the same words does; Branch into Work hands the
+         chat, up to this answer, to a new task (glue.branchIntoWork). -->
+    <div id="answer-menu" role="menu" aria-label="Answer" hidden>
+      <button id="answer-retry" role="menuitem" title="Ask this question again: this answer and the rest of the chat after it go">Retry</button>
+      <button id="answer-branch" role="menuitem" title="A new task in Work takes this chat, up to this answer, and acts in a tab of its own">Branch into Work</button>
     </div>
     <!-- A remote task just started (the glue's arrival): which of the user's
          agents sent it, with Watch and Stop. It takes no focus, and goes on
@@ -116,12 +128,26 @@
     </div>
     <div id="pick-fly" role="listbox" aria-label="Effort" hidden></div>
     <footer id="composer">
+      <!-- Chat: its agent's offer of Work (AgentService.offerWork), when what
+           the user asked takes an agent that acts. It stays until taken,
+           dismissed or the next question, and Enter never takes it. -->
+      <div id="offer" role="group" aria-labelledby="offer-text" hidden>
+        <span id="offer-text">Work can do this in a tab of its own, with this chat.</span>
+        <button id="offer-close" class="ghost" title="Dismiss" aria-label="Dismiss">✕</button>
+        <button id="offer-go" class="ghost">Continue in Work</button>
+      </div>
       <!-- What the user sent while the agent worked (Enter): each message goes
            out in order when a turn ends; Steer sends one now, ✕ drops it. -->
       <section id="queue" hidden aria-label="Queued messages">
         <div id="queue-head" title="Sent when the agent's turn ends">Queued</div>
         <ol id="queue-list"></ol>
       </section>
+      <!-- Work, before a task's first question: the tab chat it takes along
+           (AgentService.carryChat), with ✕ to leave it out. -->
+      <div id="carry" hidden>
+        <div id="carry-text"></div>
+        <button id="carry-remove" class="icon" title="Leave the chat out" aria-label="Leave the chat out">✕</button>
+      </div>
       <div id="chip" hidden>
         <div id="chip-text"></div>
         <button id="chip-remove" class="icon" title="Remove the selection">✕</button>

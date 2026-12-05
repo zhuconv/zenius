@@ -15,7 +15,8 @@
 //    a URL that isn't listed is never looked up either: a DNS lookup of a
 //    built name (<the chat's content>.example) would carry it out too.
 //  - Chat may also read zenius's docs (mcp__zenius__docs), which only read
-//    zenius's own text: no other zenius tool.
+//    zenius's own text, and raise its hand for Work (mcp__zenius__offer_work,
+//    a signal with no arguments that changes nothing): no other zenius tool.
 //  - A Work session may also call zenius's browser tools (mcp__zenius__*), its
 //    todo list, the tool search and AskUserQuestion. Past the hook, an ask
 //    goes on to canUseTool and the sidebar's card (elicitation/create).
@@ -42,9 +43,9 @@ import { join } from "node:path";
 import { fetchKey, listName } from "./fetchable.sys.mjs";
 
 const WORK = /^mcp__zenius__[A-Za-z0-9_]+$/;
-// Chat's one zenius tool (workspace.sys.mjs's ZENIUS_TOOLS), from a server
-// that serves it alone (zenius mcp --docs-only).
-const CHAT_ZENIUS = new Set(["mcp__zenius__docs"]);
+// Chat's zenius tools (workspace.sys.mjs's ZENIUS_TOOLS), from a server that
+// serves them alone (zenius mcp --docs-only).
+const CHAT_ZENIUS = new Set(["mcp__zenius__docs", "mcp__zenius__offer_work"]);
 // Every built-in Work offers its model (workspace.sys.mjs's CLAUDE_WORK_TOOLS):
 // one it offers but this refuses fails as a step, as AskUserQuestion did.
 const WORK_BUILTINS = new Set(["TodoWrite", "ToolSearch", "AskUserQuestion"]);
@@ -185,7 +186,8 @@ try {
   if (kind === "work") {
     deny(`${tool} isn't available in the agent sidebar: only the zenius browser tools (mcp__zenius__*), web search and web fetch run here.`);
   }
-  deny(`${tool} isn't available in the sidebar's Chat, whose only tools are web search, web fetch and zenius's docs.`);
+  // For what Chat can't do, the agent's way on is offer_work: Work can.
+  deny(`${tool} isn't available in the sidebar's Chat, whose only tools are web search, web fetch, zenius's docs and offer_work, which offers the user Continue in Work for what Chat can't do.`);
 } catch (e) {
   process.stderr.write(`The zenius-only hook failed (${e?.message ?? e}), so ${tool} is refused.`);
   process.exit(2);

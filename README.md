@@ -213,6 +213,11 @@ you, Working and Done. The tasks another agent or a script drives, such
 as Claude Code in your terminal, go in External agents instead, collapsed
 until you open it; one that needs you stays in Needs you.
 
+**From a chat.** In **Chat**, the agent only reads the page you're on. Ask
+it to do something there, such as booking a room, and it offers **Continue
+in Work**: a new task takes your chat along and works in a tab of its own.
+Each answer's ⋯ has **Branch into Work** too, and **Retry**.
+
 **From Claude Code or Codex.** Ask in plain words and mention zen(ius):
 
 ```

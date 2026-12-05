@@ -6,7 +6,7 @@
 #   tests/ux/run.sh tests/ux/cursor.test.mjs
 #   ZENIUS_UX_FRESH=1 tests/ux/run.sh   start from an empty profile
 #   ZENIUS_UX_HEADED=1 tests/ux/run.sh  in a visible window (Mac checks)
-#   ZENIUS_UX_TIMEOUT=900 (default)  stop a run that hangs, after that many seconds
+#   ZENIUS_UX_TIMEOUT=1800 (default)  stop a run that hangs, after that many seconds
 #
 # On Linux every run starts from an empty profile. On the Mac the profile is
 # kept between runs, as in scripts/test-smoke.sh: a new profile makes Zen
@@ -71,9 +71,10 @@ else
 fi
 if (($#)); then files=("$@"); else files=("$ROOT"/tests/ux/*.test.mjs); fi
 # A hung run mustn't keep Zen open: stop the tests after ZENIUS_UX_TIMEOUT seconds
-# (default 900). The whole suite took 596 s on the Linux server beside a test-all run
-# (with the self-check's tests), so 600 left no room.
-limit=${ZENIUS_UX_TIMEOUT:-900}
+# (default 1800). On a loaded Linux server, beside the other suites of a test-all
+# run, the whole suite took 596 s at first and over 900 s by 0.2.2, so the limit
+# leaves it about twice its time.
+limit=${ZENIUS_UX_TIMEOUT:-1800}
 ZENIUS_INSTANCE=$NAME node --test $(node_test_flags "$@") --test-concurrency=1 "${files[@]}" &
 pid=$!
 (

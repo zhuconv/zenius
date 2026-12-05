@@ -2,7 +2,8 @@
 // code that does what it says; the limits and URL rules it states are the
 // runtime's own; the skill's references are what the generator writes; and
 // the MCP server serves the docs without Zen: as its docs tool, as that tool
-// alone (--docs-only, for the agent sidebar's Chat), and as resources.
+// with offer_work alone (--docs-only, for the agent sidebar's Chat), and as
+// resources.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -171,11 +172,12 @@ describe("zenius mcp docs", () => {
     assert.deepEqual(init.capabilities, { tools: { listChanged: false }, resources: { listChanged: false } });
   });
 
-  it("with --docs-only, is the server's only tool, and nothing reaches Zen", async () => {
+  it("with --docs-only, is the server's only tool beside offer_work, and nothing reaches Zen", async () => {
     const session = offline(true);
     const init = (await ask(session, "initialize", { protocolVersion: "2025-06-18" })).result;
-    assert.match(init.instructions, /zenius's docs only, and no browser tools/);
-    assert.deepEqual((await ask(session, "tools/list")).result.tools.map((t: Json) => t.name), ["docs"]);
+    assert.match(init.instructions, /zenius's docs and offer_work, and no browser tools/);
+    assert.match(init.instructions, /call offer_work once, then still answer\.$/);
+    assert.deepEqual((await ask(session, "tools/list")).result.tools.map((t: Json) => t.name), ["docs", "offer_work"]);
     for (const name of toolList().map((t) => String(t.name))) {
       if (name === "docs") continue;
       const refused = await callTool(session, name, { url: "https://example.com" });
@@ -183,6 +185,26 @@ describe("zenius mcp docs", () => {
       assert.equal(refused.content[0]!.text, `There is no tool named "${name}".`);
     }
     assert.equal((await callTool(session, "docs", { topic: "errors" })).isError, undefined);
+  });
+
+  it("offer_work, Chat's signal for Continue in Work: no arguments, offline, and only with --docs-only", async () => {
+    const tools = (await ask(offline(true), "tools/list")).result.tools as Json[];
+    const offer = tools.find((t) => t.name === "offer_work")!;
+    assert.deepEqual(offer.inputSchema, { type: "object", properties: {}, additionalProperties: false });
+    assert.deepEqual(offer.annotations, { title: "Offer Continue in Work", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    assert.match(String(offer.description), /^For the agent sidebar's Chat only\./);
+    const result = await callTool(offline(true), "offer_work", {});
+    assert.equal(result.isError, undefined);
+    assert.equal(
+      result.content[0]!.text,
+      "Offer Continue in Work\nThe user now sees Continue in Work under your answer. Answer as usual: say what you can tell from here, and that Continue in Work can do the rest.",
+    );
+    // Work's server and an agent's own registration never offer it.
+    assert.equal(toolList().some((t) => t.name === "offer_work"), false);
+    assert.equal(((await ask(offline(), "tools/list")).result.tools as Json[]).some((t) => t.name === "offer_work"), false);
+    const refused = await callTool(offline(), "offer_work", {});
+    assert.equal(refused.isError, true);
+    assert.equal(refused.content[0]!.text, 'There is no tool named "offer_work".');
   });
 
   it("serves each topic as a resource, and any doc the tool finds by its URI", async () => {

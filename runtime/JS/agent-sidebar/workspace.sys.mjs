@@ -4,11 +4,13 @@
  * What a session may do depends on its kind:
  *  - Both kinds may search the web and fetch pages: it only reads, and an
  *    answer often needs more than the page.
- *  - A Chat session has one more tool, zenius's docs: the zenius server
- *    started with --docs-only, which serves that tool alone. It reads
+ *  - A Chat session has two more tools, from the zenius server started
+ *    with --docs-only, which serves them alone: zenius's docs, which read
  *    zenius's own text, never the browser or a file, so a user can ask Chat
- *    what an error means. Otherwise Chat answers from the page's text, which
- *    the page controls, and from the web.
+ *    what an error means; and offer_work, a signal with no arguments that
+ *    makes the panel offer Continue in Work (AgentService.offerWork).
+ *    Otherwise Chat answers from the page's text, which the page controls,
+ *    and from the web.
  *  - A Work session also has zenius's MCP tools (the zenius server, given to
  *    the session) and two harmless built-ins: its todo list and the search
  *    for tools that Claude Code may defer.
@@ -22,7 +24,7 @@
  *     - disallowedTools, and allowedTools for zenius's server;
  *     - settingSources ["project"], so ~/.claude's settings, hooks and
  *       skills stay out; the user's own config sets [];
- *     - strictMcpConfig: no MCP server but zenius's (in Chat, its docs alone);
+ *     - strictMcpConfig: no MCP server but zenius's (in Chat, its docs and offer_work);
  *     - settings: the flag tier, with the deny rules, dontAsk and the hook;
  *     - no bypass mode.
  *  2. The workspace's .claude/settings.json, the same rules, written afresh
@@ -58,7 +60,8 @@
  *  - That home's hooks.json (geminiHooks) passes each call by its tool's
  *    name: web search, the agent's plan and its questions, zenius's docs,
  *    and a read inside the session's folder. A call of zenius's server asks
- *    the sidebar, which allows the docs in Chat and any zenius tool in Work.
+ *    the sidebar, which allows the docs and offer_work in Chat and any
+ *    zenius tool in Work.
  *    Anything else is refused before it runs: commands, edits, reads
  *    elsewhere, schedules, subagents, workflows, and any tool a new agy
  *    brings.
@@ -328,8 +331,8 @@ const CLAUDE_DENIED_RULES = [
   "Task", "Agent", "Skill", "SlashCommand",
 ];
 
-/** zenius's MCP tools a kind allows: all of them in Work, and in Chat the docs alone. */
-export const ZENIUS_TOOLS = { chat: ["mcp__zenius__docs"], work: ["mcp__zenius"] };
+/** zenius's MCP tools a kind allows: all of them in Work, and in Chat the docs and offer_work. */
+export const ZENIUS_TOOLS = { chat: ["mcp__zenius__docs", "mcp__zenius__offer_work"], work: ["mcp__zenius"] };
 
 /** A denied list, plus the web tools a kind doesn't have. */
 function deniedFor(kind, list) {
@@ -794,7 +797,7 @@ function settingsFor(agent, kind, base) {
  * The zenius MCP server for this Zen: the installed CLI, or the pref's. Null
  * without one. Its env is zeniusEnv(): this Zen's instance, zenius home
  * and working folder. Chat's is `zenius mcp --docs-only`, which serves the
- * docs tool alone and never reaches Zen. A CLI older than the flag refuses
+ * docs tool and offer_work and never reaches Zen. A CLI older than the flag refuses
  * it and doesn't start, so Chat goes without docs rather than get browser
  * tools. Work's is `zenius mcp --sidebar`: under the sandboxed launcher it
  * gets the sidebar's grants (the working folder, no read folder, no current
@@ -1044,8 +1047,8 @@ export async function sessionLimits(agent, kind, base, task = {}, chat = null) {
     allowedTools: [...ZENIUS_TOOLS[kind], ...web],
     // The user's own denials stay: they may turn a web tool off. Chat no
     // longer denies mcp__*, which would take its docs away too: its only
-    // server is zenius's (strictMcpConfig), with the docs tool alone
-    // (--docs-only), dontAsk refuses any tool not allowed above, and the
+    // server is zenius's (strictMcpConfig), with the docs tool and offer_work
+    // alone (--docs-only), dontAsk refuses any tool not allowed above, and the
     // hook lets no other MCP tool through.
     disallowedTools: [
       ...new Set([...(Array.isArray(own.disallowedTools) ? own.disallowedTools : []), ...deniedFor(kind, CLAUDE_DENIED)]),
@@ -1105,7 +1108,7 @@ function mergeObjects(base, over) {
  * over the user's own: read-only, no network from the sandbox, the tools
  * above off, web search on unless the user's own turns it off or keeps it to
  * the cached index, the user's MCP servers off, and zenius's server approved:
- * in a Work process all of it, in Chat's its docs alone (--docs-only).
+ * in a Work process all of it, in Chat's its docs and offer_work (--docs-only).
  *
  * codex-acp reads CODEX_CONFIG once per process and starts each session's
  * servers from it, so a Work process is one chat's (AgentService.slotFor),

@@ -155,10 +155,18 @@
     let mode = "chat";
     let currentTask = null;
     let draft = null; // '+ New task' before its first question: in no directory yet
+    // The question Continue in Work put in a new task's box (branchIntoWork),
+    // which '+ New task' takes out again while the user hasn't changed it.
+    const carriedQuestions = new WeakMap();
     let directory = null;
     cleanups.push(() => {
       directory?.destroy();
       directory = null;
+      // The chat a Continue in Work left in the window's new task can outlive
+      // the window (its tab moved to another): the task stops following it.
+      if (draft) {
+        AgentService.dropCarry(draft);
+      }
     });
 
     function conversationFor(tab) {
@@ -645,10 +653,50 @@
     /** '+ New task': Work mode on a new task, ready to type. */
     async function newTask() {
       const conv = newDraft();
+      // From nothing: not with the chat a Continue in Work left in the draft,
+      // nor the question it put in the box while the user hasn't changed it.
+      AgentService.dropCarry(conv);
+      const put = carriedQuestions.get(conv);
+      carriedQuestions.delete(conv);
       mode = "work";
       currentTask = conv;
       const api = await openPanel();
-      api.compose(conv, { selection: "" });
+      api.compose(conv, { selection: "", empty: !!put && conv.draft?.text === put });
+      return conv;
+    }
+
+    /**
+     * Continue in Work (Chat's offer, an answer's Branch into Work): Work
+     * mode on the window's new task, which takes tab chat `chat` along, up
+     * to the end of `upTo`'s turn or all of it (AgentService.carryChat),
+     * with `question` in its box, selected, for the user to send or rewrite.
+     * Words they typed in that task before stay instead; the question an
+     * earlier Continue in Work put there, unchanged, gives way to this one.
+     * Nothing goes until they send.
+     *
+     * @param {object} chat
+     * @param {{upTo?: object|null, question?: string}} [options]
+     * @returns {Promise<object|null>} the task, or null when the chat has no question
+     */
+    async function branchIntoWork(chat, { upTo = null, question = "" } = {}) {
+      const conv = newDraft();
+      if (!AgentService.carryChat(conv, chat, upTo)) {
+        return null;
+      }
+      mode = "work";
+      currentTask = conv;
+      const api = await openPanel();
+      const words = conv.draft?.text ?? "";
+      const ours = !!words.trim() && words === carriedQuestions.get(conv);
+      const text = !words.trim() || ours ? question : "";
+      api.compose(conv, { selection: "", text, empty: ours && !text });
+      if (text) {
+        // As the box saved it (a textarea's line breaks).
+        carriedQuestions.set(conv, conv.draft?.text ?? text);
+      } else {
+        carriedQuestions.delete(conv);
+      }
+      directory?.scheduleRender();
       return conv;
     }
 
@@ -1088,10 +1136,11 @@
     }
 
     /** Called by the panel when the user sends a question, or an edited one
-     * (`replace`: the question it replaces). */
-    function submit(conv, { question, selection, attachments, replace, source = null, handBack = null, [USER_SEND]: userSend = false }) {
+     * (`replace`: the question it replaces; `carried`: the chat a task's
+     * first question carries). */
+    function submit(conv, { question, selection, attachments, replace, source = null, carried = null, handBack = null, [USER_SEND]: userSend = false }) {
       if (conv.kind === "work") {
-        return AgentService.send(conv, { question, selection, attachments, replace, source, handBack, [USER_SEND]: userSend });
+        return AgentService.send(conv, { question, selection, attachments, replace, source, carried, handBack, [USER_SEND]: userSend });
       }
       const tab = tabOf(conv) ?? gBrowser.selectedTab;
       return AgentService.send(conv, { question, selection, attachments, replace, source, page: pageOf(tab) });
@@ -1315,6 +1364,7 @@
       openChatOfSpace,
       newTask,
       newChat,
+      branchIntoWork,
       startWorkChat,
       watch,
       stopWatching,

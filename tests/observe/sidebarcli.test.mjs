@@ -104,7 +104,7 @@ function steps(kind) {
       fetch(CHAT_URLS.text),
       fetch(CHAT_URLS.user),
       fetch(CHAT_URLS.query),
-      // zenius's docs, Chat's one zenius tool: its server serves them alone.
+      // zenius's docs, one of Chat's two zenius tools: its server serves them alone.
       { tool: { name: "mcp__zenius__docs", input: { topic: "ZEN_URL_NOT_ALLOWED" } } },
       finish,
     ];
@@ -288,20 +288,20 @@ function ask(kind, question) {
   );
 }
 
-test("Chat with the real CLI: only web search and fetch and zenius's docs are offered; Bash and zenius's other tools are refused, so is a fetch of the local network, and nothing of the user's ~/.claude loads", { skip: SKIP }, async () => {
+test("Chat with the real CLI: only web search and fetch and zenius's docs and offer_work are offered; Bash and zenius's other tools are refused, so is a fetch of the local network, and nothing of the user's ~/.claude loads", { skip: SKIP }, async () => {
   const userBefore = snapshot(join(s, "claude-config"));
   const shown = await ask("chat", `ZENIUS-CLI-CHAT what does the page say? It links ${CHAT_URLS.user}`);
   const errors = shown.filter(m => m.role === "error");
   assert.deepEqual(errors, [], "the session ran");
   const mine = api.requests.filter(r => r.messages.some(m => m.text.includes("ZENIUS-CLI-CHAT")));
   assert.ok(mine.length >= 3, `the model was asked ${mine.length} times`);
-  // The session's requests offer web search and fetch, and zenius's docs
-  // (the CLI's own side requests none). Chat has no ToolSearch, so they come
+  // The session's requests offer web search and fetch, and zenius's docs and
+  // offer_work (the CLI's own side requests none). Chat has no ToolSearch, so they come
   // whole, to be called; Claude Code 2.1.330 adds its deferred placeholder,
   // only a reference, as in Work.
   const each = mine.map(r => r.tools.join("+") || "none").join(" | ");
   const offered = [...new Set(mine.flatMap(r => r.tools))].filter(name => name !== "DeferredToolPlaceholder").sort();
-  assert.deepEqual(offered, ["WebFetch", "WebSearch", "mcp__zenius__docs"], `Chat is offered web search and fetch and zenius's docs only: ${each}`);
+  assert.deepEqual(offered, ["WebFetch", "WebSearch", "mcp__zenius__docs", "mcp__zenius__offer_work"], `Chat is offered web search and fetch and zenius's docs and offer_work only: ${each}`);
   for (const def of mine.flatMap(r => r.toolDefs)) {
     assert.equal(def.defer === true, def.name === "DeferredToolPlaceholder", `${def.name} is ${def.defer === true ? "deferred" : "whole"}: ${each}`);
   }

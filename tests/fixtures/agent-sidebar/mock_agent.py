@@ -138,6 +138,10 @@ Prompts are answered according to a keyword in the prompt text:
               task and its tab left open
   READAGAIN   (the UI) one read_page with no open before it: it reads the
               task the session's server has, if any
+  OFFERWORK   (the sidebar) Chat's agent asked for something it can't do
+              there: zenius's offer_work, as claude-agent-acp reports an
+              MCP call, then its answer. Only the question's own line
+              counts, so a task that carries the chat doesn't offer again
   QUESTION    (the sidebar) an answer that ends with a question
   CHOICES     (the sidebar) a question, its choices as a numbered list, then
               a closing line over 80 characters (the eval harness's retake,
@@ -1067,6 +1071,12 @@ def prompt(request):
         name = text.split("OPENCUT:", 1)[1].split("\n")[0].strip()
         if run_tool(session, "open", {"url": f"{WWW}/article.html", "task": name}, cut_name=60):
             say(session, "The page is open.")
+    elif "OFFERWORK" in question:
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "offer", "title": "mcp__zenius__offer_work", "kind": "other",
+                         "status": "pending", "rawInput": {}, "_meta": {"claudeCode": {"toolName": "mcp__zenius__offer_work"}}})
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "offer", "status": "completed",
+                         "content": [{"type": "content", "content": {"type": "text", "text": "The user now sees Continue in Work under your answer."}}]})
+        say(session, "In Chat I can only read this page, so I can't book it here. Continue in Work can.")
     elif "QUESTION" in text:
         say(session, "I found two nonstop flights under $900. Do you want the morning one or the evening one?")
     elif "CHOICES" in text:

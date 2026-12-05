@@ -311,10 +311,14 @@ The same text is there in three other forms:
   `sdk/scripts/write-references.ts` writes. `sdk/test/docs.test.ts` fails
   while they differ.
 
-`zenius mcp --docs-only` serves the `docs` tool alone, and never reaches
-Zen. The agent sidebar's Chat runs it that way: Chat can say what an error
-means, and has none of the browser tools. A CLI older than the flag refuses
-it and doesn't start.
+`zenius mcp --docs-only` serves the `docs` tool and `offer_work` alone, and
+never reaches Zen. The agent sidebar's Chat runs it that way: Chat can say
+what an error means, and has none of the browser tools. `offer_work` is
+Chat's alone, and no other server offers it: a signal with no arguments,
+which Chat's agent calls when the user asks for something done that only
+Work can do, so the sidebar offers Continue in Work (agent-sidebar.md). It
+changes nothing else. A CLI older than the flag refuses it and doesn't
+start.
 
 ## What it never offers
 
@@ -412,5 +416,5 @@ error paths, the downloads that later results tell of, and that nothing
 beyond these tools is offered. `sdk/test/mcp.test.ts` checks the download
 lines, `wait`'s and `finish`'s rules on a mock runtime.
 `sdk/test/docs.test.ts` checks the docs, their resources and `--docs-only`
-without a Zen, and `tests/ux/chatdocs.test.mjs` checks Chat's server as the
+with `offer_work` without a Zen, and `tests/ux/chatdocs.test.mjs` checks Chat's server as the
 sidebar starts it.

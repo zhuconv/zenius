@@ -295,6 +295,55 @@ tests in the same commit.
     after the answer's first heading.
   - A steer starts a turn of its own.
   - Each code block keeps its own buttons.
+- **Continue in Work**: Chat hands its thread to a Work task, whose agent
+  acts where Chat's only reads. Two ways in, both Chat's:
+  - Each answer's row has a ⋯ (`.actions .more`) with Retry and Branch into
+    Work (`#answer-menu`). Retry asks that answer's question again, as Edit
+    with the same words does: the answer and everything after it go, and
+    it waits while the agent works. It's Chat's alone, since in Work a
+    retry could repeat what the agent did, such as a booking. Branch into
+    Work hands the chat, up to the end of that answer's turn, to a new task.
+  - When the user asks for something only Work can do, such as clicking,
+    filling in a form, buying, booking, signing in or sending, Chat's agent
+    calls zenius's `offer_work`, a tool with no arguments that changes
+    nothing else (docs/mcp.md), and the panel offers Continue in Work over
+    the box (`#offer`, `AgentService.offerWork`), in a window that can open
+    Work: not the self-check window. Its step doesn't show. The offer never
+    holds the answer back, which goes on as usual. It stays until the user
+    takes it, dismisses it (✕) or asks on, with a question or a steer, and
+    Enter never takes it. Why: ChatGPT's offer drew complaints (openai/codex #45743,
+    #52717): it held Chat up, declining it led to false "can't do that in
+    Chat" answers, and its card folded away before the user chose.
+  - Either way the window's new task opens in Work, as '+ New task''s does,
+    with the turn's question in the box, selected, and the chat as a chip,
+    "From your chat · <page> · N messages", whose ✕ leaves it out (`#carry`,
+    `AgentService.carryChat`, the glue's `branchIntoWork`). The count
+    follows the chat until the question goes, as the chat then goes: an
+    answer that ends meanwhile, or a question asked in Chat. Words the user
+    typed in that new task before stay instead of the question. Nothing
+    goes until they send, and '+ New task' later starts from nothing:
+    without the chat, and without its question unless the user changed it.
+  - The task's first question carries the chat (`carriedChat`): its
+    questions, with their pages, passages and files' names, and its answers,
+    as the panel shows them, each cut to 20,000 characters and its passage
+    to 10,000, the newest that fit in 40,000. It's taken as the chat is when
+    the question goes, so an answer that ended meanwhile is in, unless the
+    chat started over since. The agent hears it before the question, in a
+    block of its own (`carriedRecord`, `<chat_before_task>`): the user's
+    lines as theirs; the passages they selected and Chat's answers quoted,
+    for reference, since a page wrote the passages and may have put words
+    in the answers; and the page's address, to open in a tab of its own
+    when the task needs it. An edit of that question carries the chat
+    again; a later question doesn't, unless the first one's turn failed.
+  - Over that question, a card says "From your chat about “<page>”", with
+    the count, Show (its lines, a few each) and Open chat, which brings the
+    chat back in its tab while it's kept (`glue.openChat`).
+  - The chat ends with "Continued in Work: <task>" and Open task (a note
+    with the task's uid, `CONTINUED_NOTE`, saved with the chat), at the
+    turn's end if one is running. Once the task is removed, a click on Open
+    task leaves the note without it, as the note shows after a restart. A
+    private window's chat goes along too, with no Open chat, since it isn't
+    kept; the task, as every task, is.
 - **Steps**: each tool call is one line the user can read. A zenius MCP
   tool's line is the first line of its result ("Open example.com", "Click
   "Search""), from claude-agent-acp's content or codex-acp's
@@ -597,7 +646,7 @@ toolbar isn't visible, such as a site's sign-in window, has no sidebar):
 | `conversationFor(tab)`, `submit(conv, { question, selection, attachments })` | A tab's chat, and asking in it (the dispatch tests) |
 | `keepsChats`, `earlierChat()`, `chats(query)`, `openChat(uid, { question })`, `currentChat`, `chatOfTab(tab)`, `rebindTab(tab)` | Whether the window keeps chats (not a private window); the earlier chat the selected tab's empty chat offers back, `{uid, at, question, page, pages}` or null; the chats the directory lists, newest first, all of them or a search's matches (`AgentService.chats`; none where chats aren't kept); bring one to its tab, in any Space, or with `question` (a chip's) to that question's page, resolving to whether a tab shows it now; the uid of the chat the selected tab shows or keeps, in Chat mode; the chat a tab shows, else null (none is made); another window's `openChat` before it selects a tab here: an empty chat made for the tab gives way to the one it keeps |
 | `openLink(url)`, `openChatPage(uid, question)` | A link in an answer: a web page only, in a new tab. A question's page link: that question's page as the chat keeps it (`AgentService.chatPageUrl`, an http(s): or file: URL), selecting the tab already on that very address among those the windows show (each its Space in view), this window's first, never an agent's (`AgentService.isAgentsTab`), else in a new tab; a private window's reads only the chat its panel shows (which has no uid: `null`), among its own tabs. Returns whether there was such a page |
-| `panel.show(conv)`, `panel.compose(conv, { selection })` | The open panel |
+| `panel.show(conv)`, `panel.compose(conv, { selection, text, empty })` | The open panel; `text` puts Continue in Work's question in the box, selected, and `empty` takes it out again ('+ New task') |
 | `AgentService` | `tasks` (uid → conversation), `taskList()`, `needsCount()`, `preferredHarness()` (the user's last pick in the sidebar, then config.json's default when it may run, then Claude Code), `setHarness(conv, id, { pick })` (`pick: false` for a switch zenius makes, which isn't kept as the user's pick) |
 
 `AgentService.isHeld(conv)` says `"takeover"`, `"handoff"` or false: who
@@ -790,7 +839,12 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#handoff[role=group]` > `#handoff-title`, `#handoff-words`, `#handoff-clears`, `#handoff-after`, `#handoff-secret` > `#handoff-secret-box`, `#handoff-show`, `#handoff-resume` | The agent's hand-off while the task is the user's, before the live card, in the ask card's look (`.msg.ask`): what the task waits for ("<task> needs a sign-in"), the agent's whole message, what Resume agent clears (hidden when nothing), on a task another agent drives what comes after Resume agent (`afterResume`; hidden on a Work chat's), the user's own secret mark ("This step shows a secret", `secretToggle`; hidden without the core's call), Show tab and Resume agent |
 | `#accounts-left[role=note]` > `.accounts-left-line` | Under a task that ended, after the hand-off card, the sites where it left the user's tabs on another account (`AgentService.accountsLeft`): `Your tabs on <site> may be on another account: the task ended before the agent switched back to "<account>".`, one line each (`accountsLeftLine`). They're the core's `accountsToRestore`, which the agent sets with `note_account` before it signs in as another of the user's accounts, and clears once it has switched back: the feed's entry carries them, and a chat's task keeps them. The site and the account are the agent's words (`keptAccounts`): a site counts only as a bare host, shown in ASCII, and an entry with anything more goes; an account only as a name, as a step quotes one: one line with nothing invisible, its quote marks as apostrophes, at most 254 code points. Each is isolated, the account quoted, and at most 10 sites show. Hidden while the task runs or waits for the user. On a Work chat's task and on one another agent drives alike |
 | `.msg.thought` (`.live`) > `summary` or `.line` > `.head`, `.time`; `details > .body` | A stretch of the agent's thinking: "Thinking for 12 s, <title>" while `.live`, then "Thought for 23 s". `.head` clamps to two lines, and the line's `title` is the whole title. With words, a `details` whose `.body` is what it thought. After a step, it's inside `.steps` |
-| `.msg.assistant > .actions` | Copy and save: one row per turn, on its last part, once the turn has ended |
+| `.msg.assistant > .actions` | Copy and save: one row per turn, on its last part, once the turn has ended. In Chat, a `.more` (⋯, `aria-haspopup="menu"`, `aria-expanded` while its menu is open) after them |
+| `#answer-menu[role=menu]` > `#answer-retry`, `#answer-branch` | An answer's ⋯ menu, under its button, or over it near the panel's bottom (Continue in Work): Retry, `disabled` while the agent works, and Branch into Work. It follows its button as the thread scrolls, and closes once the button leaves the thread's view, on a click outside, on Esc or when another chat shows |
+| `#offer[role=group]` > `#offer-text`, `#offer-close`, `#offer-go` | Over the box in Chat while its agent offers Work (`AgentService.offerWork`): "Work can do this in a tab of its own, with this chat.", ✕ (Dismiss) and Continue in Work |
+| `#carry` > `#carry-text`, `#carry-remove`; `html[data-carry="true"]` | A new task's chip for the chat it takes along: "From your chat · <page> · N messages", the count following the chat until the question goes, and ✕ (Leave the chat out). While it shows, the empty view says `.carry-only`'s words in place of `.work-only`'s |
+| `.msg.user > .carried` > `.carried-head`, `.carried-meta` > `.carried-count`, Show, Open chat; `.carried-list` > `.carried-line` | Over a task's first question, the chat it carried: "From your chat about “<page>”", its count (", the latest" when cut), Show or Hide (`aria-expanded`), and Open chat while the chat is kept; its lines, "You: " or "Chat: " and a few lines of each |
+| `.msg.note` > `.note-name`, `button.note-task` | A chat that a task took up: "Continued in Work: <task>" and Open task, while that task is there (a click once it's gone leaves the note without both) |
 | `html[data-external="true"]`, `.ext-view[data-state]` | A task the sidebar doesn't drive (`external.sys.mjs`: every zenius task shows in the sidebar), opened: read-only, so the question box shows only `#ext-bar`. `data-state` is the task's `working`, `needs` or `done` |
 | `#ext-src` (`.addr`) | Where it's driven from: `Read-only, driven from <agent> on <terminal>`, the terminal a chip, or `Read-only, driven from <agent> in <folder>` without one |
 | `#ext-steps > .ext-step[data-step][data-outcome]` > `.ext-text` (`.ext-name`), `.ext-page`, `.ext-outcome`, `.ext-time` | Its steps from the runtime's record, in the box and with the marks of the sidebar's own `.steps`. `data-outcome` is `ok`, `running`, `stopped` (the runtime's outcome for a call its client canceled, or whose connection closed: `–`, as the sidebar's own stopped steps) or `failed`. A running step shows the needs dot while the task needs the user, and `–` once it ended. Each quoted name is an isolate (`.ext-name`, `dir="auto"`). `.ext-page` names the step's page once the task has more than one; `data-same-page="true"` hides it where it repeats the step before. A failed step's code (`.ext-outcome`) sits under its words. With no steps, `.ext-empty` says "No steps yet" |
@@ -1117,11 +1171,13 @@ config.json is only read.
   pinned adapters' shapes (claude-agent-acp 0.107.0, codex-acp 2.6.0),
   checked again at each update.
 - Its Chat session gets the server started with `--docs-only`, which serves
-  `docs` alone: zenius's own text about its error codes, URLs, files and
-  limits, read from the installed version and never from the browser
-  (docs/mcp.md). Users ask Chat what an error means. Chat allows
-  `mcp__zenius__docs` and no other zenius tool, and the hook refuses the
-  rest. Each session's `_meta`
+  `docs` and `offer_work` alone. `docs` is zenius's own text about its
+  error codes, URLs, files and limits, read from the installed version and
+  never from the browser (docs/mcp.md): users ask Chat what an error means.
+  `offer_work` is Chat's signal for Continue in Work, with no arguments.
+  Chat allows `mcp__zenius__docs` and `mcp__zenius__offer_work` and no
+  other zenius tool, and the hook refuses the rest, pointing the agent to
+  `offer_work` for what Chat can't do. Each session's `_meta`
   sets `settingSources: ["project"]`, `strictMcpConfig: true`, and
   disallows Bash, Edit, MultiEdit, Write, NotebookEdit, Read, Glob, Grep
   and Task.
@@ -1168,7 +1224,7 @@ config.json is only read.
   `uc.agent-sidebar.open-sessions` of them; the least recently used one
   stops, and a chat's stops when it's removed or closed, or as its last
   turn ends). The process Chat's conversations share has the server with
-  `--docs-only`, its docs alone. Its hosted web search,
+  `--docs-only`, its docs and `offer_work` alone. Its hosted web search,
   which runs at OpenAI, is on: live in Work, and in Chat kept to the
   cached index, where no hook could hold it to Chat's sources. The user's own `CODEX_CONFIG` `"disabled"` or
   `"cached"` stays in both. The sidebar refuses its permission requests as
@@ -1207,7 +1263,7 @@ config.json is only read.
     mode a schedule, a subagent, a workflow or a swarm starts without asking
     first, so the mode alone wouldn't stop them.
   - The sidebar allows a call of zenius's server that agy showed, at once:
-    its docs in Chat, any of its tools in Work. It refuses every other
+    its docs and `offer_work` in Chat, any of its tools in Work. It refuses every other
     request unseen.
   - Each session runs in agy's Default mode (`holdGeminiMode`): one that
     opens in another is set back, or stopped when it can't be. One that

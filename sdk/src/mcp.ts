@@ -394,7 +394,7 @@ export class Session implements ScriptHost {
    */
   #accountsDue = true;
 
-  /** --docs-only: the docs tool alone, which never reaches Zen. */
+  /** --docs-only: the docs tool and offer_work (Chat's signal for Continue in Work), neither of which reaches Zen. */
   readonly docsOnly: boolean;
   /**
    * Whether the script tool is offered: only under the sandboxed launcher,
@@ -1503,11 +1503,31 @@ const TOOLS: Tool[] = [
 ];
 
 /**
+ * The agent sidebar's Chat raises its hand with it: the sidebar sees the
+ * call (AgentService.offerWork) and offers Continue in Work, which hands the
+ * chat to a Work task. A signal only: no arguments, so nothing a page put
+ * in the agent's words reaches the user's screen, and it never reaches Zen.
+ * Only --docs-only offers it.
+ */
+const OFFER_WORK: Tool = {
+  name: "offer_work",
+  title: "Offer Continue in Work",
+  description:
+    "For the agent sidebar's Chat only. Call it when the user asks for something done in the browser that you can't do in Chat, such as clicking, filling in a form, buying or booking, signing in or sending a message: the sidebar then offers Continue in Work, which hands this chat to an agent that acts in a tab of its own. It changes nothing else and never reaches Zen. Call it once, then still answer as usual.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  offline: true,
+  step: () => "Offer Continue in Work",
+  run: async () =>
+    "The user now sees Continue in Work under your answer. Answer as usual: say what you can tell from here, and that Continue in Work can do the rest.",
+};
+
+/**
  * The tools a session offers: all of them, or with --docs-only (the
- * sidebar's Chat) the docs alone, which never reach Zen.
+ * sidebar's Chat) the docs and offer_work, neither of which reaches Zen.
  */
 function toolsFor(session: Session): Tool[] {
-  if (session.docsOnly) return TOOLS.filter((tool) => tool.name === "docs");
+  if (session.docsOnly) return [...TOOLS.filter((tool) => tool.name === "docs"), OFFER_WORK];
   // The script tool only under the sandboxed launcher (Session.scripts).
   return session.scripts ? TOOLS : TOOLS.filter((tool) => tool.name !== "script");
 }
@@ -1662,9 +1682,9 @@ const INSTRUCTIONS = [
   "For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic.",
 ].join(" ");
 
-/** With --docs-only: this server has the docs alone. */
+/** With --docs-only: this server has the docs and offer_work, and no browser tools. */
 const DOCS_ONLY_INSTRUCTIONS =
-  "This zenius server has zenius's docs only, and no browser tools. For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic.";
+  "This zenius server has zenius's docs and offer_work, and no browser tools. For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic. When the user asks for something done in the browser that you can't do here, call offer_work once, then still answer.";
 
 /**
  * The prompts that hand a task to the user, by Ego's reason keys
@@ -1712,7 +1732,7 @@ function hardStop(error: ZeniusError): string | undefined {
 
 /** A call's step as its arguments give it, which is what a failure shows (for tests). */
 export function stepFor(name: string, args: Json): string {
-  const tool = TOOLS.find((t) => t.name === name);
+  const tool = [...TOOLS, OFFER_WORK].find((t) => t.name === name);
   if (!tool) return quoted(name);
   try {
     return tool.step(args);
