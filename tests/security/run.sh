@@ -26,8 +26,8 @@
 # ~/zenius-files. The launcher's config names the scratch home's files/,
 # which the dev Zen takes as its working folder too (ZENIUS_DEV_WORKING_DIR),
 # so a script reads the download the runtime moved there. The scratch zenius
-# home's run/, instances/ and selfcheck/ are links to the dev Zens' own, where
-# the instance's socket, record and self-check socket are.
+# home's run/, instances/, selfcheck/ and hub/ are links to the dev Zens' own,
+# where the instance's socket, record, self-check socket and hub socket are.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=../lib/scratch-home.sh
@@ -72,7 +72,7 @@ RUNTIME_HOME=$ZENIUS_HOME
 scratch_home sec "$WORK"
 mkdir -m 700 "$SCRATCH_FILES"
 mkdir -p "$RUNTIME_HOME"
-for sub in run instances selfcheck; do
+for sub in run instances selfcheck hub; do
   (umask 077 && mkdir -p "$RUNTIME_HOME/$sub")
   ln -s "$RUNTIME_HOME/$sub" "$SCRATCH_ZHOME/$sub"
 done

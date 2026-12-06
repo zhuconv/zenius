@@ -323,6 +323,44 @@ export const CODE_GUIDE: Record<string, CodeGuide> = {
     owned: true,
     unlisted: true,
   },
+  // Only the hub's socket gives these (PROTOCOL "Hub"), to an app of the
+  // user's own that holds its key; neither the SDK nor an agent reaches it.
+  ZEN_HUB_UNAUTHORIZED: {
+    what: "The hub's socket took no hub.auth with its key first, or a wrong key, and closed the connection.",
+    next: "Connect again and send hub.auth with the key in the hub's key file first.",
+    owned: true,
+    unlisted: true,
+  },
+  ZEN_HUB_OFF: {
+    what: "The hub's socket is off: it has no usable key file (missing, a link, open to group or others, or not 32 to 256 printable ASCII characters).",
+    next: "Have the hub's setup write the key file again; zenius's log says what was wrong.",
+    owned: true,
+    unlisted: true,
+  },
+  ZEN_HUB_NO_PICTURE: {
+    what: "The task's page may not be shown now: the user holds it (error.reason held), the task ended (ended), it shows no page of the agent's (no_page), or the page didn't paint in time (busy).",
+    next: "Ask again later; never while the user holds the task.",
+    owned: true,
+    unlisted: true,
+  },
+  ZEN_HUB_NOT_FOUND: {
+    what: "zenius knows no task with that space, or the sidebar no task with that taskId.",
+    next: "List the tasks again (spaces.list) and use an id from there.",
+    owned: true,
+    unlisted: true,
+  },
+  ZEN_HUB_NOT_A_CHAT: {
+    what: "Another agent drives that task, from its own terminal or program: it has no chat in the sidebar.",
+    next: "Show its steps and picture instead; Stop still works.",
+    owned: true,
+    unlisted: true,
+  },
+  ZEN_HUB_LIMIT: {
+    what: "A limit of the hub's socket: watches per connection (error.limit spaces or chats), or the phone's messages waiting in one chat (queued).",
+    next: "End a watch with hub.unwatch, or wait for the queued messages to go.",
+    owned: true,
+    unlisted: true,
+  },
 };
 
 /** After a certificate warning, only the user can decide (navigation's data.certificateWarning). */

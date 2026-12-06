@@ -49,6 +49,7 @@ import {
 // Remote tasks (the observe layer's): conv.remote and its hooks below.
 import {
   keepRemote,
+  PHONE_NOTE,
   remoteChanged,
   remoteFailed,
   remoteInstructions,
@@ -3166,9 +3167,10 @@ function decodePath(path) {
 /**
  * A message as TASKS_FILE keeps it. Attached files' contents, tool inputs
  * and results stay out: a step keeps only what it shows (its text), so
- * nothing typed into a page is written here.
+ * nothing typed into a page is written here. zenius's hub socket bases its
+ * chat messages on it (modules/hub.sys.mjs).
  */
-function serializeMessage(m) {
+export function serializeMessage(m) {
   switch (m.role) {
     case "user":
       return {
@@ -7445,7 +7447,9 @@ export const AgentService = {
    * (rewind). A work chat's questions go without a page, and its first one
    * puts it in the directory, with the chat it carries, if any (carryChat);
    * `carried` is that chat for an edit of the first question. `source` says
-   * where a question came from ("urlbar": the address bar's '>').
+   * where a question came from ("urlbar": the address bar's '>'; "remote":
+   * another of the user's agents, a remote task's; "phone": the user's
+   * phone, through zenius's hub socket, whose turn hears PHONE_NOTE).
    */
   async send(conv, { question, selection = "", page = null, attachments = [], replace = null, source = null, carried = null, user: given = null, handBack = null, [USER_SEND]: userSend = false }) {
     if (conv.busy) {
@@ -7603,6 +7607,11 @@ export const AgentService = {
       }
       if (resumed) {
         prompt.push({ type: "text", text: resumeNote(resumed) });
+      }
+      // A message from the user's phone (zenius's hub socket): the steps
+      // that can't be undone wait for the user at the computer.
+      if (source === "phone") {
+        prompt.push({ type: "text", text: PHONE_NOTE });
       }
       prompt.push({ type: "text", text: promptText(question, selection) });
       // Chat's fetch rule: what the question carries, it may fetch, and the

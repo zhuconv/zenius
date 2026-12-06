@@ -64,6 +64,7 @@ import {
   RUNTIME_VERSION,
   deadline,
   ensurePrivateDir,
+  hubDir,
   log,
   now,
   plainInstance,
@@ -137,6 +138,7 @@ const STATS_WINDOW = 512;
 /** How many of the last client calls a zenius feedback report lists. */
 const RECENT_CALLS = 20;
 const FEEDBACK_MODULE = "chrome://userscripts/content/zenius/modules/feedback.sys.mjs";
+const HUB_MODULE = "chrome://userscripts/content/zenius/modules/hub.sys.mjs";
 const NO_FEEDBACK = Object.freeze({ pending: () => null, cooldown: () => null });
 /** zenius doctor's calls, which a report's list of calls leaves out (#noteCall). */
 const STATUS_READS = new Set(["browser.version", "browser.health", "browser.methods"]);
@@ -323,10 +325,13 @@ class Service {
       stateDir: PathUtils.join(home, "state", this.instance),
       selfCheckDir: selfCheckDir(home),
       selfCheckSocket: PathUtils.join(selfCheckDir(home), `${this.instance}.sock`),
+      hubDir: hubDir(home),
+      hubSocket: PathUtils.join(hubDir(home), `${this.instance}.sock`),
+      hubKey: PathUtils.join(hubDir(home), "key"),
     };
   }
 
-  /** The first frame on a new connection, on either socket. */
+  /** The first frame on a new connection, on any of the sockets. */
   #hello() {
     return {
       event: "hello",
@@ -402,8 +407,10 @@ class Service {
     });
     Services.obs.addObserver(this, "quit-application");
     // The self-check's own socket waits for an idle moment: only step 6 of
-    // an install uses it.
+    // an install uses it. So does the hub's, which only an app of the
+    // user's own uses.
     Services.tm.idleDispatchToMainThread(() => this.#startSelfCheck(), 10000);
+    Services.tm.idleDispatchToMainThread(() => this.#startHub(), 10000);
     const methods = this.#methodsLoaded ? `${this.#methods.size} methods` : "methods at the first connection";
     log(`listening on ${paths.socket} (${methods}, dev=${this.dev}) in ${(now() - t0).toFixed(1)}ms`);
   }
@@ -521,8 +528,56 @@ class Service {
     );
   }
 
+  // --- The hub's socket (PROTOCOL.md, "Hub") ---
+  //
+  // The entry of an app of the user's own (a phone app's hub), which only
+  // that app holds a key to. It shares nothing with the agents' socket: its
+  // own connections, no method registry, no gates; its handlers check what
+  // they need themselves. The sandbox can't reach it. Its module,
+  // modules/hub.sys.mjs, loads at the first frame, so the socket holds
+  // nothing else at startup (I4).
+
+  /** @type {RpcServer|null} */
+  hubServer = null;
+
+  async #startHub() {
+    if (this.hubServer || !this.server) {
+      return;
+    }
+    if (!plainInstance(this.instance)) {
+      log("hub: no socket, since this instance's name isn't a plain one");
+      return;
+    }
+    const { hubDir: dir, hubSocket } = this.paths;
+    try {
+      await ensurePrivateDir(dir);
+      if (!this.server) {
+        return;
+      }
+      const server = new RpcServer({
+        socketPath: hubSocket,
+        hello: () => this.#hello(),
+        onFrame: (conn, frame) => this.#hub().onFrame(this, conn, frame),
+        onInvalid: conn => this.#hub().onInvalid(conn),
+        // A connection that sent nothing never loaded the module.
+        onClose: conn => (Cu.isESModuleLoaded(HUB_MODULE) ? this.#hub().closed(conn) : undefined),
+      });
+      server.listen();
+      this.hubServer = server;
+      log("hub: listening");
+    } catch (e) {
+      log("hub: no socket:", e.message);
+    }
+  }
+
+  #hub() {
+    return ChromeUtils.importESModule(HUB_MODULE).Hub;
+  }
+
   shutdown() {
     stopFollowingWindowSync();
+    this.hubServer?.close();
+    this.hubServer = null;
     this.selfCheckServer?.close();
     this.selfCheckServer = null;
     this.server?.close();

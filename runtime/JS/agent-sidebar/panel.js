@@ -578,6 +578,10 @@ function fillQuestion(el, message) {
   }
   if (message.source === "urlbar") {
     parts.push(div("src", "from the address bar"));
+  } else if (message.source === "phone") {
+    // The user sent it from their phone, through their own app (zenius's
+    // hub socket): its turn left the steps that can't be undone to them.
+    parts.push(div("src", "from your phone"));
   } else if (message.source === "remote") {
     // Another of the user's agents sent it (remote tasks): which one.
     const from = remoteSource(conv);
@@ -3199,6 +3203,12 @@ function stopEditing() {
   fillQuestion(el, message);
 }
 
+/** A question's source once the user sends it again here (Edit, Retry): a
+ * remote task's or the phone's words are the user's own then. */
+function ownSource(source) {
+  return source === "remote" || source === "phone" ? null : source;
+}
+
 function sendEdit(text) {
   const message = editing?.message;
   if (!message || !conv || conv.busy || conv.archivedAt) {
@@ -3211,15 +3221,16 @@ function sendEdit(text) {
   }
   editing = null; // the question's element goes with it
   els.input.focus();
-  // The edit is the user's own words, even of a question another of their
-  // agents sent (a remote task's): it doesn't keep that source. A task's
-  // first question keeps the chat it carries.
+  // The edit is the user's own words, here, even of a question another of
+  // their agents sent (a remote task's) or they sent from their phone: it
+  // doesn't keep that source. A task's first question keeps the chat it
+  // carries.
   glue.submit(conv, {
     question,
     selection: message.selection,
     attachments,
     replace: message,
-    source: message.source === "remote" ? null : message.source,
+    source: ownSource(message.source),
     carried: message.carried ?? null,
   });
   followUp(conv);
@@ -3302,7 +3313,7 @@ function retry(message) {
     selection: question.selection,
     attachments: question.attachments ?? [],
     replace: question,
-    source: question.source === "remote" ? null : question.source,
+    source: ownSource(question.source),
   });
   followUp(conv);
 }

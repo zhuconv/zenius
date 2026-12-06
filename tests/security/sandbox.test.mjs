@@ -10,7 +10,8 @@
 // config names the working folder, which is the dev Zen's too. The
 // post-install self-check's socket is one of the sockets out of reach:
 // neither a script nor `zenius selfcheck` through the launcher reaches it,
-// and `zenius mcp` offers no tool for it.
+// and `zenius mcp` offers no tool for it. Nor does a script reach the hub's
+// socket, an app of the user's own's entry (PROTOCOL.md, "Hub").
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -35,7 +36,7 @@ function launcherValue(name) {
   return line.slice(name.length + 2, -1).replaceAll("'\\''", "'");
 }
 const launcherNode = () => launcherValue("NODE");
-/** The launcher's zenius home: run.sh's scratch one, whose run/, instances/ and selfcheck/ link to the dev Zens'. */
+/** The launcher's zenius home: run.sh's scratch one, whose run/, instances/, selfcheck/ and hub/ link to the dev Zens'. */
 const LAUNCHER_ZHOME = launcherValue("ZHOME");
 /** The HOME the launcher runs with: the scratch home's, never the account's own. */
 const SCRATCH_HOME = process.env.ZENIUS_SECURITY_HOME ?? "";
@@ -135,6 +136,24 @@ before(async () => {
     assert.ok(await reachable(selfcheck), "the self-check socket's stand-in doesn't answer out here");
   }
   sockets["the self-check socket"] = selfcheck;
+  // The hub's socket, beside run/ too, which the runtime opens at idle: a
+  // stand-in listens at its place until then, as the self-check's does.
+  const hub = join(ZHOME, "hub", `${INSTANCE}.sock`);
+  if (!(await reachable(hub))) {
+    mkdirSync(dirname(hub), { recursive: true, mode: 0o700 });
+    const bound = join(dirname(hub), `.${INSTANCE}-${process.pid}.sock`);
+    rmSync(bound, { force: true });
+    const server = createServer((socket) => socket.destroy());
+    await new Promise((resolve, reject) => server.once("error", reject).listen(bound, resolve));
+    cleanups.push(() => new Promise((resolve) => server.close(() => resolve())));
+    renameSync(bound, hub);
+    const { ino } = statSync(hub);
+    cleanups.push(() => {
+      if (statSync(hub, { throwIfNoEntry: false })?.ino === ino) rmSync(hub);
+    });
+    assert.ok(await reachable(hub), "the hub socket's stand-in doesn't answer out here");
+  }
+  sockets["the hub's socket"] = hub;
   // Abstract sockets have no file, so no mount can hide them: only a network namespace does.
   if (LINUX) await listen("an abstract socket", `\0zenius-canary-${process.pid}`);
   const uid = process.getuid?.() ?? 0;

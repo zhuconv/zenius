@@ -1493,6 +1493,156 @@ method, and the sandboxed CLI can't reach this socket.
   `error` is a failure outside the checks, such as a window that didn't open,
   and null otherwise.
 
+### Hub
+
+An app of the user's own, a hub on their computer that shows their tasks on
+their phone and relays their answers, has a socket of its own:
+`~/.zenius/hub/<instance>.sock`, mode 0600 in a 0700 folder, which the
+runtime opens at idle after the agents' socket, for an instance with a plain
+name only, and closes at shutdown. It takes the same frames and sends the
+same hello. It has no method registry and no gates, only the methods below.
+The agents' socket has none of them, and the sandboxed CLI can't reach this
+socket.
+
+Only a client that holds the key gets in. The key is in
+`~/.zenius/hub/key`, a file the hub's own setup writes. zenius never writes
+or prints it.
+- The file's content, less one trailing newline, is the key: 32 to 256
+  printable ASCII characters (0x21 to 0x7e).
+- The file must be a regular file, not a link, with no group or other
+  permission bits, of at most 1 KB. Otherwise the hub is off, and zenius's
+  log says why, never with the key.
+- zenius reads it at each `hub.auth`, so a new key, or a removed file,
+  counts from the next connection on. A connection already in stays in.
+
+| Method | Params | Result |
+|---|---|---|
+| `hub.auth` | `{key}` | `{ok: true, methods}`: the methods below |
+| `hub.peek` | `{space, width?}` | `{mimeType, base64, width, height, url, title, at}` |
+| `hub.steps` | `{space, watch?}` | `{space, steps}`; with `watch`, `hub.step` events |
+| `hub.chat` | `{taskId}` or `{space}`, and `watch?` | `{taskId, spaces, title, state, busy, queued, archived, messages}`; with `watch`, `hub.chat` events |
+| `hub.reply` | `{taskId, text}` | `{taskId, queued}` |
+| `hub.stop` | `{space}` | `{space, stopped}` |
+| `hub.unwatch` | `{space}` or `{taskId}` | `{ok}`: false when this connection had no such watch |
+
+- The first frame must be `hub.auth` with the key, which zenius compares in
+  constant time. Anything else first gets `ZEN_HUB_UNAUTHORIZED`: a line that
+  isn't a JSON object gets it after the usual `ZEN_INVALID_ARGUMENT`, both
+  with `id` null. A wrong key gets `ZEN_HUB_UNAUTHORIZED` too, and no usable
+  key file `ZEN_HUB_OFF`. Either way zenius then closes the connection, once
+  its frames are out. Frames sent behind a `hub.auth` wait for its answer,
+  and run only if it let the connection in.
+- One `hub.auth` per connection. After it, any other method gets
+  `ZEN_UNSUPPORTED`, and the connection stays: the agents' methods,
+  `dev.*`, and `hub.auth` again, whose key zenius doesn't read. A line that
+  isn't a JSON object gets the usual `ZEN_INVALID_ARGUMENT`, and the
+  connection stays too. zenius's log gets each call's method, time and
+  outcome, never its params.
+- `space` is a task's id, as `spaces.list` and the task feed give it (SPI
+  "The task feed"): a task's Space, live or ended, or a Space an agent
+  claimed. Any other, a Space of the user's own included, is
+  `ZEN_HUB_NOT_FOUND`.
+- `taskId` is a task's id in the sidebar's directory (its uid), as
+  `sidebar.start` gives one. A task another program drives, such as a CLI
+  agent's, is listed there but has no chat: `ZEN_HUB_NOT_A_CHAT`.
+- `hub.peek`, `hub.chat` and `hub.reply` need a window where zenius's agent
+  sidebar started. Without one: `ZEN_SIDEBAR_UNAVAILABLE`, with
+  `data.reason: "no_sidebar"`. `hub.stop` works without it.
+
+`hub.peek` gives what the sidebar's live card paints: the task's front tab,
+while it's a page of the agent's own and the agent has the task.
+- The whole viewport, `width` pixels wide (an integer from 160 to 1024,
+  480 by default) and as tall as it comes at that width up to 1024 (a taller
+  one's top), as a JPEG in `base64`.
+- `url` is the page's address without its query or fragment, where a token
+  may be. `title` is the page's title, or `""` when that's its address.
+  `at` is when it was painted, in ms since the epoch.
+- When there's none, `ZEN_HUB_NO_PICTURE` says why in `data.reason`:
+  - `held`: the user holds the task (a hand-off or Take over), or a takeover
+    prompt paused it. The user may type there, a password among the rest.
+  - `ended`: the task ended, and its pages are the user's.
+  - `no_page`: its front tab isn't a page of the agent's, as with a tab the
+    user opened from it, or it has none. A Space an agent claimed has none
+    the card paints.
+  - `busy`: the page didn't paint in time.
+- One picture of a task is painted at a time, and the calls that come
+  meanwhile get it, whatever width they ask. One under a second old goes
+  again to a call at its width. The refusals above are checked at every
+  call, a picture that goes again included.
+
+`hub.steps` gives the task's steps as the sidebar shows them (SPI "Each
+task's steps"), oldest first. A navigation's text shows the page's origin
+alone. With `watch: true`, a `{"event": "hub.step", "params": {space,
+step}}` comes as each step begins and as it ends, with the same `step.id`.
+
+`hub.chat` gives a Work chat of the sidebar's, as its panel shows it, by its
+`taskId` or by the `space` of a task it drives.
+- `messages` is the chat's messages in the tasks file's form: no tool
+  inputs or results, no attached file's contents (an image's thumbnail goes,
+  as the panel shows it), and of an ask's answer only the card's summary,
+  with secret answers masked. Each has an `id`, a number that names it while
+  the chat has it, and the live state the file doesn't keep:
+  - an answer's `state`: `"streaming"` while its words come;
+  - a thought's `ms`: null while it's open. A thought shows once it has words;
+  - an ask's or a permission's `answer`: null while it's open;
+  - a step's `status`, `"in_progress"` while it runs, and a script's lines'
+    outcomes.
+  A message the panel doesn't show, such as zenius's own prompt in the
+  user's place, isn't there.
+- `title` is the task's name. `state` is its state in the directory,
+  `{state, text, why?, since}`. `busy` says whether a turn runs, `queued`
+  how many messages wait for its end, `spaces` lists the zenius tasks it
+  drives, and `archived` says whether the user archived it (read-only in
+  the sidebar until they unarchive it).
+- With `watch: true`, `{"event": "hub.chat", "params": {taskId, change,
+  ...}}` events come after the call's answer, and applied to it in order
+  they keep a copy of the chat:
+  - `change: "add"`, `message`: a new message, after the others.
+  - `change: "update"`, with `message` as it is now, or with `id` and
+    `append`, text that goes at the end of an answer's or a thought's `text`
+    when that's all that changed. A message's updates come at most every
+    150 ms, each with its content as it is then, except that the updates
+    due go at once before a `state` event: a turn's end comes after its
+    answer's last words.
+  - `change: "remove"`, `ids`: messages that went, by an edit or a thought
+    the sidebar dropped.
+  - `change: "state"`, with `state`, `busy`, `queued`, `spaces`, `title`
+    and `archived` as they are now: one of them changed, such as a turn's
+    start or end, a Rename, an archive or an unarchive.
+  - The user removed the chat (or the sidebar let it go, as it does the
+    oldest finished tasks past its list's cap): a last `change: "state"`
+    with `removed: true`, and no `remove` for its messages. The watch ends
+    with it.
+- A connection watches at most 16 chats and 16 tasks' steps
+  (`ZEN_HUB_LIMIT`, `data.limit` `"chats"` or `"spaces"`, and `data.max`).
+  A removed chat's watch frees its place, and watching a chat again starts
+  from the new answer. A connection's watches end when it closes.
+
+`hub.reply` sends the user's message into a Work chat, as the composer's
+Enter does: at once when the agent is idle (`queued: false`), else when its
+turn ends (`queued: true`). Two things the Enter does at the computer it
+doesn't: it never answers an ask the agent has open, so it waits in the
+queue while the user answers there, and it never hands back a task the user
+holds (a hand-off or Take over).
+- It's marked as from the phone. The panel says "from your phone" over it,
+  and its turn tells the agent that the user may be away from the computer:
+  steps that can't be undone (paying, sending as the user, sharing,
+  deleting, account changes), sign-ins and human checks wait for the user
+  there, through a hand-off.
+- `text` is at most 8192 bytes of UTF-8, and not blank.
+- At most 5 of the phone's messages wait in a chat's queue (`ZEN_HUB_LIMIT`,
+  `data.limit: "queued"`). The user's Stop puts what waits back in the
+  box, as it does any message.
+- A remote task, whose caller sends its messages, and an archived task:
+  `ZEN_INVALID_ARGUMENT`.
+
+`hub.stop` is the user's Stop. For a task the sidebar drives, it's the
+panel's Stop: the turn ends, what waits goes back in the box, and a remote
+task ends for its caller, stopped by the user. For another program's task,
+it's the strip's Stop, and that agent's next call fails saying the user
+stopped it (`ZEN_TASK_SPACE_INACTIVE`, `data.reason: "stopped"`). `stopped`
+says whether something ran that the Stop ended.
+
 ### Problem reports
 
 `zenius feedback` reports a problem with zenius itself. The runtime composes
@@ -1607,6 +1757,13 @@ ZEN_DIALOG_NOT_FOUND        ZEN_DOWNLOAD_FAILED
 - `ZEN_SELFCHECK_UNAVAILABLE` (the core): this profile's agent sidebar has no self-check, or the instance's name isn't a plain one.
 - `ZEN_FEEDBACK_PENDING` (the core): `feedback.propose` while another report waits for the user's answer in the card; one waits at a time.
 - `ZEN_FEEDBACK_DECLINED` (the core): `feedback.propose` less than 10 minutes after the user discarded a report, unless they undid it; the message names the time reports show again, which is `data.until` (ms since the epoch), and `data.retryAfterMs`.
+- `ZEN_HUB_UNAUTHORIZED` (the core): on the hub's socket, a first frame that isn't `hub.auth`, or a wrong key ("Hub" above). zenius then closes the connection.
+- `ZEN_HUB_OFF` (the core): `hub.auth` with no usable key file: none, or one that breaks the key file's rules ("Hub" above); zenius's log says which. zenius then closes the connection.
+- `ZEN_HUB_NO_PICTURE` (the core): `hub.peek` has no picture to give; `data.reason` is `held`, `ended`, `no_page` or `busy`.
+- `ZEN_HUB_NOT_FOUND` (the core): on the hub's socket, no task has that space, or no task of the sidebar's that `taskId` (`data.space` or `data.taskId`).
+- `ZEN_HUB_NOT_A_CHAT` (the core): on the hub's socket, another program drives that task, so it has no chat in the sidebar (`data.space` or `data.taskId`).
+- `ZEN_HUB_LIMIT` (the core): a limit of the hub's socket; `data.limit` is `chats`, `spaces` or `queued`, and `data.max`.
+- `ZEN_SIDEBAR_UNAVAILABLE` (the core, on the hub's socket): no window has started zenius's agent sidebar (`data.reason: "no_sidebar"`).
 - `ZEN_SIGN_IN_PAGE` (the core and the observe layer, the sign-in rules): the method would read or act in a sign-in result, or act on a device-login page or a consent screen; `data.reason` (`authorization_response`, `device_login`, `consent` or `one_time_code`), `data.page` (`a sign-in result`, `the page right after a sign-in result`, or which provider's device sign-in page or consent screen), `data.method`, and `data.frame: true` for a frame of such a page. A sign-in result is a document whose address carries an OAuth authorization response (a `code` of at least 16 characters, or an `access_token` or `id_token`, in its query or its fragment), or whose referrer did: an agent that wrote the authorize link could sign in as the user with that code. Every method that reads or acts in documents (I5 class `document` or `frames`) is refused there, and its title, console, dialogs, downloads and requests aren't reported. A device-login page is a major provider's page for typing a device code (GitHub, Microsoft, Google, Facebook, Twitch), matched on its host and path however they're spelled (escapes decoded, each on its own and through up to three layers of encoding, repeated slashes collapsed, in any case, a trailing dot on the host dropped): reading works there, and every action (class `document` or `frames` with access `mutate`, `page.evaluate` included) is refused. A consent screen is a major provider's page where the user grants an app access to their account: Google's OAuth consent (and its unverified-app warning), GitHub's Authorize page, Microsoft's admin consent and personal-account consent by their addresses, and Microsoft's work and school consent prompt, where its page settings name consent (its page id or its form's target), since it shares its addresses with the sign-in page. Reading works there, and every action is refused, as on a device-login page; an action on Microsoft's sign-in host waits until the page has been parsed and checked. An action is also refused where the tab's current address is a device-login page's or a consent screen's, so a page that moves to one in place (`history.pushState`) is covered. Account choosers, sign-in pages and Google's identity step ("Sign in to <app>") are not consent screens. A one-time code: the agent's entry into a one-time-code field (its autocomplete token `one-time-code`, four or more one-character inputs side by side, or a name, id, label or placeholder that asks for a code, not a promo, coupon, gift, discount, referral, postal, zip or card code) by `page.fill`, or by a key of `page.press` or `page.keyboard` that puts text in or takes it out, a paste and `insertText` included, is refused with `data.site` when the tab's site had no visit in the user's history from before the task began (for a claimed Space, before its claim). Nothing goes in, and that page is then left to read but not act on, as a consent screen is, until it loads again or the user hands it back. Enter, Tab and the arrows go through. Navigation, `spaces.handOff` and `pages.close` work on all of them. In every frame a client gets, a URL that carries such a response is cut at its `?` or `#`, relative ones in headers included, so is a URL that holds one (as Firefox's error page for a failed load holds its address).
 
 `ZEN_TASK_SPACE_USER_IN_CONTROL` uses Ego's reason keys in `data.reason`:

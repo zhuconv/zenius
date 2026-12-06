@@ -83,6 +83,16 @@ export const ErrorCodes = Object.freeze(
       // report waits for the user, or the user discarded one a moment ago.
       "ZEN_FEEDBACK_PENDING",
       "ZEN_FEEDBACK_DECLINED",
+      // The hub's socket (the core), which Ego doesn't have: no key or the
+      // wrong one, no usable key file, a page the picture may not show
+      // (data.reason), no such task, a task with no chat here, and a
+      // limit (data.limit).
+      "ZEN_HUB_UNAUTHORIZED",
+      "ZEN_HUB_OFF",
+      "ZEN_HUB_NO_PICTURE",
+      "ZEN_HUB_NOT_FOUND",
+      "ZEN_HUB_NOT_A_CHAT",
+      "ZEN_HUB_LIMIT",
       // The sign-in rules (content/signin.sys.mjs), which Ego doesn't have:
       // a sign-in result or a device-login page is the user's (data.reason
       // authorization_response or device_login, and data.page).

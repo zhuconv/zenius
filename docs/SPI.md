@@ -571,6 +571,45 @@ copy: the danger is the page itself.
   this finds the one someone clicked through its warning to. Tests use
   Mozilla's `moztest-*` entries offline, through `network.dns.localDomains`.
 
+### The hub's socket (the core, reading the UI's sidebar and the input layer)
+
+`modules/hub.sys.mjs` serves the hub's socket (PROTOCOL "Hub"). It keeps
+no state of the sidebar's or of the input layer's: it reads theirs, and acts
+only through the calls the panel's Enter and Stop make. A change to what it
+reads keeps the hub in step:
+- The sidebar (`agent-sidebar/AgentService.sys.mjs`), once a window has
+  started it (`AgentService.base`, then `tasksReady`):
+  - `tasks`, `chatOfSpace(space, source)` and `externalTasks()` find a
+    Work chat by its uid or a task's space, and tell another program's
+    task from no task.
+  - `serializeMessage` (exported for the hub), `taskName`, `conv.task`,
+    `conv.busy`, `conv.queue`, `conv.archivedAt`, `zenTasksBy(uid)` and
+    `conv.subscribe` (its `add`, `update`, `truncate`, `reset`, `task`,
+    `busy`, `queue` and `zen` changes) give a chat and its changes. The hub
+    adds the live state the file's form leaves out, and leaves out the
+    sidebar's bookkeeping. A `reset` once the chat is out of `tasks` is its
+    removal: `removeTask` and `pruneTasks` take it out before `forget`
+    resets it.
+  - `enqueue(conv, {question, source: "phone", [USER_SEND]: true})` is the
+    composer's Enter for `hub.reply`. `send()` puts `PHONE_NOTE`
+    (`remote.sys.mjs`) before such a question, the panel says "from your
+    phone" over it, and an edit or Retry of it is the user's own words
+    (`ownSource`).
+  - `cancel(conv)` is the panel's Stop for `hub.stop`, and `remoteActive`
+    (`remote.sys.mjs`) says whether a remote task still ran.
+  - `zenFrontTab(conv)`, `pageAddress` and `pageTitle`, with
+    `AgentSidebarPictureParent.sys.mjs`'s `paintable(conv, tab)` and
+    `drawPicture(conv, tab, {width, height})` on a stand-in chat
+    (`{kind: "work", zen: {id: space}}`), give `hub.peek` the live card's
+    picture. The hub encodes the JPEG, with the observe layer's `toBase64`.
+- The input layer: `stepsOf(space)` and `onStep(fn)`
+  (`input/steps.sys.mjs`), the ring the sidebar reads too.
+- The core: `spaces.feed()` says what is a task, a record's `ownership`,
+  `paused` and `gone` give the picture's refusals, and
+  `ZeniusUI.stopByUser(rec)` is the strip's Stop for another program's
+  task. `RpcServer`'s `onInvalid` lets the hub end a connection whose first
+  line isn't a JSON object.
+
 ## Content modules
 
 A content module is `runtime/JS/zenius/content/<module>.sys.mjs`; `<module>`
@@ -5246,6 +5285,12 @@ daily profile):
   socket.
 - `~/.zenius/selfcheck/default/<time>/`: one self-check run's
   `summary.json` and PNGs, made only when a run starts.
+- `~/.zenius/hub/default.sock` (mode 0600, in a 0700 directory): the hub's
+  socket, the entry of an app of the user's own (PROTOCOL, "Hub"). The
+  runtime opens it at idle after the agents' socket.
+- `~/.zenius/hub/key`: the hub's key, which the hub's own setup writes: a
+  regular file with no group or other permission bits, of at most 1 KB.
+  The runtime reads it at each `hub.auth`, and never writes it.
 - `~/.zenius/update/` (0700), from an installer's first offer on
   (PROTOCOL, "The update prompt"): the installer's `pending.json`, which
   names the release it waits to install, and which the installer removes

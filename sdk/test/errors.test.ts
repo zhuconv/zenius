@@ -99,10 +99,11 @@ describe("help(\"errors\")", () => {
     for (const [code, guide] of Object.entries(CODE_GUIDE)) {
       assert.ok(guide.what.length > 0 && guide.next.length > 0);
       if (guide.unlisted) {
-        // Only `zenius selfcheck`, `zenius feedback` and zenius mcp meet
-        // these, and each words them itself: agents never run the first, the
-        // second says what to do, and the server answers a canceled call
-        // nothing.
+        // Only `zenius selfcheck`, `zenius feedback`, zenius mcp and the
+        // hub's socket meet these, and each words them itself: agents never
+        // run the first, the second says what to do, the server answers a
+        // canceled call nothing, and only an app of the user's own that
+        // holds the hub's key reaches the last.
         assert.doesNotMatch(text, new RegExp(`^${code}\\b`, "m"), code);
         assert.equal(codeHelp(code), undefined, code);
         continue;
@@ -112,7 +113,19 @@ describe("help(\"errors\")", () => {
     }
     assert.deepEqual(
       Object.entries(CODE_GUIDE).filter(([, guide]) => guide.unlisted).map(([code]) => code),
-      ["ZEN_SELFCHECK_BUSY", "ZEN_SELFCHECK_UNAVAILABLE", "ZEN_FEEDBACK_PENDING", "ZEN_FEEDBACK_DECLINED", "ZEN_CANCELED"],
+      [
+        "ZEN_SELFCHECK_BUSY",
+        "ZEN_SELFCHECK_UNAVAILABLE",
+        "ZEN_FEEDBACK_PENDING",
+        "ZEN_FEEDBACK_DECLINED",
+        "ZEN_CANCELED",
+        "ZEN_HUB_UNAUTHORIZED",
+        "ZEN_HUB_OFF",
+        "ZEN_HUB_NO_PICTURE",
+        "ZEN_HUB_NOT_FOUND",
+        "ZEN_HUB_NOT_A_CHAT",
+        "ZEN_HUB_LIMIT",
+      ],
     );
     assert.doesNotMatch(text, /self-?check/i);
     for (const kind of Object.keys(REFUSAL_GUIDE)) assert.match(text, new RegExp(`^${kind}\\n  .+\\n  Next: .+$`, "m"), kind);

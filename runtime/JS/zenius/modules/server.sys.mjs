@@ -31,13 +31,17 @@ export class RpcServer {
    * @param {(conn: Connection) => void} [opts.onOpen]  after the hello, before any frame is read
    * @param {(conn: Connection, frame: object) => void} opts.onFrame
    * @param {(conn: Connection) => void} [opts.onClose]
+   * @param {(conn: Connection) => void} [opts.onInvalid]  after the error a
+   *   line that isn't a JSON object gets (the hub's socket ends a connection
+   *   whose first line isn't its hub.auth)
    */
-  constructor({ socketPath, hello, onOpen, onFrame, onClose }) {
+  constructor({ socketPath, hello, onOpen, onFrame, onClose, onInvalid }) {
     this.socketPath = socketPath;
     this.hello = hello;
     this.onOpen = onOpen;
     this.onFrame = onFrame;
     this.onClose = onClose;
+    this.onInvalid = onInvalid;
   }
 
   listen() {
@@ -274,10 +278,12 @@ export class Connection {
       frame = JSON.parse(line);
     } catch (e) {
       this.send({ id: null, error: { code: "ZEN_INVALID_ARGUMENT", message: `bad JSON frame: ${e.message}` } });
+      this.#server.onInvalid?.(this);
       return;
     }
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
       this.send({ id: null, error: { code: "ZEN_INVALID_ARGUMENT", message: "a frame must be a JSON object" } });
+      this.#server.onInvalid?.(this);
       return;
     }
     this.#server.onFrame(this, frame);

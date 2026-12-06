@@ -100,6 +100,15 @@ export function selfCheckDir(home = zeniusHome()) {
 }
 
 /**
+ * The hub's folder (PROTOCOL "Hub"), which holds its socket and the key the
+ * hub's own setup writes. Outside run/ for the self-check's reason: the
+ * sandboxed launcher reaches only run/<instance>.sock.
+ */
+export function hubDir(home = zeniusHome()) {
+  return PathUtils.join(home, "hub");
+}
+
+/**
  * An instance name that may name the self-check's socket and runs' folder:
  * letters, digits and . _ -, with no leading dot, so selfcheck/<instance>/
  * stays inside selfcheck/.

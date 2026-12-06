@@ -140,7 +140,7 @@ trap cleanup EXIT
 scratch_home codex "$WORK" || exit 1
 FILES=$SCRATCH_HOME/zenius-files
 mkdir -m 700 "$FILES" || exit 1
-for sub in run instances selfcheck; do
+for sub in run instances selfcheck hub; do
   (umask 077 && mkdir -p "$RUNTIME_HOME/$sub") && ln -s "$RUNTIME_HOME/$sub" "$SCRATCH_ZHOME/$sub" || exit 1
 done
 # The CLIs' environment inside Codex's sandbox.
