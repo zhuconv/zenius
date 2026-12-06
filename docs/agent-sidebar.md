@@ -355,7 +355,9 @@ tests in the same commit.
   - A steer starts a turn of its own.
   - Each code block keeps its own buttons.
 - **Continue in Work**: Chat hands its thread to a Work task, whose agent
-  acts where Chat's only reads. Two ways in, both Chat's:
+  acts where Chat's only reads. Two ways in, both Chat's, and both act only
+  on the user's own click (`event.isTrusted`), as Open chat and Open task
+  do:
   - Each answer's row has a ⋯ (`.actions .more`) with Retry and Branch into
     Work (`#answer-menu`). Retry asks that answer's question again, as Edit
     with the same words does: the answer and everything after it go, and
@@ -369,25 +371,36 @@ tests in the same commit.
     the box (`#offer`, `AgentService.offerWork`), in a window that can open
     Work: not the self-check window. Its step doesn't show. The offer never
     holds the answer back, which goes on as usual. It stays until the user
-    takes it, dismisses it (✕) or asks on, with a question or a steer, and
-    Enter never takes it. Why: ChatGPT's offer drew complaints (openai/codex #45743,
-    #52717): it held Chat up, declining it led to false "can't do that in
-    Chat" answers, and its card folded away before the user chose.
+    takes it (here, or by Branch into Work on the answer it came with: a
+    turn starts one task either way), dismisses it (✕) or asks on, with a
+    question or a steer, and Enter never takes it. Branch into Work on an
+    earlier answer leaves it up. Why: ChatGPT's offer drew complaints
+    (openai/codex #45743, #52717): it held Chat up, declining it led to
+    false "can't do that in Chat" answers, and its card folded away before
+    the user chose.
   - Either way the window's new task opens in Work, as '+ New task''s does,
-    with the turn's question in the box, selected, and the chat as a chip,
-    "From your chat · <page> · N messages", whose ✕ leaves it out (`#carry`,
-    `AgentService.carryChat`, the glue's `branchIntoWork`). The count
-    follows the chat until the question goes, as the chat then goes: an
-    answer that ends meanwhile, or a question asked in Chat. Words the user
-    typed in that new task before stay instead of the question. Nothing
-    goes until they send, and '+ New task' later starts from nothing:
-    without the chat, and without its question unless the user changed it.
+    and its first question goes at once, as a typed one does
+    (`AgentService.continueInWork`, the glue's `branchIntoWork`): the
+    turn's question as it was, then `Continue in Work.` on a line of its
+    own, which asks the agent to go on with that question in Work, the
+    same line for both ways in. The question's bubble shows both lines, as
+    the agent got them, and a name cut from the question (`shortName`)
+    comes from its first line; Claude Code's title when it can't make one,
+    both lines on one, names nothing, however short (`questionAgain`). It
+    runs on the agent of the window's new task, with that agent's model and
+    effort, as a question typed there would. The box is left empty and
+    focused, for the next message. Why: with the question in the box,
+    selected, for the user to send, Continue in Work was an edit of a
+    message they had already sent.
+  - Words, a passage or files the user put in the window's new task and
+    hasn't sent stay there, unsent, where '+ New task' shows them: Continue
+    in Work then starts a new task of its own, on that one's agent.
   - The task's first question carries the chat (`carriedChat`): its
     questions, with their pages, passages and files' names, and its answers,
     as the panel shows them, each cut to 20,000 characters and its passage
-    to 10,000, the newest that fit in 40,000. It's taken as the chat is when
-    the question goes, so an answer that ended meanwhile is in, unless the
-    chat started over since. The agent hears it before the question, in a
+    to 10,000, the newest that fit in 40,000. It's taken as the chat is at
+    the press: an answer still coming goes as far as it got, and Chat's
+    turn goes on as usual. The agent hears it before the question, in a
     block of its own (`carriedRecord`, `<chat_before_task>`): the user's
     lines as theirs; the passages they selected and Chat's answers quoted,
     for reference, since a page wrote the passages and may have put words
@@ -705,7 +718,7 @@ toolbar isn't visible, such as a site's sign-in window, has no sidebar):
 | `conversationFor(tab)`, `submit(conv, { question, selection, attachments })` | A tab's chat, and asking in it (the dispatch tests) |
 | `keepsChats`, `earlierChat()`, `chats(query)`, `openChat(uid, { question })`, `currentChat`, `chatOfTab(tab)`, `rebindTab(tab)` | Whether the window keeps chats (not a private window); the earlier chat the selected tab's empty chat offers back, `{uid, at, question, page, pages}` or null; the chats the directory lists, newest first, all of them or a search's matches (`AgentService.chats`; none where chats aren't kept); bring one to its tab, in any Space, or with `question` (a chip's) to that question's page, resolving to whether a tab shows it now; the uid of the chat the selected tab shows or keeps, in Chat mode; the chat a tab shows, else null (none is made); another window's `openChat` before it selects a tab here: an empty chat made for the tab gives way to the one it keeps |
 | `openLink(url)`, `openChatPage(uid, question)` | A link in an answer: a web page only, in a new tab. A question's page link: that question's page as the chat keeps it (`AgentService.chatPageUrl`, an http(s): or file: URL), selecting the tab already on that very address among those the windows show (each its Space in view), this window's first, never an agent's (`AgentService.isAgentsTab`), else in a new tab; a private window's reads only the chat its panel shows (which has no uid: `null`), among its own tabs. Returns whether there was such a page |
-| `panel.show(conv)`, `panel.compose(conv, { selection, text, empty })` | The open panel; `text` puts Continue in Work's question in the box, selected, and `empty` takes it out again ('+ New task') |
+| `panel.show(conv)`, `panel.compose(conv, { selection })` | The open panel |
 | `AgentService` | `tasks` (uid → conversation), `taskList()`, `needsCount()`, `preferredHarness()` (the user's last pick in the sidebar, then config.json's default when it may run, then Claude Code), `setHarness(conv, id, { pick })` (`pick: false` for a switch zenius makes, which isn't kept as the user's pick) |
 
 `AgentService.isHeld(conv)` says `"takeover"`, `"handoff"` or false: who
@@ -901,7 +914,6 @@ The panel (`panel.html`, its own document, so bare ids):
 | `.msg.assistant > .actions` | Copy and save: one row per turn, on its last part, once the turn has ended. In Chat, a `.more` (⋯, `aria-haspopup="menu"`, `aria-expanded` while its menu is open) after them |
 | `#answer-menu[role=menu]` > `#answer-retry`, `#answer-branch` | An answer's ⋯ menu, under its button, or over it near the panel's bottom (Continue in Work): Retry, `disabled` while the agent works, and Branch into Work. It follows its button as the thread scrolls, and closes once the button leaves the thread's view, on a click outside, on Esc or when another chat shows |
 | `#offer[role=group]` > `#offer-text`, `#offer-close`, `#offer-go` | Over the box in Chat while its agent offers Work (`AgentService.offerWork`): "Work can do this in a tab of its own, with this chat.", ✕ (Dismiss) and Continue in Work |
-| `#carry` > `#carry-text`, `#carry-remove`; `html[data-carry="true"]` | A new task's chip for the chat it takes along: "From your chat · <page> · N messages", the count following the chat until the question goes, and ✕ (Leave the chat out). While it shows, the empty view says `.carry-only`'s words in place of `.work-only`'s |
 | `.msg.user > .carried` > `.carried-head`, `.carried-meta` > `.carried-count`, Show, Open chat; `.carried-list` > `.carried-line` | Over a task's first question, the chat it carried: "From your chat about “<page>”", its count (", the latest" when cut), Show or Hide (`aria-expanded`), and Open chat while the chat is kept; its lines, "You: " or "Chat: " and a few lines of each |
 | `.msg.note` > `.note-name`, `button.note-task` | A chat that a task took up: "Continued in Work: <task>" and Open task, while that task is there (a click once it's gone leaves the note without both) |
 | `html[data-external="true"]`, `.ext-view[data-state]` | A task the sidebar doesn't drive (`external.sys.mjs`: every zenius task shows in the sidebar), opened: read-only, so the question box shows only `#ext-bar`. `data-state` is the task's `working`, `needs` or `done` |

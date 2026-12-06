@@ -2914,40 +2914,7 @@ body.dragging::after {
   color: var(--muted);
 }
 
-/* The chat a new task takes along (renderCarry): the selection chip's look. */
-#carry {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  border-inline-start: 3px solid var(--quote);
-  background: var(--user-bg);
-  border-radius: 6px;
-  padding: 4px 4px 4px 8px;
-}
-
-#carry[hidden] {
-  display: none;
-}
-
-#carry-text {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-#carry-text b {
-  color: var(--fg);
-  font-weight: 600;
-}
-
-:root:not([data-carry="true"]) #empty .carry-only,
-:root[data-carry="true"] #empty .work-only,
-#empty:has(#no-agent:not([hidden])) .carry-only {
-  display: none;
-}
-
-/* That chat over the task's first question (fillCarried), as a quote:
+/* The chat a task's first question carries (fillCarried), as a quote:
  * where it came from, its count, Show and Open chat, and when shown its
  * lines, each cut to a few. */
 .msg.user .carried {

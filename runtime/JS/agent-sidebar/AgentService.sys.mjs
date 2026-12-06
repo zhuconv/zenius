@@ -224,8 +224,8 @@ const EARLIER_MAX = 40000;
 // The block that carries it, which Chat's fetch rule doesn't read
 // (allowFetches): an earlier answer may carry a link a page planted.
 const EARLIER_TAG = "<earlier_chat>";
-// A task started from a tab's chat (Continue in Work, carryChat): the chat
-// goes along with the task's first question, in a block of its own
+// A task started from a tab's chat (Continue in Work, continueInWork): the
+// chat goes along with the task's first question, in a block of its own
 // (carriedRecord), at most CARRIED_MAX characters of it, the newest. One
 // message keeps at most CARRIED_TEXT of its words and CARRIED_PASSAGE of its
 // passage, so the newest always fits.
@@ -233,23 +233,13 @@ const CARRIED_MAX = EARLIER_MAX;
 const CARRIED_TEXT = 20000;
 const CARRIED_PASSAGE = 10000;
 const CARRIED_TAG = "<chat_before_task>";
-// Until the task's first question takes it, a carry follows its chat
-// (carryChat) through these changes, at most every CARRY_FOLLOW_MS: an
-// answer streams in many updates, and each look reads the whole chat.
-const CARRY_FOLLOWS = new Set(["add", "update", "truncate", "busy", "reset"]);
-const CARRY_FOLLOW_MS = 250;
+// The line Continue in Work's first question ends with, on a line of its
+// own after the turn's question, the same for both ways in (the offer and
+// Branch into Work): it asks the agent to go on with that question in Work,
+// and the bubble shows why the question came again.
+const CONTINUE_LINE = "Continue in Work.";
 // The line a chat ends with once a task took it up, with the way to the task.
 const CONTINUED_NOTE = "Continued in Work";
-
-/** A carry stops following its chat (carryChat): taken, left out, or its task started over. */
-function unfollowCarry(carry) {
-  if (!carry) {
-    return;
-  }
-  carry.unfollow?.();
-  clearTimeout(carry.timer);
-  carry.timer = null;
-}
 
 // The tasks the directory lists: a JSON file in the profile, so they and
 // their agents' sessions come back after a restart.
@@ -759,9 +749,6 @@ class Conversation {
   // offerWork), so the panel offers Continue in Work until the user takes
   // it, dismisses it or asks on: { question }, the turn's question; else null.
   workOffer = null;
-  // Work, before its first question: the tab chat it is to carry (carryChat),
-  // { chat, upTo, resets, carried }; else null.
-  carry = null;
   listeners = new Set();
 
   constructor(id, harness, kind = "chat") {
@@ -3470,6 +3457,9 @@ function firstAsked(chat) {
  * whole, or its start with a closing "…" or "..." (CUT_END), and wider
  * than a question cut short. A title no wider than that is kept, and so is
  * one that only begins with a question's words, without an ellipsis.
+ * Continue in Work's question (CONTINUE_LINE on its last line) is one
+ * again at any width: on one line, as "Book it Continue in Work.", a short
+ * one would otherwise name its task with the line its name leaves out.
  *
  * @param {string} name
  * @param {Conversation} conv
@@ -3477,18 +3467,19 @@ function firstAsked(chat) {
  */
 function questionAgain(name, conv) {
   const start = name.replace(CUT_END, "").trimEnd();
-  if (columnsOf(start) <= SHORT_NAME_COLUMNS) {
-    return false;
-  }
   const cut = start !== name;
   const asked = askedOf(conv).map(m => m.text);
   if (conv.kind === "work") {
     asked.push(conv.question || conv.title);
   }
-  return asked.some(text => {
+  const again = text => {
     const line = oneLine(text, QUESTION_KEPT);
     return cut ? line.startsWith(start) : line === name;
-  });
+  };
+  if (asked.some(text => String(text ?? "").endsWith(`\n${CONTINUE_LINE}`) && again(text))) {
+    return true;
+  }
+  return columnsOf(start) > SHORT_NAME_COLUMNS && asked.some(again);
 }
 
 /**
@@ -3557,9 +3548,9 @@ function cutText(text, max) {
 
 /**
  * What a task carries of a tab's chat (Continue in Work,
- * AgentService.carryChat): the chat's questions and answers as the panel
- * shows them, up to the end of `upTo`'s turn or all of them, each cut to
- * CARRIED_TEXT and its passage to CARRIED_PASSAGE, the newest that fit in
+ * AgentService.continueInWork): the chat's questions and answers as the
+ * panel shows them, up to the end of `upTo`'s turn or all of them, each cut
+ * to CARRIED_TEXT and its passage to CARRIED_PASSAGE, the newest that fit in
  * CARRIED_MAX; the page of its newest question; and its uid, which opens it
  * again (the task's card), none for a chat that isn't kept (a private
  * window's). Null when the chat has no question, or no longer holds `upTo`.
@@ -7449,11 +7440,12 @@ export const AgentService = {
    * edited and sent again. `replace` is a question the user edited: it and
    * everything after it go, from the panel and from the agent's session
    * (rewind). A work chat's questions go without a page, and its first one
-   * puts it in the directory, with the chat it carries, if any (carryChat);
-   * `carried` is that chat for an edit of the first question. `source` says
-   * where a question came from ("urlbar": the address bar's '>'; "remote":
-   * another of the user's agents, a remote task's; "phone": the user's
-   * phone, through zenius's hub socket, whose turn hears PHONE_NOTE).
+   * puts it in the directory. `carried` is the tab chat a task's first
+   * question carries: Continue in Work's (continueInWork), and an edit's of
+   * that question, which carries it again. `source` says where a question
+   * came from ("urlbar": the address bar's '>'; "remote": another of the
+   * user's agents, a remote task's; "phone": the user's phone, through
+   * zenius's hub socket, whose turn hears PHONE_NOTE).
    */
   async send(conv, { question, selection = "", page = null, attachments = [], replace = null, source = null, carried = null, user: given = null, handBack = null, [USER_SEND]: userSend = false }) {
     if (conv.busy) {
@@ -7465,7 +7457,6 @@ export const AgentService = {
     if (typeof page === "function") {
       page = pageNow(page);
     }
-    let carry = null;
     if (conv.kind === "work") {
       // A new turn brings an archived task back to the list: one that runs,
       // and may come to need the user, never hides in Archived.
@@ -7473,13 +7464,6 @@ export const AgentService = {
         this.unarchiveTask(conv);
       }
       page = null;
-      // The task's first question takes the chat it carries, as the chat is
-      // now if it hasn't started over: an answer may have ended since.
-      if (conv.carry && !replace && !conv.messages.some(m => m.role === "user")) {
-        carry = conv.carry;
-        carried = (carry.chat.resets === carry.resets ? carriedChat(carry.chat, carry.upTo) : null) ?? carry.carried;
-      }
-      this.dropCarry(conv);
       this.addTask(conv, question);
       conv.stopped = false;
       conv.interrupted = false;
@@ -7513,9 +7497,6 @@ export const AgentService = {
     const user = given ?? conv.push(userMessage({ question, selection, attachments, page, source, carried }));
     if (handBack && !given) {
       conv.push({ role: "note", text: handBackChatNote(handBack, this.agentName(conv)) });
-    }
-    if (carry) {
-      this.noteContinued(carry, conv);
     }
     conv.emit({ type: "busy" });
     this.refreshTask(conv);
@@ -8129,8 +8110,6 @@ export const AgentService = {
     conv.cutReply = null;
     if (!keepDraft) {
       conv.draft = null;
-      unfollowCarry(conv.carry);
-      conv.carry = null;
     }
     // Notes held for the turn's end (laterNote) were about the thread that went.
     conv.laterNotes = null;
@@ -8560,17 +8539,24 @@ export const AgentService = {
 
   /**
    * Continue in Work (the panel's offer, an answer's Branch into Work): task
-   * `task`, a new one with nothing sent, carries tab chat `chat` up to the
-   * end of `upTo`'s turn, or all of it. The task's composer shows it until
-   * the first question takes it along (send()), or the user leaves it out
-   * (dropCarry). Returns what it carries, or null when the chat has no
-   * question.
+   * `task`, a new one with nothing sent, asks the turn's `question` at once,
+   * as it was, with CONTINUE_LINE on a line of its own after it. It goes as a
+   * typed first question does (send()): the task joins the directory under
+   * its name, and its turn starts. That question carries tab chat `chat`, up
+   * to the end of `upTo`'s turn or all of it, as the chat is now
+   * (carriedChat): an answer still coming goes as far as it got, and the
+   * chat's turn goes on. The chat ends with CONTINUED_NOTE, which leads to
+   * the task, unless its tab let go of it; a turn still running there gets
+   * it at its end (laterNote), since a row after its words would start the
+   * rest of them in a new bubble. Returns the send, or null when the chat
+   * has no question: then nothing goes.
    *
    * @param {Conversation} task
    * @param {Conversation} chat
-   * @param {object|null} [upTo]  one of the chat's messages
+   * @param {{upTo?: object|null, question?: string}} [options]  `upTo`: one of the chat's messages
+   * @returns {Promise<void>|null}
    */
-  carryChat(task, chat, upTo = null) {
+  continueInWork(task, chat, { upTo = null, question = "" } = {}) {
     if (task?.kind !== "work" || chat?.kind === "work" || task.messages.length || task.busy) {
       return null;
     }
@@ -8578,55 +8564,12 @@ export const AgentService = {
     if (!carried) {
       return null;
     }
-    unfollowCarry(task.carry);
-    const carry = { chat, upTo, resets: chat.resets, carried, unfollow: null, timer: null };
-    // The chip counts what the first question takes (send()), the chat as
-    // it is then: so it follows the chat, as an answer ends or a question
-    // comes in Chat, at most every CARRY_FOLLOW_MS.
-    carry.unfollow = chat.subscribe(change => {
-      if (task.carry !== carry) {
-        unfollowCarry(carry);
-        return;
-      }
-      if (!CARRY_FOLLOWS.has(change.type) || carry.timer) {
-        return;
-      }
-      carry.timer = setTimeout(() => {
-        carry.timer = null;
-        const now = task.carry === carry && chat.resets === carry.resets ? carriedChat(chat, upTo) : null;
-        if (now) {
-          carry.carried = now;
-          task.emit({ type: "carry" });
-        }
-      }, CARRY_FOLLOW_MS);
-    });
-    task.carry = carry;
-    task.emit({ type: "carry" });
-    return carried;
-  },
-
-  /** The task's composer lets go of the chat it was to carry (its ✕, or the first question took it). */
-  dropCarry(task) {
-    if (!task?.carry) {
-      return;
+    const asked = String(question ?? "").trimEnd();
+    const sent = this.send(task, { question: asked ? `${asked}\n${CONTINUE_LINE}` : CONTINUE_LINE, carried });
+    if (!chat.keep || this.liveChats.get(chat.uid) === chat) {
+      this.laterNote(chat, CONTINUED_NOTE, { task: task.uid });
     }
-    unfollowCarry(task.carry);
-    task.carry = null;
-    task.emit({ type: "carry" });
-  },
-
-  /**
-   * The chat a task took along ends with CONTINUED_NOTE, which leads to the
-   * task, unless it started over since or its tab let go of it. A turn
-   * still running gets it at its end (laterNote): a row after its words
-   * would start the rest of them in a new bubble.
-   */
-  noteContinued(carry, task) {
-    const { chat, resets } = carry;
-    if (chat.resets !== resets || (chat.keep && this.liveChats.get(chat.uid) !== chat)) {
-      return;
-    }
-    this.laterNote(chat, CONTINUED_NOTE, { task: task.uid });
+    return sent;
   },
 
   /** A zenius open may start the chat's task (startedTask), and every call moves the task on. */

@@ -133,9 +133,6 @@ const els = {
   answerMenu: $("answer-menu"),
   answerRetry: $("answer-retry"),
   answerBranch: $("answer-branch"),
-  carry: $("carry"),
-  carryText: $("carry-text"),
-  carryRemove: $("carry-remove"),
 };
 
 let conv = null;
@@ -512,9 +509,9 @@ function pageLinkButton(link, className = "") {
 
 /**
  * The chat a task's first question took along (Continue in Work,
- * AgentService.carryChat), over its words: the page it was about, how many
- * of its messages came, Show for them, each cut to a few lines, and Open
- * chat, back to the chat itself while it's kept (glue.openChat).
+ * AgentService.continueInWork), over its words: the page it was about, how
+ * many of its messages came, Show for them, each cut to a few lines, and
+ * Open chat, back to the chat itself while it's kept (glue.openChat).
  */
 function fillCarried(el, carried) {
   const messages = (Array.isArray(carried?.messages) ? carried.messages : []).filter(m => typeof m?.text === "string");
@@ -2583,7 +2580,6 @@ function renderAll() {
   renderBinding();
   renderOptions();
   renderOffer();
-  renderCarry();
   renderChip();
   renderHandBack();
   renderAttachments();
@@ -2600,8 +2596,6 @@ function onChange(change) {
     renderAll();
   } else if (change.type === "offer") {
     renderOffer();
-  } else if (change.type === "carry") {
-    renderCarry();
   } else if (change.type === "truncate") {
     // An edited question: it and what came after it go.
     if (answerFor && change.dropped.includes(answerFor.message)) {
@@ -3325,11 +3319,23 @@ els.answerRetry.addEventListener("click", () => {
     retry(message);
   }
 });
-els.answerBranch.addEventListener("click", () => {
+els.answerBranch.addEventListener("click", event => {
+  // Only the user's own click, as for Open chat and Open task: the press
+  // starts a Work agent at once.
+  if (!event.isTrusted) {
+    return;
+  }
   const message = answerFor?.message;
   closeAnswerMenu({ focus: false });
   if (message && conv && conv.kind !== "work") {
-    glue.branchIntoWork?.(conv, { upTo: message, question: questionOf(message)?.text ?? "" });
+    const question = questionOf(message);
+    // On the answer the offer came with, the offer goes too, as its own
+    // button's press drops it: a turn starts one task either way. An
+    // earlier answer's branch leaves it up.
+    if (question && conv.workOffer?.question === question) {
+      AgentService.dropOffer(conv);
+    }
+    glue.branchIntoWork?.(conv, { upTo: message, question: question?.text ?? "" });
   }
 });
 els.answerMenu.addEventListener("keydown", event => {
@@ -3354,7 +3360,7 @@ els.messages.addEventListener(
   { passive: true }
 );
 
-// --- Continue in Work: the offer (Chat) and the chat a new task takes along --
+// --- Continue in Work: the offer (Chat) --------------------------------------
 
 /**
  * The offer of Work under a Chat answer, while the chat has one
@@ -3365,7 +3371,11 @@ function renderOffer() {
   els.offer.hidden = !(conv && conv.kind !== "work" && !conv.external && conv.workOffer && glue?.branchIntoWork);
 }
 
-els.offerGo.addEventListener("click", () => {
+els.offerGo.addEventListener("click", event => {
+  // Only the user's own click, as for Branch into Work.
+  if (!event.isTrusted) {
+    return;
+  }
   const chat = conv;
   const offer = chat?.workOffer;
   if (!offer || chat.kind === "work") {
@@ -3376,29 +3386,6 @@ els.offerGo.addEventListener("click", () => {
 });
 els.offerClose.addEventListener("click", () => {
   AgentService.dropOffer(conv);
-  els.input.focus();
-});
-
-/** A new task's chip for the tab chat it takes along (AgentService.carryChat), and the empty view's words for it. */
-function renderCarry() {
-  const carried = conv?.kind === "work" && !conv.messages.length ? (conv.carry?.carried ?? null) : null;
-  document.documentElement.dataset.carry = String(!!carried);
-  els.carry.hidden = !carried;
-  if (!carried) {
-    els.carryText.replaceChildren();
-    return;
-  }
-  const count = carried.messages.length;
-  const title = pageTitle(carried) || pageAddress(carried.url);
-  const from = document.createElement("b");
-  from.textContent = "From your chat";
-  const about = span("carry-about", `${title ? ` · ${title}` : ""} · ${count} ${count === 1 ? "message" : "messages"}`);
-  about.dir = "auto";
-  els.carryText.replaceChildren(from, about);
-}
-
-els.carryRemove.addEventListener("click", () => {
-  AgentService.dropCarry(conv);
   els.input.focus();
 });
 
@@ -3895,30 +3882,16 @@ const api = {
     autoGrow();
     renderAll();
   },
-  /**
-   * Show the conversation with the selection ready, and the cursor in the
-   * box; with `text` (Continue in Work's question), the box holds it,
-   * selected, so typing replaces it; with `empty` ('+ New task' taking that
-   * question out again), the box starts empty.
-   */
-  compose(next, { selection, text = "", empty = false }) {
+  /** Show the conversation with the selection ready, and the cursor in the box. */
+  compose(next, { selection }) {
     this.show(next);
     if (selection) {
       AgentService.setDraft(conv, { ...conv.draft, text: els.input.value, selection });
       renderChip();
     }
-    if (text || empty) {
-      els.input.value = text;
-      autoGrow();
-      saveDraft();
-      updateSend();
-    }
     // From ⌘⇧A or the '>' row the address bar may be open: it closes first.
     glue.releaseAddressBar?.();
     els.input.focus();
-    if (text) {
-      els.input.select();
-    }
   },
   /** The selected tab changed or went to another page: the Page header follows. */
   pageChanged() {

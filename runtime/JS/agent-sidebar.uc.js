@@ -156,18 +156,10 @@
     let mode = "chat";
     let currentTask = null;
     let draft = null; // '+ New task' before its first question: in no directory yet
-    // The question Continue in Work put in a new task's box (branchIntoWork),
-    // which '+ New task' takes out again while the user hasn't changed it.
-    const carriedQuestions = new WeakMap();
     let directory = null;
     cleanups.push(() => {
       directory?.destroy();
       directory = null;
-      // The chat a Continue in Work left in the window's new task can outlive
-      // the window (its tab moved to another): the task stops following it.
-      if (draft) {
-        AgentService.dropCarry(draft);
-      }
     });
 
     function conversationFor(tab) {
@@ -654,49 +646,56 @@
     /** '+ New task': Work mode on a new task, ready to type. */
     async function newTask() {
       const conv = newDraft();
-      // From nothing: not with the chat a Continue in Work left in the draft,
-      // nor the question it put in the box while the user hasn't changed it.
-      AgentService.dropCarry(conv);
-      const put = carriedQuestions.get(conv);
-      carriedQuestions.delete(conv);
       mode = "work";
       currentTask = conv;
       const api = await openPanel();
-      api.compose(conv, { selection: "", empty: !!put && conv.draft?.text === put });
+      api.compose(conv, { selection: "" });
       return conv;
+    }
+
+    /** Whether the user began a task in `conv`'s box: words, a passage or files, not sent yet. */
+    function begun(conv) {
+      const { text = "", selection = "", attachments = [] } = conv.draft ?? {};
+      return !!(text.trim() || selection || attachments.length);
     }
 
     /**
      * Continue in Work (Chat's offer, an answer's Branch into Work): Work
-     * mode on the window's new task, which takes tab chat `chat` along, up
-     * to the end of `upTo`'s turn or all of it (AgentService.carryChat),
-     * with `question` in its box, selected, for the user to send or rewrite.
-     * Words they typed in that task before stay instead; the question an
-     * earlier Continue in Work put there, unchanged, gives way to this one.
-     * Nothing goes until they send.
+     * mode on the window's new task, whose first question goes at once, as
+     * a typed one does: `question`, the turn's, as it was, then a line that
+     * says Continue in Work (AgentService.continueInWork). That question
+     * takes tab chat `chat` along, up to the end of `upTo`'s turn or all of
+     * it. When the user has begun a task in the window's new task (words, a
+     * passage or files they haven't sent), it stays as it is, for '+ New
+     * task', and this one is a new task of its own on the agent that one
+     * has, which a question typed there would go to. The box is then ready
+     * for the user's next message.
      *
      * @param {object} chat
      * @param {{upTo?: object|null, question?: string}} [options]
      * @returns {Promise<object|null>} the task, or null when the chat has no question
      */
     async function branchIntoWork(chat, { upTo = null, question = "" } = {}) {
-      const conv = newDraft();
-      if (!AgentService.carryChat(conv, chat, upTo)) {
+      const waiting = newDraft();
+      const conv = begun(waiting) ? AgentService.createTask({ source: "new", harness: waiting.harness }) : waiting;
+      // Before the panel shows it: the send lists the task at once, and a
+      // task the directory doesn't list would give way to the newest listed
+      // one as a panel attaches (workConversation), as in startWorkChat.
+      const sent = AgentService.continueInWork(conv, chat, { upTo, question });
+      if (!sent) {
+        if (conv !== waiting) {
+          AgentService.forget(conv);
+        }
         return null;
       }
+      sent.catch(e => console.error("[agent-sidebar]", e));
+      // Its box held nothing of the user's, blanks at most: it starts empty,
+      // as a typed question's send leaves it.
+      AgentService.setDraft(conv, null);
       mode = "work";
       currentTask = conv;
       const api = await openPanel();
-      const words = conv.draft?.text ?? "";
-      const ours = !!words.trim() && words === carriedQuestions.get(conv);
-      const text = !words.trim() || ours ? question : "";
-      api.compose(conv, { selection: "", text, empty: ours && !text });
-      if (text) {
-        // As the box saved it (a textarea's line breaks).
-        carriedQuestions.set(conv, conv.draft?.text ?? text);
-      } else {
-        carriedQuestions.delete(conv);
-      }
+      api.compose(conv, { selection: "" });
       directory?.scheduleRender();
       return conv;
     }
