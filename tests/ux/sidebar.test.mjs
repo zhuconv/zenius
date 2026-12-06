@@ -130,6 +130,52 @@ const PAGES = {
     "UI many links",
     Array.from({ length: 230 }, (_, i) => `<p><a href="https://many.example/${i}">Link ${i}</a></p>`).join("")
   ),
+  // A page whose content is in a large frame from another site, sandboxed as
+  // a document viewer's is, with a frame of its own; and frames a read leaves
+  // out: an ad's size, one at opacity 0, one off the page.
+  "/zen-ux/framed.html": page(
+    "UI framed",
+    `<p>TOP_BEFORE_MARK</p>
+     <iframe id="main" sandbox="allow-scripts" style="display:block;width:100%;height:80vh;border:0"></iframe>
+     <p>TOP_AFTER_MARK</p>
+     <iframe src="/zen-ux/frame-ad.html" style="width:300px;height:250px"></iframe>
+     <iframe src="/zen-ux/frame-faded.html" style="display:block;width:100%;height:80vh;opacity:0"></iframe>
+     <iframe src="/zen-ux/frame-away.html" style="position:absolute;left:-9999px;width:100%;height:80vh"></iframe>
+     <script>document.getElementById("main").src = "http://localhost:" + location.port + "/zen-ux/frame-main.html";</script>`
+  ),
+  "/zen-ux/frame-main.html": page(
+    "UI frame",
+    `<p>FRAME_MARK, with <a href="https://framelink.example/">a frame's link</a>.</p>
+     <p class="sr">FRAME_HIDDEN_MARK</p>
+     <iframe src="/zen-ux/frame-inner.html" style="display:block;width:100%;height:60vh;border:0"></iframe>
+     <p>FRAME_END_MARK</p>`,
+    `<style>.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }</style>`
+  ),
+  "/zen-ux/frame-inner.html": page("UI inner frame", `<p>INNER_FRAME_MARK</p>`),
+  "/zen-ux/frame-ad.html": page("UI ad", `<p>AD_FRAME_MARK</p>`),
+  "/zen-ux/frame-faded.html": page("UI faded", `<p>FADED_FRAME_MARK</p>`),
+  "/zen-ux/frame-away.html": page("UI away", `<p>AWAY_FRAME_MARK</p>`),
+  // The page that defines its own PDFViewerApplication, in a large frame:
+  // a read asks every frame it reads for a PDF.
+  "/zen-ux/framed-fakepdf.html": page(
+    "UI framed fake PDF",
+    `<p>FAKE_TOP_MARK</p>
+     <iframe src="/zen-ux/fakepdf.html" style="display:block;width:100%;height:80vh;border:0"></iframe>`
+  ),
+  // A page whose main content is a PDF, which Firefox's viewer draws under a
+  // transparent text layer, in a frame laid out as half the page's width.
+  "/zen-ux/framed-pdf.html": page(
+    "UI framed PDF",
+    `<p>PDF_TOP_MARK</p>
+     <iframe src="/zen-ux/real.pdf" style="display:block;width:50%;height:80vh;border:0"></iframe>
+     <p>PDF_AFTER_MARK</p>`
+  ),
+  // A page with no text to read: its words are drawn on a canvas.
+  "/zen-ux/canvas.html": page(
+    "UI canvas",
+    `<canvas id="c" width="400" height="120"></canvas>
+     <script>const c = document.getElementById("c").getContext("2d"); c.font = "24px sans-serif"; c.fillText("CANVAS_MARK", 10, 60);</script>`
+  ),
 };
 
 /** A one-page PDF with `line` on it. */
@@ -7091,6 +7137,145 @@ test("the page's links the user can see go with the page, after its text, for Ch
   assert.deepEqual(list.slice(1), Array.from({ length: 60 }, (_, i) => `- https://many.example/${i} "Link ${i}"`));
 });
 
+test("a page's large frames the user can see go in its text, each in its place, one from another site and sandboxed too, with the frames in them and their links; a frame of an ad's size, one at opacity 0 and one off the page stay out", async () => {
+  await useMock();
+  const question = `ECHO framed ${run}`;
+  const out = await chrome(ASK_IN_TAB, { url: `${www()}/zen-ux/framed.html`, question });
+  assert.equal(out.busy, false);
+  assert.deepEqual(out.notes, []);
+  const text = promptWith(question)?.resources[0] ?? "";
+  assert.equal(
+    text.slice(text.indexOf("\n\n") + 2),
+    [
+      "TOP_BEFORE_MARK",
+      "FRAME_MARK, with a frame's link.",
+      '[hidden: "FRAME_HIDDEN_MARK"]',
+      "INNER_FRAME_MARK",
+      "FRAME_END_MARK",
+      "TOP_AFTER_MARK",
+      "",
+      "Links on the page:",
+      '- https://framelink.example/ "a frame\'s link"',
+    ].join("\n")
+  );
+});
+
+test("a PDF in a large frame goes in the page's text as its pages' text, as a PDF tab's does, and not as its viewer's text layer, which is transparent and would read as hidden; a frame laid out as half the page's width is large", async () => {
+  await useMock();
+  const question = `ECHO framedpdf ${run}`;
+  const out = await chrome(
+    `
+    const g = win.ucAgentSidebar;
+    const { readPage } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebarParent.sys.mjs");
+    const tab = await S.openTab(arg.url);
+    const conv = g.conversationFor(tab);
+    try {
+      // The viewer opens the PDF after its frame has loaded: ask once the PDF's line reads.
+      const top = tab.linkedBrowser.browsingContext;
+      await S.until(async () => (await readPage(top, { maxChars: 120000, kind: "html", ms: 5000 }))?.text?.includes("REAL_PDF_LINE"), 20000);
+      const sent = g.submit(conv, { question: arg.question, selection: "", attachments: [] });
+      sent.catch(() => {});
+      await S.until(() => !conv.busy, 30000);
+      return { busy: conv.busy, notes: conv.messages.filter(m => m.role === "note").map(m => m.text) };
+    } finally {
+      win.gBrowser.removeTab(tab, { animate: false });
+    }
+  `,
+    { url: `${www()}/zen-ux/framed-pdf.html`, question }
+  );
+  assert.equal(out.busy, false);
+  assert.deepEqual(out.notes, []);
+  const text = promptWith(question)?.resources[0] ?? "";
+  assert.equal(text.slice(text.indexOf("\n\n") + 2), ["PDF_TOP_MARK", "[page 1]", "REAL_PDF_LINE from the UI", "PDF_AFTER_MARK"].join("\n"));
+});
+
+test("a read takes in only the frames of the page it reads: a content process that names another tab's page, or a frame's own frame, as a frame of its page gets neither read", async () => {
+  await useMock();
+  const out = await chrome(
+    `
+    const { readPage } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebarParent.sys.mjs");
+    const framed = await S.openTab(arg.framed);
+    const other = await S.openTab(arg.other);
+    try {
+      const top = framed.linkedBrowser.browsingContext;
+      const main = top.children.find(c => c.currentURI?.spec.endsWith("/zen-ux/frame-main.html"));
+      const inner = main?.children[0];
+      // The page's content process, as one that names any frame it likes.
+      const naming = id => ({
+        id: top.id,
+        currentWindowGlobal: { getActor: () => ({ sendQuery: async () => ({ kind: "html", text: "PLANTED", truncated: false, links: [], frames: [{ id, at: 7 }] }) }) },
+      });
+      const read = async id => (await readPage(naming(id), { maxChars: 120000, kind: "html", ms: 5000 })).text;
+      return {
+        own: await read(main.id),
+        other: await read(other.linkedBrowser.browsingContext.id),
+        deeper: await read(inner.id),
+        inner: inner?.currentURI?.spec ?? null,
+      };
+    } finally {
+      win.gBrowser.removeTab(framed, { animate: false });
+      win.gBrowser.removeTab(other, { animate: false });
+    }
+  `,
+    { framed: `${www()}/zen-ux/framed.html`, other: `${www()}/zen-ux/links.html` }
+  );
+  assert.ok(out.inner?.endsWith("/zen-ux/frame-inner.html"), `the frame's own frame: ${out.inner}`);
+  assert.match(out.own, /^PLANTED\nFRAME_MARK, with a frame's link\.\n/, "the page's own frame is read");
+  assert.equal(out.other, "PLANTED", "never another tab's page");
+  assert.equal(out.deeper, "PLANTED", "nor a frame of another document");
+});
+
+test("a page with no text to read goes to the agent as its title and address alone, once, and the chat says so, as it says why for a page that took too long; once a read brings the page's text, it goes as the page's first, attached", async () => {
+  await useMock();
+  const out = await chrome(
+    `
+    const g = win.ucAgentSidebar;
+    const A = g.AgentService;
+    const page = (url, read) => ({ url, title: "Canvas board", kind: "html", getText: async () => read });
+    const tab = await S.openTab(arg.url);
+    const chat = g.conversationFor(tab);
+    const notes = () => chat.messages.filter(m => m.role === "note").map(m => m.text);
+    try {
+      const board = "https://example.com/board";
+      const none = { kind: "html", text: "", truncated: false, links: [] };
+      await A.send(chat, { question: "ECHO notext one " + arg.run, page: page(board, none) });
+      const first = notes();
+      // Asked again with still no text, or a read that failed: nothing more goes.
+      await A.send(chat, { question: "ECHO notext two " + arg.run, page: page(board, null) });
+      const second = notes();
+      await A.send(chat, { question: "ECHO notext three " + arg.run, page: page(board, { ...none, text: "Board text" }) });
+      await A.send(chat, { question: "ECHO notext four " + arg.run, page: page("https://example.com/slow", { timedOut: true }) });
+      return { first, second, all: notes(), attached: chat.messages.filter(m => m.role === "user").map(m => m.attached ?? null) };
+    } finally {
+      A.clearChat(chat);
+      win.gBrowser.removeTab(tab, { animate: false });
+      await A.saveChats();
+    }
+  `,
+    { url: `${www()}/article.html?notext`, run }
+  );
+  const sent = n => promptWith(`ECHO notext ${n} ${run}`)?.resources;
+  const none = "No text could be read on this page, so only its title and address went with the question.";
+  assert.deepEqual(sent("one"), ["Title: Canvas board\nURL: https://example.com/board\nThe browser could read no text on this page."]);
+  assert.deepEqual(out.first, [none]);
+  assert.deepEqual(sent("two"), [], "once");
+  assert.deepEqual(out.second, [none], "and the note once");
+  assert.deepEqual(sent("three"), ["Title: Canvas board\nURL: https://example.com/board\n\nBoard text"]);
+  assert.deepEqual(sent("four"), ["Title: Canvas board\nURL: https://example.com/slow\nThe page took too long to read, so its text didn't come."]);
+  assert.deepEqual(out.all, [none, "The page took too long to read, so only its title and address went with the question."]);
+  assert.deepEqual(out.attached, [null, null, { kind: "html", truncated: false, update: false }, null], "only the page's text counts as the page attached");
+});
+
+test("a page drawn on a canvas goes to the agent as its title and address alone, read as the panel reads a tab, and the chat says so", async () => {
+  await useMock();
+  const question = `ECHO canvas ${run}`;
+  const url = `${www()}/zen-ux/canvas.html`;
+  const out = await chrome(ASK_IN_TAB, { url, question });
+  assert.equal(out.busy, false);
+  assert.deepEqual(out.notes, ["No text could be read on this page, so only its title and address went with the question."]);
+  assert.deepEqual(promptWith(question)?.resources, [`Title: UI canvas\nURL: ${url}\nThe browser could read no text on this page.`]);
+});
+
 test("Chat's list of the URLs it may fetch (Chat's fetch rule, the sidebar's allowFetches) holds, after a question, the page's address, its links as read, and the question's and the selection's URLs (bare ones too), without a fragment and with http as https; never a hidden link, a URL only in text the page hides, the site's navigation or a link that isn't http(s); a fork carries the list to its new session, and New chat drops every session's list", async () => {
   // A mock that looks like claude-agent-acp (its adapter, UUID session ids,
   // fork): only Claude Code's Chat sessions have lists.
@@ -8095,7 +8280,7 @@ test("the picker asks an agent that hasn't reported its models in this profile f
   }
 });
 
-test("only Firefox's PDF viewer reads as a PDF: a page that defines PDFViewerApplication goes as its visible text, and a real PDF still goes as its text", async () => {
+test("only Firefox's PDF viewer reads as a PDF: a page that defines PDFViewerApplication goes as its visible text, in a large frame too, which a read asks for a PDF, and a real PDF still goes as its text", async () => {
   await useMock();
   const ask = async (path, question) => {
     const out = await chrome(ASK_IN_TAB, { url: `${www()}${path}`, question, pdf: path.endsWith(".pdf") });
@@ -8106,6 +8291,8 @@ test("only Firefox's PDF viewer reads as a PDF: a page that defines PDFViewerApp
   assert.ok(fake.includes("ORDINARY_TEXT on an ordinary page."), fake);
   assert.ok(!fake.includes("PLANTED_TEXT"), "not the page's planted 'PDF' text");
   assert.ok(!fake.includes("PDF text"), "not headed as a PDF");
+  const framed = await ask("/zen-ux/framed-fakepdf.html", `ECHO framedfake ${run}`);
+  assert.equal(framed.slice(framed.indexOf("\n\n") + 2), "FAKE_TOP_MARK\nORDINARY_TEXT on an ordinary page.", "in a frame, its visible text, not its planted 'PDF' text");
   const real = await ask("/zen-ux/real.pdf", `ECHO realpdf ${run}`);
   assert.match(real, /PDF text, pages 1-1 of 1/);
   assert.ok(real.includes("REAL_PDF_LINE from the UI"), real);
@@ -8216,7 +8403,7 @@ test("a PDF goes to Claude Code as the file itself when it has at most 30 pages 
   }
 });
 
-test("a page that never finishes reading can't hold a question up: it goes without the page after the read's bound, with a note, and Stop ends it before that", async () => {
+test("a page that never finishes reading can't hold a question up: it goes with the page's address alone after the read's bound, with a note, and Stop ends it before that", async () => {
   await useMock();
   const ask = (question, stopWhile = null) => chrome(ASK_IN_TAB, { url: `${www()}/zen-ux/slow.pdf`, question, pdf: true, stopWhile, wait: 15000 });
   try {
@@ -8224,10 +8411,11 @@ test("a page that never finishes reading can't hold a question up: it goes witho
     const bounded = await ask(`ECHO slow ${run}`);
     assert.equal(bounded.busy, false);
     assert.ok(bounded.ms < 10000, `answered in ${bounded.ms} ms`);
-    assert.deepEqual(bounded.notes, ["The page took too long to read, so the question went without it."]);
+    assert.deepEqual(bounded.notes, ["The page took too long to read, so only its title and address went with the question."]);
     const sent = promptWith(`ECHO slow ${run}`);
     assert.ok(sent, "the question reached the agent");
-    assert.equal(sent.resources.length, 0, "without the page");
+    assert.equal(sent.resources.length, 1, "with the page's address alone");
+    assert.match(sent.resources[0], /^Title: .*\nURL: http:\/\/127\.0\.0\.1:\d+\/zen-ux\/slow\.pdf\nThe page took too long to read, so its text didn't come\.$/);
 
     await chrome(`Services.prefs.setIntPref("uc.agent-sidebar.page-read-timeout", 60000); return true;`);
     const stopped = await ask(`ECHO stopped ${run}`, "Reading the page…");

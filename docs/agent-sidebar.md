@@ -20,6 +20,27 @@ tests in the same commit.
     `link`) and naming the agents here that read PDF files (`pdfReaders`).
     A PDF with no text (a scan) says so to the agent. The URLs in a PDF's
     text still join Chat's fetch list when the file goes.
+  - A question takes the page's text as the user sees it (the child's
+    GetPageText), with the text of each large frame on it in the frame's
+    place (`#frameToRead`): an `<iframe>` or `<frame>` the user can see,
+    about half the window's width and half its height or more (45%), as a
+    document viewer's sandboxed frame is. Ads and players are smaller, and
+    a frame the page hides stays out. A PDF in such a frame goes as its
+    pages' text, as a PDF tab's does but without its file (a scan's,
+    nothing). The parent reads them (`AgentSidebarParent`'s
+    `readPage`): only frames of the page it reads, and the frames in them,
+    three deep and eight in all, within 2 s of the page's own read and
+    within its bound. A frame that doesn't answer in time goes without its
+    text, and the frames' links join the page's.
+  - When none of the page's text comes (a page drawn as pictures or on a
+    canvas, a read that failed or took too long), the question goes with
+    the page's title and address alone, once a session (`addressBlock`),
+    and the chat says "No text could be read on this page, so only its
+    title and address went with the question.", or for a slow page "The
+    page took too long to read, so only its title and address went with
+    the question.". The page's text goes as its first once a read brings
+    it. Chat's instructions say what an address alone means, and that no
+    setting attaches the page.
 - **Work**: a chat bound to a task instead of a tab, so it stays while the
   user switches tabs. The address bar's '>' row and '+ New task' start one.
   The agent works in a zenius task of its own, in the Agents space; the chat
@@ -50,8 +71,11 @@ tests in the same commit.
     can reach an answer; it shows on one line, at most 80 characters. A
     title that is only a question the user asked, whole or cut with an
     ellipsis, as Claude Code's is when it can't make one, names nothing
-    (`questionAgain`). A question cut short
-    is its first line's first sentence, at most 28 columns wide (a CJK or
+    (`questionAgain`). Nor does one that is a part of the prompt, as Claude
+    Code's is then when the prompt began with something else: the page's
+    address (whose query may hold a token) or an attached file's link
+    (`sessionTitleOf`), even one a tasks or chats file kept. A question cut
+    short is its first line's first sentence, at most 28 columns wide (a CJK or
     other wide character takes two), cut at a clause's end (a CJK clause
     mark, or a comma, semicolon or colon before a space), else at a word's,
     with "…" (`shortName`); a task keeps its first question as asked, line
@@ -641,7 +665,7 @@ tests in the same commit.
 | `agent-sidebar/selfcheck.sys.mjs` | The post-install self-check's scenarios, in the core's window: `prepare`, `run`, `cleanup` (below) |
 | `agent-sidebar/sidebarview.sys.mjs` | The panel and All tasks as a script reads and drives them, for the self-check's scenarios and `tests/ux` |
 | `agent-sidebar/AgentSidebarPicture{Parent,Child}.sys.mjs` | The live card's pictures, painted in the agent page's own process |
-| `agent-sidebar/AgentSidebar{Parent,Child}.sys.mjs` | The JSWindowActor that reads a tab's selection and text |
+| `agent-sidebar/AgentSidebar{Parent,Child}.sys.mjs` | The JSWindowActor that reads a tab's selection and text, its large frames' too (`readPage`) |
 | `agent-sidebar/attachments.mjs`, `saving.mjs` | Attached files; copying and saving answers |
 | `agent-sidebar/labels.mjs` | The names of buttons in the sidebar's own words, set like those buttons (zenius's `labelParts`), and the isolates for those lines (zenius's `isolate()`) |
 | `agent-sidebar/feedback.mjs` | The problem report card: a report from `zenius feedback` or a Work task's `report_problem`, sent, copied, left for the agent or discarded only on the user's click (below) |

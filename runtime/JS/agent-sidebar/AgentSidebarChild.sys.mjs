@@ -4,9 +4,12 @@
  *                 text field).
  *   GetPageText   the page's text as the user sees it (#visibleText), with
  *                 the text it lays out where the user can't see it marked as
- *                 hidden, and the links the user can see (#links). In
- *                 Firefox's PDF viewer this is the PDF's text, page by page,
- *                 and the PDF itself when the parent asks for it (`file`).
+ *                 hidden, the links the user can see (#links), and the
+ *                 large frames whose text goes in their place (#frameToRead),
+ *                 which the parent reads in turn (AgentSidebarParent's
+ *                 readPage). In Firefox's PDF viewer this is the PDF's text,
+ *                 page by page, and the PDF itself when the parent asks for
+ *                 it (`file`).
  *
  * Nothing here runs until the parent asks.
  */
@@ -52,6 +55,16 @@ const LIGHT_CANVAS = { r: 255, g: 255, b: 255, a: 1 };
 const MAX_LINKS = 200;
 const MAX_LINK_CHARS = 2000;
 const MAX_LINK_NAME = 80;
+// The frames whose text a read takes in, in their place (#frameToRead): an
+// <iframe> or <frame> the user can see, at least this share of the window's
+// width and of its height, about half (a frame laid out as half falls a
+// margin or a border short of it), as a page's main content is when it sits
+// in a frame (a document viewer's sandboxed frame, a frameset's). Ads,
+// players and widgets are smaller. At most MAX_FRAMES of them for each
+// document.
+const FRAMES = new Set(["iframe", "frame"]);
+const FRAME_SHARE = 0.45;
+const MAX_FRAMES = 4;
 
 /**
  * Text the user can't see, as the agent reads it: marked, and quoted as a
@@ -140,9 +153,10 @@ export class AgentSidebarChild extends JSWindowActorChild {
     if (!win || !this.document) {
       return null;
     }
-    // Firefox's PDF viewer only, on an application/pdf document, which the
-    // parent saw as one too. Any page can define a PDFViewerApplication, and
-    // the agent then got the page's chosen text as the PDF's.
+    // Firefox's PDF viewer only, on an application/pdf document: the parent
+    // asks for a PDF when it saw the tab as one, and of each frame it reads,
+    // whose type it can't see. Any page can define a PDFViewerApplication,
+    // and the agent then got the page's chosen text as the PDF's.
     if (kind === "pdf" && this.document.contentType === "application/pdf") {
       const viewer = Cu.waiveXrays(win).PDFViewerApplication;
       if (viewer) {
@@ -258,7 +272,9 @@ export class AgentSidebarChild extends JSWindowActorChild {
    * The page as it is rendered: the text the user can see, without the
    * site's navigation, header and footer. Reader mode's Readability would
    * keep only what it takes for the article, and drop comments, reviews and
-   * replies.
+   * replies. `frames`, when the page has frames to read (#frameToRead): each
+   * one's browsing context and where its text goes, as an offset in `text`,
+   * in page order. The parent reads them (AgentSidebarParent's readPage).
    */
   #htmlText(maxChars) {
     const body = this.document.body;
@@ -269,23 +285,48 @@ export class AgentSidebarChild extends JSWindowActorChild {
     const seen = this.#visibleText(body);
     const parts = [];
     this.#renderedText(body, parts, seen);
-    let text = "";
+    // The text between one frame and the next, each piece tidied on its own.
+    const pieces = [""];
+    const ids = [];
     for (let i = 0; i < parts.length; i++) {
-      if (i) {
-        text += parts[i - 1].inline && parts[i].inline ? " " : "\n";
+      const part = parts[i];
+      if (part.frame) {
+        ids.push(part.frame);
+        pieces.push("");
+        continue;
       }
-      text += parts[i].hidden ? hidden(parts[i].text) : parts[i].text;
+      let piece = pieces.at(-1);
+      if (piece) {
+        piece += parts[i - 1].inline && part.inline ? " " : "\n";
+      }
+      pieces[pieces.length - 1] = piece + (part.hidden ? hidden(part.text) : part.text);
     }
-    text = text
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-    return {
+    let text = "";
+    const frames = [];
+    pieces.forEach((piece, i) => {
+      if (i) {
+        frames.push({ id: ids[i - 1], at: text.length });
+      }
+      piece = piece
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (piece) {
+        text += (text ? "\n" : "") + piece;
+      }
+    });
+    const read = {
       kind: "html",
       text: text.slice(0, maxChars),
       truncated: text.length > maxChars,
       links: this.#links(seen),
     };
+    // A frame past the cut would be cut too.
+    const kept = frames.filter(frame => frame.at < maxChars);
+    if (kept.length) {
+      read.frames = kept;
+    }
+    return read;
   }
 
   /**
@@ -365,16 +406,27 @@ export class AgentSidebarChild extends JSWindowActorChild {
    * same way, plus what no scrolling reaches.
    *
    * @param {Element} root
-   * @returns {{shown: Set<Text>, hidden: Set<Text>, mixed: Set<Element>, lit: Set<Element>, siteIn: Set<Element>, site: Set<Element>}}
+   * @returns {{shown: Set<Text>, hidden: Set<Text>, mixed: Set<Element>, lit: Set<Element>, siteIn: Set<Element>, site: Set<Element>, frames: Map<Element, number>, frameIn: Set<Element>}}
    *   the text the user can see, and the text laid out where they can't; the
    *   elements around hidden text or a site part, which #renderedText reads
    *   child by child; those around text the user can see, and around a site
-   *   part; and the site parts
+   *   part; the site parts; the frames to read (#frameToRead), each with its
+   *   browsing context's id; and the elements around them, which
+   *   #renderedText reads child by child too
    */
   #visibleText(root) {
     const win = this.contentWindow;
     const doc = this.document;
-    const seen = { shown: new Set(), hidden: new Set(), mixed: new Set(), lit: new Set(), siteIn: new Set(), site: new Set() };
+    const seen = {
+      shown: new Set(),
+      hidden: new Set(),
+      mixed: new Set(),
+      lit: new Set(),
+      siteIn: new Set(),
+      site: new Set(),
+      frames: new Map(),
+      frameIn: new Set(),
+    };
     const up = (set, el) => {
       for (let p = el; p && !set.has(p); p = p === root ? null : p.parentElement) {
         set.add(p);
@@ -416,6 +468,14 @@ export class AgentSidebarChild extends JSWindowActorChild {
           seen.site.add(node);
           markUp(node.parentElement);
           up(seen.siteIn, node.parentElement);
+          return FILTER_REJECT;
+        }
+        if (FRAMES.has(node.localName)) {
+          const id = seen.frames.size < MAX_FRAMES ? this.#frameToRead(node, ctx) : null;
+          if (id) {
+            seen.frames.set(node, id);
+            up(seen.frameIn, node.parentElement);
+          }
           return FILTER_REJECT;
         }
         return FILTER_SKIP;
@@ -471,6 +531,29 @@ export class AgentSidebarChild extends JSWindowActorChild {
       return false;
     }
     return !this.#clippedAway(el, ctx) && this.#legible(el, style, rect, ctx);
+  }
+
+  /**
+   * The browsing context id of a frame whose text the read takes in, in its
+   * place (FRAME_SHARE): one the user can see, as #textVisible tells for
+   * text, about half the window's width and half its height or more. Null
+   * for any other, such as an ad's, or one the page hides.
+   */
+  #frameToRead(el, ctx) {
+    const win = this.contentWindow;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < win.innerWidth * FRAME_SHARE || rect.height < win.innerHeight * FRAME_SHARE) {
+      return null;
+    }
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || this.#clippedAway(el, ctx)) {
+      return null;
+    }
+    const left = rect.left + ctx.sx;
+    const top = rect.top + ctx.sy;
+    if (left + rect.width <= 0 || top + rect.height <= 0 || left >= ctx.width || top >= ctx.height) {
+      return null;
+    }
+    return el.browsingContext?.id ?? null;
   }
 
   /** Whether `el` or a box it is laid out in clips it to nothing. */
@@ -559,12 +642,13 @@ export class AgentSidebarChild extends JSWindowActorChild {
   }
 
   /** The rendered text of `el` as parts: read whole (innerText) when nothing
-   * in it is hidden or belongs to the site, or when all of it is hidden (one
-   * hidden part), else child by child. Inline parts are joined by a space,
-   * others by a line break. */
+   * in it is hidden, belongs to the site or is a frame to read, or when all
+   * of it is hidden (one hidden part), else child by child. Inline parts are
+   * joined by a space, others by a line break. A frame to read is a part of
+   * its own, {frame: its browsing context's id}, where its text goes. */
   #renderedText(el, parts, seen) {
     const mixed = seen.mixed.has(el);
-    if (!mixed || (!seen.lit.has(el) && !seen.siteIn.has(el))) {
+    if (!seen.frameIn.has(el) && (!mixed || (!seen.lit.has(el) && !seen.siteIn.has(el)))) {
       const text = el.innerText?.trim();
       if (text) {
         // Hidden text out of the flow reads in the line it sits in:
@@ -586,6 +670,8 @@ export class AgentSidebarChild extends JSWindowActorChild {
             parts.push({ text, inline: true, hidden });
           }
         }
+      } else if (seen.frames.has(child)) {
+        parts.push({ frame: seen.frames.get(child), inline: false });
       } else if (child.nodeType === child.ELEMENT_NODE && !NOT_TEXT.has(child.localName) && !seen.site.has(child) && this.#rendered(child)) {
         this.#renderedText(child, parts, seen);
       }

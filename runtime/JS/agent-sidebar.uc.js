@@ -79,6 +79,7 @@
     AgentService.init(BASE);
     const { Directory } = ChromeUtils.importESModule(BASE + "directory.sys.mjs");
     const { registerSidebar, unregisterSidebar } = ChromeUtils.importESModule(BASE + "AgentSidebar.sys.mjs");
+    const { readPage } = ChromeUtils.importESModule(BASE + "AgentSidebarParent.sys.mjs");
     // Before anything is registered: whatever the start sets up goes when
     // the window does.
     listen(window, "unload", onUnload);
@@ -1048,18 +1049,15 @@
         kind,
         // The child takes the PDF viewer's path only for the kind seen here.
         // {timedOut: true} when the page took too long. `file`: a PDF within
-        // these bounds comes with its file too (AgentService.readPage).
-        getText: ({ file = null } = {}) => {
-          const ms = Services.prefs.getIntPref(PREF_READ_TIMEOUT, 0) || READ_TIMEOUT_MS[kind];
-          return Promise.race([
-            actor(browser.browsingContext).sendQuery("GetPageText", {
-              maxChars: Services.prefs.getIntPref(PREF_MAX_CHARS, 120000),
-              kind,
-              file,
-            }),
-            new Promise(resolve => setTimeout(() => resolve({ timedOut: true }), ms)),
-          ]);
-        },
+        // these bounds comes with its file too (AgentService.readPage). A
+        // web page's large frames come in its text (readPage).
+        getText: ({ file = null } = {}) =>
+          readPage(browser.browsingContext, {
+            maxChars: Services.prefs.getIntPref(PREF_MAX_CHARS, 120000),
+            kind,
+            file,
+            ms: Services.prefs.getIntPref(PREF_READ_TIMEOUT, 0) || READ_TIMEOUT_MS[kind],
+          }),
       };
     }
 

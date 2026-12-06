@@ -489,3 +489,62 @@ test("a question asked on two lines names its task and its chat by its first lin
   assert.equal(out.chatTitle, null, "a chat's title that is only its first or its newest question again, whole or cut, names nothing");
   assert.deepEqual([out.chatRow.name, out.chatRow.tip.split("\n")[0]], ["Tokyo trip", asked], "the chat's row: its question's first line, and the question on one line in the tooltip");
 });
+
+test("a title that is a part of the prompt names nothing, as Claude Code's is when it can't make one and the prompt began with something else than the question: the page's address, a query and all, or an attached file's link, by its path or, for a file with none, its attachment: URI; zenius's own tags too, in case; a title like that in the tasks or chats file names nothing either", async () => {
+  const address = "https://docs.example/q3?token=abc123#part";
+  const out = await chrome(
+    `
+    g.setMode("work");
+    const conv = task(arg.long);
+    const uid = "names-prompt-" + arg.run;
+    const res = {};
+    let back = null;
+    try {
+      for (const title of [
+        arg.address,
+        "http://127.0.0.1:8080/report",
+        "file:///srv/docs/Report.pdf",
+        "[@Report.pdf](file:///srv/docs/Report.pdf)",
+        "[@Q3 [final].pdf](file:///srv/docs/Q3%20%5Bfinal%5D.pdf)",
+        "attachment:Report%20Q3.pdf",
+        "[@Report Q3.pdf](attachment:Report%20Q3.pdf)",
+        "<zenius-note> The user had taken over this task's pages and gave them back to you with this message.",
+      ]) {
+        A.takeSessionTitle(conv, title);
+      }
+      res.taken = { title: conv.sessionTitle ?? null, name: M.taskName(conv) };
+      // One a tasks file kept from before: back without it.
+      await A.saveTasks();
+      const data = await IOUtils.readJSON(A.tasksPath());
+      const saved = data.tasks.find(t => t.uid === conv.uid);
+      back = A.restoreTask(JSON.parse(JSON.stringify({ ...saved, uid: "restored-" + conv.uid, zen: null, sessionTitle: arg.address })));
+      res.restored = { title: back.sessionTitle ?? null, name: M.taskName(back) };
+      // And a chats file's.
+      const page = { url: arg.address, title: "Q3 plan" };
+      A.savedChats.set(uid, {
+        uid, harness: "mock", createdAt: Date.now(), activeAt: Date.now(), page, session: null, instructed: false, instructedBy: null, lineage: [],
+        messages: [{ role: "user", text: arg.long, selection: "", files: [], page }, { role: "assistant", text: "Here it is.", state: "done" }],
+        sessionTitle: arg.address,
+      });
+      res.chat = A.chats().find(c => c.uid === uid)?.name ?? null;
+      // A title of the agent's own still names the task, one about attachments too.
+      A.takeSessionTitle(conv, "Attachment: size limits");
+      res.about = conv.sessionTitle ?? null;
+      A.takeSessionTitle(conv, "Tokyo flight prices");
+      res.named = conv.sessionTitle ?? null;
+      return res;
+    } finally {
+      if (back) A.forget(back);
+      A.removeTask(conv);
+      A.savedChats.delete(uid);
+      g.setMode("chat");
+    }
+  `,
+    { long: LONG, address, run }
+  );
+  assert.deepEqual(out.taken, { title: null, name: LONG_CUT }, "neither the page's address nor a file's link names the task, nor zenius's own tags");
+  assert.deepEqual(out.restored, { title: null, name: LONG_CUT }, "nor one the tasks file kept");
+  assert.equal(out.chat, LONG_CUT, "nor one the chats file kept");
+  assert.equal(out.about, "Attachment: size limits", "a title about attachments isn't an attachment's URI");
+  assert.equal(out.named, "Tokyo flight prices");
+});
