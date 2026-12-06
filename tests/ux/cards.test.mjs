@@ -378,7 +378,7 @@ const heldPill = id => `${prelude(id)}
   const res = {};
   const pill = () => N.noticeElement(tab, "zenius-control");
   // The core's wait for control coming or going (rec.agentWaiting, and its
-  // spaceChanged), standing in, as sidebar.test.mjs does.
+  // spaceChanged), standing in, as sidebar-external.test.mjs does.
   const waiting = on => {
     rec.agentWaiting = on;
     ctx.spaces.onEvent("spaceChanged", { space: rec.id, agentWaiting: on });

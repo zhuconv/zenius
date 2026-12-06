@@ -700,7 +700,7 @@ The design for SPEC §3.4 and §3.5 (2026-11-20), and what runs. The one-workspa
 Space's lifecycle, placement, each task's own tabs in `tabs.list`,
 `pages.list`, `userPage` and `finish`, the session value, the UI's tag
 attribute, waiting closes with the pill's Close and Keep, the auto-close and
-the front tab; the restart rebuild (`tests/core/restart.test.mjs`).
+the front tab; the restart rebuild (`tests/core/restart-*.test.mjs`).
 
 **Records.**
 - `modules/spaces.sys.mjs` keeps a record per task and per Zen workspace:
@@ -1198,7 +1198,7 @@ commits hadn't come, and `zenius.test.holdRestoredUntilCall` keeps them
 away, from the checks and the replacing methods' skip alike: until a call
 waits (1), until a wait has run out and the next call waits (2), or until
 a replacing method goes on, whose check then runs before its load (3)
-(tests/core/restart.test.mjs). The agent's first call on a page
+(tests/core/restart-shown-late.test.mjs). The agent's first call on a page
 from before the start settles it
 (`#beforeStartGate`). That's the dispatcher's first page gate once the tab
 is loaded, and the only gate of a method that names a page but runs no
@@ -1231,7 +1231,7 @@ page gate (a frame's, `pages.close`).
     the user's input, on any build: not a Zen 1.25b change. A test's click
     just before the agent's first call lost it on the Mac's 1.25b, and on
     Linux, on both builds, with the delay set long
-    (tests/core/restart.test.mjs).
+    (tests/core/restart-shown.test.mjs).
     The gate reads zenius's record after the page answers, so input that
     came meanwhile counts.
 - Otherwise it loads again first, as an unloaded page does: the I5 check
@@ -1323,7 +1323,7 @@ Space it made by a mark in the Space's own object in Zen, `zenius:
   (`services.sync.engine.spaces`, off by default), the Agents Space reaches
   their other devices as a plain Space, without the mark. Keeping it out of
   Sync's records is planned after the install.
-- **Tests** (`tests/core/restart.test.mjs`): a kill after the finish, with
+- **Tests** (`tests/core/restart-start.test.mjs`): a kill after the finish, with
   Zen's saves stubbed out: an empty marked Space goes at the start, and a
   Space the user named Agents stays; one with a tab becomes the Agents
   Space again; zenius's own save puts the Space in Zen's file and takes it
@@ -1402,7 +1402,7 @@ before a task began.
   site, COOP; kept, claimed back, the Stop; a user's tab adopted and
   released; a session-history load, and a redirect in one; the marks, and
   an attribute that isn't zenius's) and two in
-  `tests/core/restart.test.mjs`. Each check for no visit waits for a load
+  `tests/core/restart-tasks.test.mjs`. Each check for no visit waits for a load
   of the user's own, made after it, to show up in Places first.
 
 **Decisions** (2026-11-20, on this design):
@@ -4583,7 +4583,7 @@ flag, and of its reasons only on hooked. Written doesn't count.
     - hooked against listed and flagged;
     - a page the agent's code wrote into without hooking it;
     - a plain paste beside one with a form.
-  - `tests/input/zenius.test.mjs` runs the paste's markup cases.
+  - `tests/input/zenius-clipboard.test.mjs` runs the paste's markup cases.
 
 ### Each task's steps
 
@@ -4697,12 +4697,13 @@ zenius's mouse events carry pointer id 32767 (`AGENT_POINTER_ID`,
   selection drag, and a press on a scrollbar, a range input or a list box,
   which keeps it), the IME, the wheel transaction and the last point. The
   guard still covers them.
-- **Tests.** `tests/input/zenius.test.mjs`: the agent's drag on a page that
-  captures its pointer, with the user's click in their own tab, in another
-  process and in the same one. The agent's mouse events carry its id, the
-  held move of a drag between frames included; the pref at 1 or 2 keeps it,
-  and at 0 they carry the real mouse's. The guard's routing cases run with
-  the pref at 0.
+- **Tests.** `tests/input/zenius-held-press.test.mjs`: the agent's drag on
+  a page that captures its pointer, with the user's click in their own tab,
+  in another process and in the same one. `tests/input/zenius-page-actions.test.mjs`:
+  the agent's mouse events carry its id, the held move of a drag between
+  frames included; the pref at 1 or 2 keeps it, and at 0 they carry the real
+  mouse's. The guard's routing cases (`tests/input/zenius-held-press.test.mjs`,
+  `tests/input/zenius-shared-input.test.mjs`) run with the pref at 0.
 
 ### The pointer settles before a press
 

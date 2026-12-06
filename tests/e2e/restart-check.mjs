@@ -4,7 +4,7 @@
 // a task's tabs carry their task in the session value `zenius`. After a
 // restart or a crash the runtime puts each restored tab back in its task
 // (step 4). Its pages stay unloaded until an agent's call uses one.
-// tests/core/restart.test.mjs checks this on Linux with browser.startup.page
+// tests/core/restart-tasks.test.mjs checks this on Linux with browser.startup.page
 // set to 3 in user.js. Here the restore prefs stay at Zen's own defaults, as
 // on the user's daily profile, which sets neither: browser.startup.page (3)
 // and browser.sessionstore.resume_from_crash (true).

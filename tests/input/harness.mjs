@@ -23,8 +23,9 @@ const RESOLVE = "chrome://userscripts/content/zenius/content/resolve.sys.mjs";
 
 // A run that hangs must not keep a dev Zen (a visible window on the Mac)
 // open: past this, the process closes up and exits, and run.sh stops the
-// instance. Per file: zenius.test.mjs, the longest, passed 5 minutes once
-// a document's first press waited for the pointer to settle.
+// instance. Per file: zenius.test.mjs, the longest before its split into
+// tests/input/zenius-*.test.mjs, passed 5 minutes once a document's first
+// press waited for the pointer to settle.
 const WATCHDOG_MS = Number(process.env.ZENIUS_INPUT_WATCHDOG_MS) || 10 * 60_000;
 
 // A tab switch, or a Space switch and the tab switch it makes, can take

@@ -124,6 +124,18 @@ before(async () => {
     }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  // A new window shows the sidebar its opener shows, and these tests count
+  // what a new window's own start makes. The windows start with the agent
+  // sidebar closed, as a dev profile's do, whatever the file before this
+  // one left: the tasks panel's ways to a task (its Open, a tab's name)
+  // show the task's chat there.
+  const shown = await chrome(`
+    const showing = () => browserWindows().filter(w => w.SidebarController?.isOpen && w.SidebarController.currentID === "viewAgentSidebar");
+    for (const w of showing()) w.SidebarController.hide();
+    await until(() => showing().length === 0, 5000);
+    return showing().length;
+  `);
+  assert.equal(shown, 0, "no window shows the agent sidebar");
 });
 
 after(async () => {

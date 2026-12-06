@@ -33,7 +33,7 @@ suffix=$(basename "$ROOT" | sed 's/^zenius-\{0,1\}//' | tr 'A-Z' 'a-z' | tr -c '
 NAME=${ZENIUS_UX_INSTANCE:-uxtest-${suffix:-main}}${ZENIUS_SHARD:+-s${ZENIUS_SHARD%%/*}}
 DEV="$ROOT/scripts/zen-dev.sh"
 # The agent's scripts (the sidebar and '>') load in this suite's Zen:
-# tests/ux/sidebar.test.mjs drives them, with the mock's agents only.
+# tests/ux/sidebar-*.test.mjs drive them, with the mock's agents only.
 export ZENIUS_AGENT_SCRIPTS=1
 
 # The run's scratch home (above). The dev Zen's sockets are in it, and a

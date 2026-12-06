@@ -32,7 +32,11 @@ const lanes = { ...(table.lanes ?? {}) };
 const round = ms => Math.round(ms / 100) / 10;
 let files = 0;
 let timed = 0;
-/** Whether the lane's .result says it passed. */
+/**
+ * Whether the lane's .result says it passed.
+ * @param {string} lane
+ * @returns {boolean}
+ */
 const passed = lane => {
   try {
     return readFileSync(join(dir, `${lane}.result`), "utf8").startsWith("PASS ");

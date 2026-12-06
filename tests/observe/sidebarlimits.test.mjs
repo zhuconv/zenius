@@ -1563,7 +1563,7 @@ test("an agent's warnings never open an answer: the sidebar declares ACP's sessi
 
 test("'none' and a config.json that can't be read leave no agents, and an agent zenius doesn't know is greyed out", async () => {
   // One that's there but isn't JSON: with no config.json at all, the sidebar
-  // offers its built-in agents (the UI's builtin.sys.mjs, tests/ux/sidebar.test.mjs).
+  // offers its built-in agents (the UI's builtin.sys.mjs, tests/ux/sidebar-agents.test.mjs).
   const broken = join(dir, "broken.json");
   writeFileSync(broken, "{");
   const result = await chrome(

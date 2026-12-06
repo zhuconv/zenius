@@ -102,7 +102,7 @@ test("the committed table is one that shard.mjs reads: seconds by file under tes
 });
 
 test("the command line prints one shard's files, or the lanes in order, and refuses a shard that isn't i/n", () => {
-  const files = ["tests/core/pages.test.mjs", "tests/core/restart.test.mjs", "tests/core/install.test.mjs"].map(p => join(REPO_ROOT, p));
+  const files = ["tests/core/pages.test.mjs", "tests/core/restart-tasks.test.mjs", "tests/core/install.test.mjs"].map(p => join(REPO_ROOT, p));
   const run = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, "tests", "lib", "shard.mjs"), ...args], { encoding: "utf8" });
   const all = [1, 2, 3].map(i => run(`${i}/3`, ...files));
   for (const r of all) {
@@ -117,6 +117,25 @@ test("the command line prints one shard's files, or the lanes in order, and refu
   assert.deepEqual(ordered.stdout.split("\n").filter(Boolean), ["e2e", "parse"]);
 });
 
+test("the split suites' runners, and the stand-in below, take their shard of their own files only: files named on the command line run as named", () => {
+  /** The code line before the runner's one shard_pick: what it splits. */
+  const splits = (name, text) => {
+    const lines = text.split("\n");
+    const at = lines.flatMap((line, i) => (/^\s*shard_pick\b/.test(line) ? [i] : []));
+    assert.equal(at.length, 1, `${name} calls shard_pick once`);
+    return lines
+      .slice(0, at[0])
+      .filter(line => line.trim() && !line.trim().startsWith("#"))
+      .at(-1)
+      .trim();
+  };
+  for (const suite of ["core", "ux", "input", "observe"]) {
+    const name = `tests/${suite}/run.sh`;
+    assert.equal(splits(name, readFileSync(join(REPO_ROOT, name), "utf8")), `files=("$ROOT"/tests/${suite}/*.test.mjs)`, name);
+  }
+  assert.equal(splits("RUNNER", RUNNER), 'files=("$ROOT"/tests/zs/*.test.mjs)', "the stand-in does as they do");
+});
+
 // A suite's test file that notes, in $ZT_SEEN, which shard ran it.
 const SEEN_FILE = name => `import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -125,13 +144,18 @@ test("${name}", () => {
   writeFileSync(join(process.env.ZT_SEEN, "${name}." + (process.env.ZENIUS_SHARD ?? "whole").replace("/", "of")), "");
 });
 `;
-// The suite's runner, as tests/core/run.sh picks its shard.
+// The suite's runner, as tests/core/run.sh picks its shard: from its own
+// files only, never from files named on its command line.
 const RUNNER = `#!/usr/bin/env bash
 set -euo pipefail
 ROOT=$(cd "$(dirname "\${BASH_SOURCE[0]}")/../.." && pwd)
 . "$ROOT/tests/lib/node-test.sh"
-if (($#)); then files=("$@"); else files=("$ROOT"/tests/zs/*.test.mjs); fi
-shard_pick || exit 2
+if (($#)); then
+  files=("$@")
+else
+  files=("$ROOT"/tests/zs/*.test.mjs)
+  shard_pick || exit 2
+fi
 if ((\${#files[@]} == 0)); then
   echo "tests/zs: shard $ZENIUS_SHARD has no files"
   exit 0
@@ -256,6 +280,24 @@ test("test-all runs a split suite as a lane per shard, each with its own files a
     r = testAll(["zs"], { ZENIUS_JOBS: "0" });
     assert.equal(r.status, 1, r.report);
     assert.match(r.stderr, /ZENIUS_JOBS is "0"/, r.report);
+
+    // The runner itself, as a developer runs it: files named on its command
+    // line run as named, whatever ZENIUS_SHARD a shell left; with none named,
+    // it runs its shard of the suite's own files.
+    const runner = (args, shard) => {
+      rmSync(seen, { recursive: true, force: true });
+      mkdirSync(seen);
+      const env = { ...process.env, TMPDIR: tmp, ZT_SEEN: seen, ZENIUS_SHARD: shard };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync("bash", [join(tree, "tests", "zs", "run.sh"), ...args], { env, encoding: "utf8", timeout: 60000 });
+      return { ...run, report: `${run.stdout}\n${run.stderr}`, seen: readdirSync(seen).sort() };
+    };
+    r = runner([join(tree, "tests", "zs", "a.test.mjs")], "2/2");
+    assert.equal(r.status, 0, r.report);
+    assert.deepEqual(r.seen, ["a.2of2"], `a file named runs, though shard 2 of the suite's own is b and c: ${r.report}`);
+    r = runner([], "2/2");
+    assert.equal(r.status, 0, r.report);
+    assert.deepEqual(r.seen, ["b.2of2", "c.2of2"], r.report);
   } finally {
     rmSync(tree, { recursive: true, force: true });
     rmSync(tmp, { recursive: true, force: true });

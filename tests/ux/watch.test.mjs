@@ -4,7 +4,7 @@
 // [Ctrl+Tab]", and Ctrl+Tab goes back; once the task ends there, "Task done,
 // [Ctrl+Tab] back to your tabs", until the user goes elsewhere themselves. The
 // agent sidebar's ways in (its live card and its directory) are in
-// sidebar.test.mjs.
+// sidebar-card.test.mjs.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { iso, prelude, setup } from "./lib.mjs";
@@ -51,6 +51,19 @@ async function watchThenFinish(id) {
 
 before(async () => {
   h = await setup();
+  // The pointer off Zen's toolbars, as on a dev profile's start, whatever
+  // the file before this one left: keptcode.test.mjs's clicks leave it near
+  // the page's top, where the top toolbar comes once the sidebar collapses.
+  // Zen keeps a toolbar under the pointer shown (zen-has-hover), and its
+  // height then animates as the sidebar expands again, which puts off the
+  // chip's check (watch.sys.mjs waits for the layout to settle) past these
+  // tests' look at it. Low in the middle of the page area, no toolbar or
+  // sidebar comes under it in any layout these tests use.
+  await h.chrome(`
+    const area = win.document.getElementById("tabbrowser-tabpanels").getBoundingClientRect();
+    win.synthesizeMouseEvent("mousemove", area.left + area.width / 2, area.bottom - 40, {}, { isDOMEventSynthesized: false });
+    return true;
+  `);
   userView = await h.call("dev.viewState");
   // A tab of the user's own to come back to: Zen removes the profile's empty
   // tab once the window leaves its Space.

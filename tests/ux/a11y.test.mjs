@@ -121,6 +121,23 @@ before(async () => {
     };
     const view = () => ({ ws: gZenWorkspaces.activeWorkspace, tab: gBrowser.selectedTab, focus: focused() });
     const sameView = (a, b) => a.ws === b.ws && a.tab === b.tab && a.focus === b.focus;
+    // The view once nothing moves it any more: past the window's late
+    // startup, which the first test after a dev Zen's start can come
+    // before, and the same for half a second, since the focus a Space switch
+    // gives comes later on a loaded machine. A view still moving after 10 s
+    // is taken as it is, for the test's own check to show.
+    const settledView = async () => {
+      await win.delayedStartupPromise;
+      const end = Date.now() + 10000;
+      let last = view();
+      for (let same = 0; same < 5 && Date.now() < end; ) {
+        await sleep(100);
+        const now = view();
+        same = sameView(last, now) ? same + 1 : 0;
+        last = now;
+      }
+      return last;
+    };
   `;
 });
 
@@ -137,7 +154,9 @@ after(async () => {
 test("a pill is a group named by its text, not a live region; Agent needs you is announced instead, with no focus moved", async () => {
   const out = await h.chrome(`${P}
     await show();
-    const before = view();
+    // The first test of a lane once ran while the view still moved: read
+    // it once it has settled, so only a move the hand-off makes counts.
+    const before = await settledView();
     await hush();
     try {
       const card = await handOff("Log in to continue");
