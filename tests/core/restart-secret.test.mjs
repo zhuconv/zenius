@@ -2,7 +2,8 @@
 // setup is in restart-lib.mjs): after a quit or a crash during the user's
 // step, the hand back blanks the step's tab and its popup; the user's own
 // mark keeps whose it is through a quit; the step's pages leave nothing in
-// the HTTP cache; and the hand back saves the session at once.
+// the HTTP cache; and the hand back saves the session at once, with none
+// of the step page's form data.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import {
@@ -324,10 +325,12 @@ test("a hand-off with secret: the hand back saves the session at once, so a cras
     // Zen's own file, which a crash restores, drops the step's page: its write follows the save's at once.
     // On the Linux server the page went 0 to 7 ms after the hand back
     // returned, at a load of 150 to 180 too, or not within 25 s: under
-    // load the drop is sometimes missed, not slowed, which a longer wait
-    // wouldn't mend. With the save interval at 10 minutes (above), no
-    // periodic save comes within these 12 s, whatever Zen's own interval:
-    // only the hand back's own save can drop the page.
+    // load the drop was sometimes missed, not slowed, which a longer wait
+    // wouldn't mend. What it missed was the step page's form data, back in
+    // the tab's state when the blank's reset of it came late (the test
+    // below), and the hand back now drops it. With the save interval at 10
+    // minutes (above), no periodic save comes within these 12 s, whatever
+    // Zen's own interval: only the hand back's own save can drop the page.
     await h.chrome(
       `const file = PathUtils.join(PathUtils.profileDir, "zen-sessions.jsonlz4");
        for (const end = Date.now() + 12000; ; ) {
@@ -345,6 +348,58 @@ test("a hand-off with secret: the hand back saves the session at once, so a cras
     assert.ok(!(await savedText()).includes("r3-token"), "no tab came back with the step's page in its history");
   } finally {
     await h.chrome(`Services.prefs.clearUserPref("browser.sessionstore.interval"); Services.prefs.savePrefFile(null); return true;`).catch(() => {});
+    await h.remove(space).catch(() => {});
+  }
+});
+
+test("a hand-off with secret: the hand back's save keeps none of the step page's form data when the blank's reset of it reaches the session late", async () => {
+  const space = await h.space("restart secret late reset");
+  const token = `${stepBase}/?r=r6-token&nostore`;
+  // No periodic save meanwhile: only the hand back's own writes Zen's file.
+  await h.chrome(`Services.prefs.setIntPref("browser.sessionstore.interval", 600000); return true;`);
+  try {
+    await h.call("page.goto", { space, page: "p1", url: `${stepBase}/?r=r6` });
+    await h.call("spaces.handOff", { space, secret: true });
+    await userLoads(space, "p1", token);
+    await loadedAt(space, "p1", "r6-token");
+    await inPage(space, "p1", `const f = document.querySelector("input[name=nickname]"); f.value = "typed-r6-secret"; f.dispatchEvent(new Event("input", { bubbles: true })); return 1;`);
+    await saveSession([token, "typed-r6-secret"]);
+    // The race the test above meets under load, made to happen: the blank
+    // moves the tab to another content process, whose update that the step
+    // page's form data is gone (formdata with no url) can reach
+    // SessionStore after the hand back's flush has returned that form data.
+    // Here it comes 1 s late, after the hand back's save.
+    await h.chrome(
+      `${SS} ${TAB}
+       // The wrapper shadows _SessionStore's own method, which the finally's
+       // delete brings back. That delete takes only the wrapper (lateReset):
+       // a Zen whose SessionStore has the method as its own fails here, and
+       // keeps it.
+       if (Object.hasOwn(SessionStore, "updateSessionStoreFromChild")) throw new Error("SessionStore has updateSessionStoreFromChild of its own");
+       const key = t.linkedBrowser.permanentKey;
+       const update = SessionStore.updateSessionStoreFromChild;
+       const wrapper = function (b, bc, pk, u, ...rest) {
+         if ((b?.permanentKey ?? pk) === key && u?.data && "formdata" in u.data && !u.data.formdata?.url) {
+           win.setTimeout(() => update.call(SessionStore, b, bc, pk, u, ...rest), 1000);
+           return undefined;
+         }
+         return update.call(SessionStore, b, bc, pk, u, ...rest);
+       };
+       wrapper.lateReset = true;
+       SessionStore.updateSessionStoreFromChild = wrapper;
+       return true;`,
+      { space, page: "p1" }
+    );
+    await resumeByUser(space);
+    // The hand back's save wrote Zen's file before resumeByUser returned.
+    const kept = await h.chrome(
+      `const text = JSON.stringify(await IOUtils.readJSON(PathUtils.join(PathUtils.profileDir, "zen-sessions.jsonlz4"), { decompress: true }));
+       return arg.filter(s => text.includes(s));`,
+      ["r6-token", "typed-r6-secret"]
+    );
+    assert.deepEqual(kept, [], "Zen's file, as the hand back saved it, keeps the step page's URL or the user's typing");
+  } finally {
+    await h.chrome(`${SS} if (SessionStore.updateSessionStoreFromChild?.lateReset) delete SessionStore.updateSessionStoreFromChild; Services.prefs.clearUserPref("browser.sessionstore.interval"); Services.prefs.savePrefFile(null); return true;`).catch(() => {});
     await h.remove(space).catch(() => {});
   }
 });

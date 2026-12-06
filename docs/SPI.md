@@ -1712,8 +1712,12 @@ Entry points (`modules/service.sys.mjs`):
   `overflow`), the marks' and those of each tab's history, read before the
   blank: a fetch with `cache: "force-cache"`
   can't get the step's page back from them. Cookies stay. Then the
-  blanks' history is collected (`TabStateFlusher.flush`), and each blank
-  tab's other copies take its state (`#copyBlankState`): every copy keeps
+  blanks' history is collected (`TabStateFlusher.flush`), and each blank's
+  state loses its `formdata` and `scroll`: a blank has neither, and the
+  collecting can bring back the step page's (its URL with the query, and
+  what the user typed in plain fields), since the blank moved the tab to
+  another content process, whose word that they're gone can come later.
+  Then each blank tab's other copies take its state (`#copyBlankState`): every copy keeps
   its own session key, so one that was live during the step still holds
   its page, and Zen's file keeps a copy that isn't blank over one that is.
   Then their marks go, and the session saves (`SessionSaver.run`, not during a quit)

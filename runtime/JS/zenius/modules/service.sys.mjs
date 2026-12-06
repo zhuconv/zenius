@@ -1929,12 +1929,15 @@ class Service {
 
   /**
    * The blanks reach Zen's session file before the agent has control:
-   * Zen saves every 15 s, and a crash before then would bring the step's
+   * Zen's own saves come a minute or 40 s apart at the soonest (Zen 1.25.1b
+   * sets browser.sessionstore.interval to 60000, 1.24.3b to 40000, where
+   * Firefox has 15000), and a crash before the next would bring the step's
    * page back from the file at the next start, with the task the agent's.
-   * Their history is collected first, and every other copy of a blank tab
-   * takes its state (#copyBlankState). Then their marks go, then the
-   * session saves. At a quit, SessionStore's own save takes them, and one
-   * forced now could race it.
+   * Their history is collected first, each blank's state loses the form
+   * data and scroll the collecting may have brought back, and every other
+   * copy of a blank tab takes that state (#copyBlankState). Then their
+   * marks go, then the session saves. At a quit, SessionStore's own save
+   * takes them, and one forced now could race it.
    *
    * @param {{tab: Element, id: number}[]} steps  the tabs that blanked
    */
@@ -1951,6 +1954,14 @@ class Service {
       );
     } catch (e) {
       log(`the blanks' history may not be collected yet: ${e.message}`);
+    }
+    // A blank has no form data or scroll of its own. The blank moves the
+    // tab to another content process, and that process's word that the
+    // step page's form data is gone can reach SessionStore after the
+    // flush, which may then have brought that form data back: its URL with
+    // the query, and what the user typed in plain fields.
+    for (const browser of browsers) {
+      lazy.TabStateCache.update(browser.permanentKey, { formdata: null, scroll: null });
     }
     for (const step of steps) {
       this.#copyBlankState(step);
@@ -1978,10 +1989,18 @@ class Service {
    */
   #copyBlankState(step) {
     const live = BrowsingContext.getCurrentTopByBrowserId(step.id)?.embedderElement;
-    const state = live?.permanentKey ? lazy.TabStateCache.get(live.permanentKey) : null;
-    if (!state) {
+    if (!live?.permanentKey || !lazy.TabStateCache.get(live.permanentKey)) {
       return;
     }
+    // The copy the docShell is in now may not be the one #saveBlanks
+    // collected and cleared: a window switch during the collecting moves
+    // the docShell into that window's copy (ZenWindowSync), whose state may
+    // still have the step page's form data and scroll. A blank has neither,
+    // so they go from the copy read here, right before it's read, and every
+    // other copy then loses them too. Only a copy with a state: update
+    // would make one for a key without.
+    lazy.TabStateCache.update(live.permanentKey, { formdata: null, scroll: null });
+    const state = lazy.TabStateCache.get(live.permanentKey);
     for (const copy of copiesOf(step.tab)) {
       const key = copy.linkedBrowser?.permanentKey;
       if (!key || copy.linkedBrowser === live) {
