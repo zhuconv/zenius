@@ -205,11 +205,18 @@ docs/                        SPEC, PROTOCOL, SPI, PARITY, the install and sideba
   - After a crash, Zen restores the session as well
     (`browser.sessionstore.resume_from_crash`, on by default), and the tasks
     come back the same way.
-  - **Limit:** a crash restores what Zen's last periodic save wrote, and
-    Zen 1.24.2b saves every 40 s (`browser.sessionstore.interval` 40000).
-    So a crash can lose a task up to about 40 s old: it fails as
-    `not_restored`, at once, and the agent starts over. zenius doesn't force
-    saves.
+  - **Limit:** a crash restores what Zen's last save wrote. Zen 1.25.1b
+    saves at most once a minute (`browser.sessionstore.interval` 60000),
+    and once the user has made no input for 3 minutes, at most once an
+    hour until they're back (Firefox's `browser.sessionstore.interval.idle`
+    and `browser.sessionstore.idleDelay`). So a crash can lose a task up to
+    about a minute old, or an hour old while the user is away: it fails as
+    `not_restored`, at once, and the agent starts over. zenius forces a
+    save only when the Agents Space comes or goes, or a start renames a
+    stray one, since Zen writes its Space list only with a save
+    (`saveSessionWhen`), and when the user's Resume agent blanks a step
+    marked secret: that save holds its tabs blank, with none of the step's
+    pages or form data (`#saveBlanks`).
   - A task none of whose tabs came back is removed, freeing its name. The
     agent's next call on it fails at once with `ZEN_TASK_SPACE_NOT_FOUND`,
     Ego's code for a task space that's gone, with `data.reason:

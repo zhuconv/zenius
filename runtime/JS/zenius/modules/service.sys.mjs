@@ -159,11 +159,11 @@ const RESTORED_CALL_WAIT_MS = 10_000;
 /** The methods that replace a page's document or give it up, so a restored one still to come costs nothing. */
 const REPLACING_METHODS = new Set(["page.goto", "pages.close", "pages.release"]);
 /**
- * Test-only (tests/core/restart.test.mjs): the restart rebuild looks at the
- * task tabs as if Zen's restored documents hadn't reached the parent yet,
- * the race where a content process made one before the task set reached it
- * and its commit reached the parent only after the rebuild. The rebuild
- * clears it, so it holds for one start.
+ * Test-only (tests/core/restart-shown-late.test.mjs): the restart rebuild
+ * looks at the task tabs as if Zen's restored documents hadn't reached the
+ * parent yet, the race where a content process made one before the task set
+ * reached it and its commit reached the parent only after the rebuild. The
+ * rebuild clears it, so it holds for one start.
  */
 const PREF_REBUILD_BEFORE_COMMIT = "zenius.test.rebuildBeforeCommit";
 /**

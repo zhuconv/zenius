@@ -127,10 +127,11 @@ fi
 # The suites that run as shards, <suite>:<number of shards>: on the server
 # core and ux took about 890 s each as one lane, and input 630 and observe 320,
 # while every other suite took under 230 s (a whole test-all on the server at
-# 0.2.2). With these, the longest shards are a file each (input's
-# zenius.test.mjs, ux's sidebar.test.mjs), about 330 s. Only a suite whose
-# run.sh takes a shard (shard_pick, tests/lib/node-test.sh) can be split:
-# another would run whole in each of its lanes, on one dev Zen.
+# 0.2.2). Since the longest test files were split by theme, no file takes
+# more than about 140 s, and the longest shards are input's two, about 340 s
+# each, as its files take about 630 s in all. Only a suite whose run.sh
+# takes a shard (shard_pick, tests/lib/node-test.sh) can be split: another
+# would run whole in each of its lanes, on one dev Zen.
 SHARDS=${ZENIUS_SHARDS-core:4 ux:4 input:2 observe:2}
 for entry in $SHARDS; do
   if [[ ! $entry =~ ^[a-z0-9_-]+:[1-9][0-9]*$ ]]; then

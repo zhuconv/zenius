@@ -1627,8 +1627,12 @@ holds (a hand-off or Take over).
 - It's marked as from the phone. The panel says "from your phone" over it,
   and its turn tells the agent that the user may be away from the computer:
   steps that can't be undone (paying, sending as the user, sharing,
-  deleting, account changes), sign-ins and human checks wait for the user
-  there, through a hand-off.
+  deleting, account changes) wait for the user there, through a hand-off,
+  even when the message asks for them. So do the sign-ins and human checks
+  that every turn hands to the user, such as a sign-in to an account not
+  known to be theirs, or a captcha. An account the message calls the
+  user's counts as theirs only when Zen was already signed in to it before
+  the task.
 - `text` is at most 8192 bytes of UTF-8, and not blank.
 - At most 5 of the phone's messages wait in a chat's queue (`ZEN_HUB_LIMIT`,
   `data.limit: "queued"`). The user's Stop puts what waits back in the
