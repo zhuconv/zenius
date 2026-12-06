@@ -61,7 +61,8 @@
  *    name: web search, the agent's plan and its questions, zenius's docs,
  *    and a read inside the session's folder. A call of zenius's server asks
  *    the sidebar, which allows the docs and offer_work in Chat and any
- *    zenius tool in Work.
+ *    zenius tool in Work, by either of agy's names for it (mcp_zenius_open,
+ *    or mcp_zenius_<id>_open with its server's id, whatever the id).
  *    Anything else is refused before it runs: commands, edits, reads
  *    elsewhere, schedules, subagents, workflows, and any tool a new agy
  *    brings.
@@ -129,7 +130,9 @@ const GEMINI_SIGN_IN = ["antigravity-cli", "antigravity-oauth-token"];
 // server being the only one agy has.
 const GEMINI_ALLOWED = ["search_web", "update_steps", "ask_question", "list_resources", "read_resource"];
 // agy's names for the tools of zenius's server (sessionLimits names it
-// "zenius"): mcp_zenius_docs, mcp_zenius_open.
+// "zenius"): mcp_zenius_docs, mcp_zenius_open, or with their server's id,
+// as agy 1.5.24 may name them: mcp_zenius_4b7e19c2_open (AgentService's
+// zeniusCall).
 const GEMINI_ZENIUS = "mcp_zenius_";
 // What a refused call tells the model.
 const GEMINI_REFUSED = "The zenius sidebar doesn't run this tool.";

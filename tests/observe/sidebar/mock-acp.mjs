@@ -19,14 +19,16 @@
 // takes a system prompt, a mode option that starts as MOCK_AGY_MODE (else
 // "default") and set_config_option changes, and a call named agy's way
 // (PERMISSION:mcp_zenius_docs, PERMISSION:run_command), which agy shows
-// before it asks. MODE:<id> in a prompt switches the session's mode before
-// the answer, as agy would tell its client. READ:<name> reads a file of the
-// session's folder as agy's read_file shows it, titled by its path from the
-// process's folder. TITLE:<words> (up to a full stop) titles the session as
-// agy titles its conversations itself: session/list has the title, newest
-// session first (MOCK_AGY_LIST_PAGE a page, else 50), and no
-// session_info_update says so. agy's own arguments follow --gemini, as a
-// wrapper named agy passes them.
+// before it asks. A call of zenius's server may name its server's id, as
+// agy 1.5.24 may (PERMISSION:mcp_zenius_4b7e19c2_open), and takes that
+// tool's arguments either way (geminiInput). MODE:<id> in a prompt
+// switches the session's mode before the answer, as agy would tell its
+// client. READ:<name> reads a file of the session's folder as agy's
+// read_file shows it, titled by its path from the process's folder.
+// TITLE:<words> (up to a full stop) titles the session as agy titles its
+// conversations itself: session/list has the title, newest session first
+// (MOCK_AGY_LIST_PAGE a page, else 50), and no session_info_update says so.
+// agy's own arguments follow --gemini, as a wrapper named agy passes them.
 //   node mock-acp.mjs LOG [--no-close] [--gemini ...agy's arguments]
 import { appendFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -54,11 +56,27 @@ function answer(id, result) {
   send({ id, result });
 }
 
+// The arguments agy gives a call of zenius's server, by its tool.
+const ZENIUS_ARGS = new Map([
+  ["docs", { topic: "agents" }],
+  ["open", { url: "https://example.com/" }],
+]);
+
+/**
+ * agy's rawInput for a call: its own toolSummary, and for a call of zenius's
+ * server, by either of agy's names for it (mcp_zenius_open, or with the
+ * server's id, mcp_zenius_4b7e19c2_open), that tool's arguments.
+ */
+function geminiInput(tool) {
+  const zenius = /^mcp_zenius_(?:[0-9a-f]{8}_)?([a-z_]+)$/.exec(tool)?.[1];
+  return { toolSummary: "A call", ...ZENIUS_ARGS.get(zenius) };
+}
+
 async function ask(sessionId, tool) {
   const id = nextId++;
   const outcome = new Promise(resolve => waiting.set(id, resolve));
   const toolCall = GEMINI
-    ? { toolCallId: `call_${id}`, name: tool, title: `Run ${tool}`, kind: "other", rawInput: { toolSummary: "A call", topic: "agents" } }
+    ? { toolCallId: `call_${id}`, name: tool, title: `Run ${tool}`, kind: "other", rawInput: geminiInput(tool) }
     : { toolCallId: `t${id}`, title: tool, kind: "execute", rawInput: {}, _meta: { claudeCode: { toolName: tool } } };
   send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", status: GEMINI ? "in_progress" : "pending", ...toolCall } } });
   send({

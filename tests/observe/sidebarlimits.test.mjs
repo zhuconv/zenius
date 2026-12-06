@@ -877,7 +877,8 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
     assert.equal(decision(name), "allow", name);
   }
   assert.equal(decision("read_file"), "deny_unless_prior_grant");
-  for (const name of ["mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open"]) {
+  // agy 1.5.24 may name them with their server's id too.
+  for (const name of ["mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open", "mcp_zenius_4b7e19c2_open", "mcp_zenius_4b7e19c2_offer_work"]) {
     assert.equal(decision(name), "ask", name);
   }
   // Every tool of agy 1.5's that reaches past the session, and names close to the ones it runs.
@@ -945,6 +946,72 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   assert.deepEqual(result.models, ["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"]);
   assert.deepEqual(result.ownOrchestrator, ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator", "claude-opus-5-5"]);
   assert.equal(result.effort, "high");
+});
+
+test("agy's names with a server's id (agy 1.5.24's mcp_zenius_<id>_open) are zenius's calls, whatever the id: Work runs them, Chat its docs and offer_work alone, whose call raises the offer, and the step reads as zenius's own, beside plain names", async () => {
+  const gemini = geminiAgent("gemini-ids", { MOCK_AGY_VERSION: "1.5.24" });
+  const result = await withGemini(
+    gemini,
+    `// Each question makes one call, which the mock names as given.
+     const call = async (conv, name) => {
+       await A.send(conv, { question: "PERMISSION:" + name });
+       const tool = conv.messages.findLast(m => m.role === "tool");
+       return { name: tool.toolName, zen: tool.zen, step: tool.step, hidden: !!tool.hidden, offer: !!conv.workOffer };
+     };
+     const chat = A.createConversation("chat");
+     chat.harness = "gemini";
+     const steps = { chat: [], work: [] };
+     for (const name of ["mcp_zenius_4b7e19c2_docs", "mcp_zenius_4b7e19c2_offer_work", "mcp_zenius_4b7e19c2_open", "mcp_zenius_1f2e3d4c_docs"]) {
+       steps.chat.push(await call(chat, name));
+     }
+     // Chat's process serves Work's session too, with its own server.
+     const work = A.createTask({ harness: "gemini" });
+     for (const name of ["mcp_zenius_open", "mcp_zenius_9a8b7c6d_open", "mcp_zenius_4b7e19c2_open", "mcp_zenius_open"]) {
+       steps.work.push(await call(work, name));
+     }
+     return {
+       steps,
+       asked: [chat, work].map(c => c.messages.filter(m => m.role === "permission").length),
+       errors: [chat, work].flatMap(c => c.messages.filter(m => m.role === "error").map(m => m.text)),
+     };`
+  );
+  // The sidebar's answers, at once and unseen: Chat runs its docs and
+  // offer_work, Work its tools, by either name and whatever the id, a
+  // session's second id as its first.
+  assert.deepEqual(
+    lines(gemini.log).filter(e => e.event === "permission").map(a => [a.asked, a.outcome?.optionId]),
+    [
+      ["mcp_zenius_4b7e19c2_docs", "allow"],
+      ["mcp_zenius_4b7e19c2_offer_work", "allow"],
+      ["mcp_zenius_4b7e19c2_open", "deny"],
+      ["mcp_zenius_1f2e3d4c_docs", "allow"],
+      ["mcp_zenius_open", "allow"],
+      ["mcp_zenius_9a8b7c6d_open", "allow"],
+      ["mcp_zenius_4b7e19c2_open", "allow"],
+      ["mcp_zenius_open", "allow"],
+    ]
+  );
+  assert.deepEqual(result.asked, [0, 0]);
+  assert.deepEqual(result.errors, []);
+  assert.equal(requests(gemini.log, "session/new").length, 2, "Chat's session and Work's");
+
+  // Each step as the user reads it: an id-named call is zenius's own step, as
+  // its plain name's is; its offer_work raises the offer, which hides its
+  // step as plain offer_work's does.
+  const open = { zen: "open", step: "Open example.com", hidden: false, offer: false };
+  const docs = { zen: "docs", step: "docs", hidden: false, offer: false };
+  assert.deepEqual(result.steps.chat, [
+    { name: "mcp_zenius_4b7e19c2_docs", ...docs },
+    { name: "mcp_zenius_4b7e19c2_offer_work", zen: "offer_work", step: "offer work", hidden: true, offer: true },
+    { name: "mcp_zenius_4b7e19c2_open", ...open },
+    { name: "mcp_zenius_1f2e3d4c_docs", ...docs },
+  ]);
+  assert.deepEqual(result.steps.work, [
+    { name: "mcp_zenius_open", ...open },
+    { name: "mcp_zenius_9a8b7c6d_open", ...open },
+    { name: "mcp_zenius_4b7e19c2_open", ...open },
+    { name: "mcp_zenius_open", ...open },
+  ]);
 });
 
 test("Gemini runs only in agy's Default mode and only as agy 1.5, the version zenius checked: a session that opens in another mode is set back, one that leaves it stops agy's process with every session in it, which resume at their next question; another version doesn't run; the user's false (zenius.agentSidebar.allowGemini) turns it off", async () => {

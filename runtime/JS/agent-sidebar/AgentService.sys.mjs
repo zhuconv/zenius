@@ -1908,8 +1908,12 @@ function zeniusForm(conv, form, from, toolCallId) {
 
 const CLAUDE_MCP = /^mcp__([A-Za-z0-9_-]*zenius[A-Za-z0-9_-]*)__([a-z_]+)$/;
 // agy's name for a tool of zenius's server, the only MCP server it has
-// (workspace.sys.mjs).
-const GEMINI_MCP = /^mcp_zenius_([a-z_]+)$/;
+// (workspace.sys.mjs): mcp_zenius_open, or with the server's id (8 hex
+// digits), as agy 1.5.24 may name it: mcp_zenius_4b7e19c2_open. Whatever
+// the id: every MCP server agy knows in zenius's Gemini home is zenius's
+// (workspace.sys.mjs's geminiArguments and sessionLimits), and ACP says
+// nowhere which one is a session's own.
+const GEMINI_MCP = /^mcp_zenius_(?:[0-9a-f]{8}_)?([a-z_]+)$/;
 
 function objectOr(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -1919,9 +1923,9 @@ function objectOr(value) {
  * The zenius MCP tool a tool call is, as each adapter names it:
  * claude-agent-acp's mcp__zenius__open with the arguments as rawInput,
  * codex-acp's mcp.zenius.open with { server, tool, arguments }, and for a
- * Gemini call (`tool.gemini`) only agy's mcp_zenius_open, its name in the
- * call's `name`, with the arguments and agy's own toolSummary as rawInput.
- * Null for any other tool.
+ * Gemini call (`tool.gemini`) only agy's mcp_zenius_open or
+ * mcp_zenius_<id>_open (GEMINI_MCP), its name in the call's `name`, with the
+ * arguments and agy's own toolSummary as rawInput. Null for any other tool.
  */
 export function zeniusCall(tool) {
   if (tool.gemini) {

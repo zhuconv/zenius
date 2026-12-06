@@ -1326,7 +1326,13 @@ config.json is only read.
     first, so the mode alone wouldn't stop them.
   - The sidebar allows a call of zenius's server that agy showed, at once:
     its docs and `offer_work` in Chat, any of its tools in Work. It refuses every other
-    request unseen.
+    request unseen. agy names zenius's tools `mcp_zenius_<tool>`, or, as agy
+    1.5.24 may, with their server's id (8 hex digits, its folder
+    `zenius_<id>` in the Gemini home's `antigravity-cli/mcp/`):
+    `mcp_zenius_4b7e19c2_open` (`zeniusCall`). Either name is zenius's call,
+    whatever the id, for its step and Chat's offer too: every MCP server agy
+    knows in that home is zenius's, and ACP says nowhere which one is a
+    session's own.
   - Each session runs in agy's Default mode (`holdGeminiMode`): one that
     opens in another is set back, or stopped when it can't be. One that
     leaves it later stops agy's process, with every session in it
