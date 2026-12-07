@@ -1495,8 +1495,8 @@ method, and the sandboxed CLI can't reach this socket.
 
 ### Hub
 
-An app of the user's own, a hub on their computer that shows their tasks on
-their phone and relays their answers, has a socket of its own:
+An app of the user's own, a hub on their computer that shows their tasks and
+chats on their phone and relays their answers, has a socket of its own:
 `~/.zenius/hub/<instance>.sock`, mode 0600 in a 0700 folder, which the
 runtime opens at idle after the agents' socket, for an instance with a plain
 name only, and closes at shutdown. It takes the same frames and sends the
@@ -1518,12 +1518,14 @@ or prints it.
 | Method | Params | Result |
 |---|---|---|
 | `hub.auth` | `{key}` | `{ok: true, methods}`: the methods below |
+| `hub.list` | `{since?, watch?}` | `{conversations}`; with `watch`, `hub.list` events |
 | `hub.peek` | `{space, width?}` | `{mimeType, base64, width, height, url, title, at}` |
 | `hub.steps` | `{space, watch?}` | `{space, steps}`; with `watch`, `hub.step` events |
-| `hub.chat` | `{taskId}` or `{space}`, and `watch?` | `{taskId, spaces, title, state, busy, queued, archived, messages}`; with `watch`, `hub.chat` events |
-| `hub.reply` | `{taskId, text}` | `{taskId, queued}` |
+| `hub.chat` | `{taskId}`, `{space}` or `{chatId}`, and `watch?` | a Work chat: `{taskId, spaces, title, state, busy, queued, archived, messages}`; a Chat: `{chatId, title, harness, page, tabPage, tabOpen, busy, queued, offer, messages}`; with `watch`, `hub.chat` events |
+| `hub.reply` | `{taskId, text}` or `{chatId, text}` | `{taskId, queued}` or `{chatId, queued}` |
+| `hub.continue` | `{chatId}` | `{chatId, taskId}` |
 | `hub.stop` | `{space}` | `{space, stopped}` |
-| `hub.unwatch` | `{space}` or `{taskId}` | `{ok}`: false when this connection had no such watch |
+| `hub.unwatch` | `{space}`, `{taskId}`, `{chatId}` or `{list: true}` | `{ok}`: false when this connection had no such watch |
 
 - The first frame must be `hub.auth` with the key, which zenius compares in
   constant time. Anything else first gets `ZEN_HUB_UNAUTHORIZED`: a line that
@@ -1545,9 +1547,60 @@ or prints it.
 - `taskId` is a task's id in the sidebar's directory (its uid), as
   `sidebar.start` gives one. A task another program drives, such as a CLI
   agent's, is listed there but has no chat: `ZEN_HUB_NOT_A_CHAT`.
-- `hub.peek`, `hub.chat` and `hub.reply` need a window where zenius's agent
-  sidebar started. Without one: `ZEN_SIDEBAR_UNAVAILABLE`, with
-  `data.reason: "no_sidebar"`. `hub.stop` works without it.
+- `chatId` is a Chat's id (its uid in the chats file), as `hub.list` gives
+  it. A private window's Chat has none: it's never listed and can't be
+  named, and `hub.reply` and `hub.continue` never act in a private window.
+  An unknown `chatId`, or a `taskId` given as one, is `ZEN_HUB_NOT_FOUND`.
+- `hub.list`, `hub.peek`, `hub.chat`, `hub.reply` and `hub.continue` need a
+  window where zenius's agent sidebar started. Without one:
+  `ZEN_SIDEBAR_UNAVAILABLE`, with `data.reason: "no_sidebar"`. `hub.stop`
+  works without it.
+- `hub.peek` and `hub.stop` are a task's: a Chat's turn has no Stop from
+  the phone, and its tab no picture.
+
+`hub.list` gives the sidebar's conversations, Work's and Chat's, newest
+`activeAt` first.
+- `since` is a time in ms since the epoch: only those active at or after it
+  are listed. By default 0: all the sidebar keeps.
+- Each row has:
+  - `kind`, `"work"` or `"chat"`, and `id`, its `taskId` or its `chatId`;
+  - `title`, its name as its directory shows it;
+  - `harness`, its agent's id as the sidebar keeps it (`"claude"`,
+    `"codex"`, `"gemini"`);
+  - `busy`, whether a turn runs, and `queued`, how many messages wait for
+    its end;
+  - `activeAt`, when it last changed (a message, or an answer's words), in
+    ms since the epoch.
+- A Work row also has `state`, `spaces` and `archived`, as `hub.chat` gives
+  them, and `remote`: a remote task, whose caller sends its messages, so
+  `hub.reply` refuses it.
+- A Chat row also has:
+  - `page`, the page its last question was asked about, as its row in
+    Chat's directory names it: `{url, title}`, the url without its query or
+    fragment (a local file's is its name alone, as the sidebar shows it),
+    or null;
+  - `tabPage`, the page its tab shows now, in the same form, or null when no
+    tab shows it;
+  - `tabOpen`, whether a tab shows it now (`hub.reply` and `hub.continue`
+    need one). A Chat no tab shows, which the chats file keeps, is listed
+    too;
+  - `offer`, whether its Continue in Work offer is up;
+  - `text`, one line of its newest words, as a preview: its last answer's
+    first line, or while a turn runs, its question's; at most 160
+    characters.
+- A task another program drives (Work's External agents) isn't listed: it
+  has no chat, and the task feed gives the hub those.
+- With `watch: true`, `{"event": "hub.list", "params": {change, ...}}`
+  events come after the call's answer, and applied to it they keep a copy
+  of the list:
+  - `change: "update"`, `row`: the row as it is now. A row the copy doesn't
+    hold yet goes in: a new conversation, or an older one active again.
+  - `change: "remove"`, `kind`, `id`: the user removed it, or the sidebar
+    let it go.
+  - A row's updates come at most once a second, each with the row as it is
+    then.
+  - One list watch per connection: a second `watch: true` replaces it, and
+    `hub.unwatch` with `{list: true}` ends it.
 
 `hub.peek` gives what the sidebar's live card paints: the task's front tab,
 while it's a page of the agent's own and the agent has the task.
@@ -1555,7 +1608,8 @@ while it's a page of the agent's own and the agent has the task.
   480 by default) and as tall as it comes at that width up to 1024 (a taller
   one's top), as a JPEG in `base64`.
 - `url` is the page's address without its query or fragment, where a token
-  may be. `title` is the page's title, or `""` when that's its address.
+  may be; a local file's is its name alone, as the sidebar shows it.
+  `title` is the page's title, or `""` when that's its address.
   `at` is when it was painted, in ms since the epoch.
 - When there's none, `ZEN_HUB_NO_PICTURE` says why in `data.reason`:
   - `held`: the user holds the task (a hand-off or Take over), or a takeover
@@ -1588,7 +1642,9 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
   - a step's `status`, `"in_progress"` while it runs, and a script's lines'
     outcomes.
   A message the panel doesn't show, such as zenius's own prompt in the
-  user's place, isn't there.
+  user's place, isn't there. No URL has its query or fragment, and a local
+  file's is its name alone: a question's `page`, and the pages of the chat
+  that a task's first question carries from Continue in Work (`carried`).
 - `title` is the task's name. `state` is its state in the directory,
   `{state, text, why?, since}`. `busy` says whether a turn runs, `queued`
   how many messages wait for its end, `spaces` lists the zenius tasks it
@@ -1618,6 +1674,27 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
   A removed chat's watch frees its place, and watching a chat again starts
   from the new answer. A connection's watches end when it closes.
 
+With `chatId`, `hub.chat` gives a Chat as its panel shows it, as it gives a
+Work chat.
+- `messages` is in the chats file's form: an attached file by its name
+  alone, and no page text. The ids and the live state are as a Work chat's.
+  A question carries `page`, `{url, title}`, the page it was asked about,
+  the url without its query or fragment (a local file's is its name
+  alone). A message from the phone carries `source: "phone"`.
+- `title`, `harness`, `page`, `tabPage`, `tabOpen`, `busy`, `queued` and
+  `offer` are as in `hub.list`'s row.
+- With `watch: true`, `hub.chat` events have `chatId` in place of `taskId`,
+  and the same changes. A `state` change carries `title`, `page`,
+  `tabPage`, `tabOpen`, `busy`, `queued` and `offer`. The tab going to
+  another page is one, and those come at most once a second.
+  - A Chat whose tab closes stays, with `tabOpen` false. Once a tab shows it
+    again (its directory row's Open), under the same `chatId`, the watch
+    follows it there, with the same message ids.
+  - One the user removes, or the sidebar lets go (the chats file keeps the
+    newest): a last `change: "state"` with `removed: true`, and the watch
+    ends with it.
+- Chats count with Work chats toward a connection's 16 watched chats.
+
 `hub.reply` sends the user's message into a Work chat, as the composer's
 Enter does: at once when the agent is idle (`queued: false`), else when its
 turn ends (`queued: true`). Two things the Enter does at the computer it
@@ -1639,6 +1716,34 @@ holds (a hand-off or Take over).
   box, as it does any message.
 - A remote task, whose caller sends its messages, and an archived task:
   `ZEN_INVALID_ARGUMENT`.
+
+With `chatId`, `hub.reply` sends the user's message into a Chat, as its
+composer's Enter does: at once when the agent is idle, else when its turn
+ends. It goes with the page its tab shows when it goes out, as the Enter's
+does.
+- It's marked as from the phone: the panel says "from your phone" over it.
+  A Chat's agent only reads that page and offers Work, so its turn needs
+  none of the phone's rules above.
+- When no tab shows the Chat: `ZEN_INVALID_ARGUMENT`, with `data.reason:
+  "tab_closed"`. A message that still waits when the Chat's tab closes goes
+  with the tab, as the composer's does: it's never sent, and a watch sees
+  `queued` 0 and no `add` for it.
+- `text`, and the 5 of the phone's messages that may wait, are as for a
+  Work chat.
+
+`hub.continue` is the offer's Continue in Work, from the phone. With the
+Chat's offer up, a new Work task in the window of the Chat's tab asks the
+offer's question as the panel's press does: the question as it was, then
+"Continue in Work.", the chat carried. Its first question is marked as from
+the phone, and its turn gets the phone's rules, as `hub.reply`'s Work
+messages do. The Chat gets its "Continued in Work" note, which leads to the
+task.
+- `taskId` is the new task's, for `hub.chat`.
+- Nothing on the user's screen changes: the panel doesn't open or change
+  its mode, and no window or tab comes forward. A panel that shows the Chat
+  goes on showing it, with the note.
+- When the offer isn't up: `ZEN_INVALID_ARGUMENT`, with `data.reason:
+  "no_offer"`. When no tab shows the Chat: `"tab_closed"`.
 
 `hub.stop` is the user's Stop. For a task the sidebar drives, it's the
 panel's Stop: the turn ends, what waits goes back in the box, and a remote
@@ -1764,7 +1869,7 @@ ZEN_DIALOG_NOT_FOUND        ZEN_DOWNLOAD_FAILED
 - `ZEN_HUB_UNAUTHORIZED` (the core): on the hub's socket, a first frame that isn't `hub.auth`, or a wrong key ("Hub" above). zenius then closes the connection.
 - `ZEN_HUB_OFF` (the core): `hub.auth` with no usable key file: none, or one that breaks the key file's rules ("Hub" above); zenius's log says which. zenius then closes the connection.
 - `ZEN_HUB_NO_PICTURE` (the core): `hub.peek` has no picture to give; `data.reason` is `held`, `ended`, `no_page` or `busy`.
-- `ZEN_HUB_NOT_FOUND` (the core): on the hub's socket, no task has that space, or no task of the sidebar's that `taskId` (`data.space` or `data.taskId`).
+- `ZEN_HUB_NOT_FOUND` (the core): on the hub's socket, no task has that space, no task of the sidebar's that `taskId`, or no Chat that `chatId` (`data.space`, `data.taskId` or `data.chatId`).
 - `ZEN_HUB_NOT_A_CHAT` (the core): on the hub's socket, another program drives that task, so it has no chat in the sidebar (`data.space` or `data.taskId`).
 - `ZEN_HUB_LIMIT` (the core): a limit of the hub's socket; `data.limit` is `chats`, `spaces` or `queued`, and `data.max`.
 - `ZEN_SIDEBAR_UNAVAILABLE` (the core, on the hub's socket): no window has started zenius's agent sidebar (`data.reason: "no_sidebar"`).

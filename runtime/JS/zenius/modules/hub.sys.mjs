@@ -12,12 +12,17 @@
 // can't reach the socket (its profile allows run/<instance>.sock alone),
 // and the agents' socket has none of these methods.
 //
-// Three methods read: a picture of a task's page, by the sidebar's live
-// card's rule (the agent's own page, while the agent has the task); a task's
-// steps (the input layer's ring); a Work chat as the panel shows it. Two act
-// as the user: a reply into a Work chat, marked as from the phone, and Stop.
-// Each call's method, time and outcome go to the log, never its params, the
-// key or a reply's text.
+// Four methods read: the sidebar's list of its Work chats and Chats; a
+// picture of a task's page, by the sidebar's live card's rule (the agent's
+// own page, while the agent has the task); a task's steps (the input
+// layer's ring); a chat, Work's or Chat's, as the panel shows it. Three act
+// as the user: a reply into a chat, marked as from the phone, the offer's
+// Continue in Work, and Stop. Each call's method, time and outcome go to the
+// log, never its params, the key or a reply's text.
+//
+// A Chat is a tab's (AgentService.liveChats), or saved with no tab showing
+// it (savedChats). A private window's has no uid, so the hub can't name it,
+// and nothing here acts in a private window.
 //
 // It's cross-owner work: the sidebar is the UI's, the steps are the input
 // layer's. SPI.md "The hub's socket" lists what this module reads of them.
@@ -31,13 +36,14 @@ ChromeUtils.defineESModuleGetters(lazy, {
   stepsOf: "chrome://userscripts/content/zenius/input/steps.sys.mjs",
   onStep: "chrome://userscripts/content/zenius/input/steps.sys.mjs",
   toBase64: "chrome://userscripts/content/zenius/observe/common.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 });
 
 const SIDEBAR = "chrome://userscripts/content/agent-sidebar/";
 const UI = "chrome://userscripts/content/zenius/ui/index.sys.mjs";
 
 /** What a connection may call once hub.auth let it in. */
-export const METHODS = Object.freeze(["hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.stop", "hub.unwatch"]);
+export const METHODS = Object.freeze(["hub.list", "hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.continue", "hub.stop", "hub.unwatch"]);
 
 // The key file: its content, less one trailing newline, is the key.
 const KEY_MIN = 32;
@@ -62,6 +68,12 @@ const PHONE_QUEUED_MAX = 5;
 // Watches, per connection, and a message's updates at most this often.
 const WATCHES_MAX = 16;
 const UPDATE_MS = 150;
+// A list row's updates, and a Chat's state events for its tab's page, at
+// most this often: an answer streams many times a second, and a page may
+// change its title as often.
+const ROW_MS = 1000;
+// A Chat row's preview of its newest words, in characters.
+const PREVIEW_MAX = 160;
 
 // --- Errors and params ---------------------------------------------------------
 
@@ -72,9 +84,19 @@ const tooMany = (limit, max, message) => new ZenError("ZEN_HUB_LIMIT", message, 
 const unavailable = (reason, message) => new ZenError("ZEN_SIDEBAR_UNAVAILABLE", message, { reason });
 
 function notFound(data) {
-  const what = data.taskId !== undefined ? "no task of the sidebar has that taskId" : "zenius knows no task with that space";
+  const what =
+    data.chatId !== undefined
+      ? "no Chat of the sidebar has that chatId"
+      : data.taskId !== undefined
+        ? "no task of the sidebar has that taskId"
+        : "zenius knows no task with that space";
   return new ZenError("ZEN_HUB_NOT_FOUND", what, data);
 }
+
+/** hub.reply and hub.continue act on a Chat only through its tab: the page a question goes with is the tab's. */
+const tabClosed = () =>
+  new ZenError("ZEN_INVALID_ARGUMENT", "no tab shows that Chat now: the user opens it in a tab first", { reason: "tab_closed" });
+const noOffer = () => new ZenError("ZEN_INVALID_ARGUMENT", "that Chat's agent doesn't offer Work now", { reason: "no_offer" });
 
 function notAChat(data) {
   return new ZenError(
@@ -109,13 +131,52 @@ function taskIdOf(params) {
   return params.taskId;
 }
 
-/** {taskId} or {space}, never both. */
-function oneOf(params) {
-  const task = params.taskId !== undefined;
-  if (task === (params.space !== undefined)) {
-    throw invalid("give taskId or space, one of them");
+function chatIdOf(params) {
+  if (typeof params.chatId !== "string" || !params.chatId || params.chatId.length > 128) {
+    throw invalid("chatId must be a Chat's id, a string, as hub.list gives it");
   }
-  return task ? { taskId: taskIdOf(params) } : { space: spaceOf(params) };
+  return params.chatId;
+}
+
+/**
+ * Exactly one of `keys`: hub.chat's {taskId}, {space} or {chatId},
+ * hub.reply's {taskId} or {chatId}, hub.unwatch's any of them or {list:
+ * true}.
+ *
+ * @param {object} params
+ * @param {string[]} keys
+ * @returns {{taskId?: string, space?: number, chatId?: string, list?: true}}
+ */
+function oneOf(params, keys) {
+  const given = keys.filter(key => params[key] !== undefined);
+  if (given.length !== 1) {
+    throw invalid(`give one of ${keys.join(", ")}`);
+  }
+  switch (given[0]) {
+    case "taskId":
+      return { taskId: taskIdOf(params) };
+    case "space":
+      return { space: spaceOf(params) };
+    case "chatId":
+      return { chatId: chatIdOf(params) };
+    default:
+      if (params.list !== true) {
+        throw invalid("list must be true");
+      }
+      return { list: true };
+  }
+}
+
+/** hub.list's since: ms since the epoch, 0 for all. */
+function sinceOf(params) {
+  const { since } = params;
+  if (since === undefined || since === null) {
+    return 0;
+  }
+  if (typeof since !== "number" || !Number.isFinite(since) || since < 0) {
+    throw invalid("since must be a time in ms since the epoch");
+  }
+  return since;
 }
 
 function watchOf(params) {
@@ -253,12 +314,14 @@ function sameKey(given, key) {
  * @property {Promise<boolean>|null} auth  the hub.auth under way: frames
  *   after it wait for its end, and run only if it let the connection in
  * @property {Map<number, Outbox>} spaces  space → its steps watch
- * @property {Map<string, ChatWatch>} chats  task id → its chat watch
+ * @property {Map<string, ChatWatch>} chats  "work:<taskId>" or "chat:<chatId>"
+ *   → its chat watch: a Work chat's and a Chat's count together
+ * @property {ListWatch|null} list  its list watch
  */
 
 /** @returns {HubState} */
 function stateOf(conn) {
-  conn.state.hub ??= { started: false, authed: false, auth: null, spaces: new Map(), chats: new Map() };
+  conn.state.hub ??= { started: false, authed: false, auth: null, spaces: new Map(), chats: new Map(), list: null };
   return conn.state.hub;
 }
 
@@ -411,7 +474,7 @@ export const Hub = {
     for (const set of stepWatches.values()) {
       steps += set.size;
     }
-    return { steps, chats: chatWatches.size };
+    return { steps, chats: chatWatches.size, lists: listWatches.size };
   },
 
   /** The connection closed: its watches end. */
@@ -420,6 +483,8 @@ export const Hub = {
     if (!st) {
       return;
     }
+    st.list?.end();
+    st.list = null;
     for (const watch of st.chats.values()) {
       watch.end();
     }
@@ -448,8 +513,11 @@ async function sidebar() {
   if (!S.AgentService.base) {
     throw unavailable("no_sidebar", "no window has started zenius's agent sidebar");
   }
-  // The tasks file is read at the sidebar's start: its tasks are found once it's in.
+  // The tasks file and the chats file are read at the sidebar's start: their
+  // tasks and Chats are found once they're in.
   await S.AgentService.tasksReady;
+  await S.AgentService.chatsReady;
+  listen(S);
   return S;
 }
 
@@ -650,13 +718,22 @@ function messageId(m) {
  * permission still open (answer null), a step still running. The sidebar's
  * own bookkeeping goes (session and API message ids, what the session had
  * been told), and `id` is the hub's, which a tool step's call id gives way
- * to.
+ * to. A Chat's message (`chat`) is in the chats file's form (chatMessage):
+ * an attached file by its name alone, with no thumbnail.
+ *
+ * Every URL goes without its query or fragment, where a token may be, as
+ * the sidebar shows an address (pageAddress): a Chat question's page, and
+ * the pages of the chat a task's first question carries (Continue in Work).
+ *
+ * @param {object} S  the sidebar's module
+ * @param {object} m  a message, a tab's chat's or a saved one's
+ * @param {boolean} [chat]  a Chat's, not a Work chat's
  */
-function hubMessage(S, m) {
+function hubMessage(S, m, chat = false) {
   if (m.hidden) {
     return null;
   }
-  const saved = S.serializeMessage(m);
+  const saved = chat ? S.chatMessage(m) : S.serializeMessage(m);
   if (!saved) {
     return null;
   }
@@ -666,6 +743,12 @@ function hubMessage(S, m) {
   }
   out.id = messageId(m);
   switch (m.role) {
+    case "user":
+      out.page = pageOf(S, saved.page);
+      if (saved.carried) {
+        out.carried = carriedOf(S, saved.carried);
+      }
+      break;
     case "assistant":
       out.state = m.state ?? out.state;
       break;
@@ -744,6 +827,211 @@ function snapshot(S, conv) {
   };
 }
 
+/** A page as the hub gives one: {url, title}, the url without query or fragment (pageAddress), the title "" when it's the address (pageTitle); null without a url. */
+function pageOf(S, page) {
+  const url = typeof page?.url === "string" ? page.url : "";
+  return url ? { url: S.pageAddress(url), title: S.pageTitle({ url, title: page.title }) } : null;
+}
+
+/**
+ * The page a tab shows now, as pageOf gives one. Its title is the
+ * document's own (contentTitle), not the tab's label: a page with no title
+ * is labelled by its URL, query and all, and a tab still loading one by the
+ * URL it loads, which pageTitle can't tell from a title.
+ */
+function tabPageOf(S, tab) {
+  const browser = tab.linkedBrowser;
+  const url = browser?.currentURI?.spec ?? "";
+  return { url: S.pageAddress(url), title: S.pageTitle({ url, title: browser?.contentTitle ?? "" }) };
+}
+
+/** The chat a task's first question carries (carriedChat), its pages as pageOf gives them. */
+function carriedOf(S, carried) {
+  const page = pageOf(S, carried);
+  return {
+    ...carried,
+    title: page?.title ?? "",
+    url: page?.url ?? "",
+    messages: (Array.isArray(carried.messages) ? carried.messages : []).map(m => (m?.role === "user" ? { ...m, page: pageOf(S, m.page) } : m)),
+  };
+}
+
+/**
+ * @typedef {object} ChatRef  a Chat, by its uid: the tab's chat or the saved one, never both
+ * @property {string} uid
+ * @property {object|null} conv  the chat a tab shows (AgentService.liveChats)
+ * @property {object|null} saved  else the saved one (savedChats), as the chats file keeps it
+ */
+
+/**
+ * The Chat `uid` names: the one a tab shows, else the saved one, else null.
+ * A tab's chat is in liveChats only in a window whose chats are kept
+ * (chatForTab): a private window's has no uid.
+ *
+ * @returns {ChatRef|null}
+ */
+function findChat(A, uid) {
+  const conv = A.liveChats.get(uid);
+  if (conv?.kind === "chat" && conv.keep && !conv.scope && !conv.forgotten) {
+    return { uid, conv, saved: null };
+  }
+  const saved = A.savedChats.get(uid);
+  return saved && Array.isArray(saved.messages) ? { uid, conv: null, saved } : null;
+}
+
+/** Whether a Chat has a question: hub.list lists it then, as the directory does. */
+const asked = chat => (chat.conv ? chat.conv.messages : chat.saved.messages).some(m => m?.role === "user");
+
+/**
+ * The tab that shows chat `conv`, and its window, else null. Only a window
+ * whose glue keeps chats (tabOfChat): never a private window, where the hub
+ * reads and does nothing.
+ *
+ * @returns {{win: Window, tab: Element}|null}
+ */
+function chatTab(conv) {
+  for (const win of Services.wm.getEnumerator("navigator:browser")) {
+    if (win.closed || lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
+      continue;
+    }
+    const tab = win.ucAgentSidebar?.tabOfChat?.(conv);
+    if (tab?.isConnected && !tab.closing) {
+      return { win, tab };
+    }
+  }
+  return null;
+}
+
+/** A line of text, its first that says something, at most PREVIEW_MAX characters. */
+function firstLine(S, text) {
+  const line = String(text ?? "")
+    .split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/)
+    .find(part => part.trim());
+  return S.oneLine(line ?? "", PREVIEW_MAX);
+}
+
+/**
+ * A Chat as its row in Chat's directory and its panel show it: its name
+ * (earlierEntry, the directory's), its agent, the page its last question
+ * was asked about, its tab's page now, its turn and queue, its offer of
+ * Work, when it last changed, and a preview of its newest words: while a
+ * turn runs, its question's first line, else its last answer's (its
+ * question's before any answer). A tab's chat reads as it would be saved
+ * (serializeChat), so the two read alike.
+ *
+ * @param {object} S
+ * @param {ChatRef} chat
+ */
+function chatFields(S, chat) {
+  const { conv, saved } = chat;
+  const kept = conv ? S.serializeChat(conv) : saved;
+  const messages = Array.isArray(kept.messages) ? kept.messages : [];
+  const question = messages.findLast(m => m?.role === "user" && !m.hidden);
+  const answer = messages.findLast(m => m?.role === "assistant" && String(m.text ?? "").trim());
+  const place = conv ? chatTab(conv) : null;
+  return {
+    title: S.earlierEntry(kept).name,
+    harness: conv ? conv.harness : typeof saved.harness === "string" && saved.harness ? saved.harness : null,
+    page: pageOf(S, kept.page),
+    tabPage: place ? tabPageOf(S, place.tab) : null,
+    tabOpen: !!place,
+    busy: !!conv?.busy,
+    queued: conv ? conv.queue.length : 0,
+    offer: !!conv?.workOffer,
+    activeAt: Number.isFinite(kept.activeAt) ? kept.activeAt : 0,
+    text: firstLine(S, conv?.busy ? question?.text : (answer ?? question)?.text),
+  };
+}
+
+/** A Chat's state as a `state` event has it: what its panel and its row show that may change. */
+function chatIdState(S, chat) {
+  const { title, page, tabPage, tabOpen, busy, queued, offer } = chatFields(S, chat);
+  return { title, page, tabPage, tabOpen, busy, queued, offer };
+}
+
+/** hub.chat's result for a Chat, and what a watch on it starts from: the messages sent, and the state. */
+function chatSnapshot(S, chat) {
+  const sent = new Map();
+  const messages = [];
+  for (const m of chat.conv ? chat.conv.messages : chat.saved.messages) {
+    const out = hubMessage(S, m, true);
+    if (out) {
+      sent.set(m, out);
+      messages.push(out);
+    }
+  }
+  const fields = chatFields(S, chat);
+  const state = chatIdState(S, chat);
+  return {
+    result: { chatId: chat.uid, title: fields.title, harness: fields.harness, ...state, messages },
+    sent,
+    stateKey: JSON.stringify(state),
+  };
+}
+
+/** A Work chat's row in hub.list: its id, name and agent, its turn and queue, when it last changed, and hub.chat's state of it. */
+function workRow(S, conv) {
+  return {
+    kind: "work",
+    id: conv.uid,
+    title: S.taskName(conv),
+    harness: conv.harness,
+    busy: !!conv.busy,
+    queued: conv.queue.length,
+    activeAt: conv.activeAt,
+    state: { ...conv.task },
+    spaces: spacesOf(S.AgentService, conv),
+    archived: !!conv.archivedAt,
+    // Its caller sends its messages (sidebar.send): hub.reply refuses it.
+    remote: !!conv.remote,
+  };
+}
+
+/** A Chat's row in hub.list. */
+function chatRow(S, chat) {
+  const { title, harness, busy, queued, activeAt, page, tabPage, tabOpen, offer, text } = chatFields(S, chat);
+  return { kind: "chat", id: chat.uid, title, harness, busy, queued, activeAt, page, tabPage, tabOpen, offer, text };
+}
+
+/** Is `conv` a task the list holds: the sidebar's own, not a self-check's (scope) or another program's (external, which has no chat)? */
+const listedTask = (A, conv) => conv.kind === "work" && !conv.scope && !conv.external && A.tasks.get(conv.uid) === conv;
+
+/** The row of list key `key` ("work:<taskId>" or "chat:<chatId>") as it is now, or null for one the list doesn't hold. */
+function rowOf(S, key) {
+  const A = S.AgentService;
+  const id = key.slice(5);
+  if (key.startsWith("work:")) {
+    const conv = A.tasks.get(id);
+    return conv && listedTask(A, conv) ? workRow(S, conv) : null;
+  }
+  const chat = findChat(A, id);
+  return chat && asked(chat) ? chatRow(S, chat) : null;
+}
+
+/**
+ * hub.list's rows: the sidebar's Work chats, archived ones included, and its
+ * Chats with a question, a tab's and a saved one's, those active at or after
+ * `since`, newest first. A task another program drives has no chat, and the
+ * task feed gives the hub those.
+ */
+function listOf(S, since) {
+  const A = S.AgentService;
+  const rows = [];
+  for (const conv of A.tasks.values()) {
+    if (listedTask(A, conv)) {
+      rows.push(workRow(S, conv));
+    }
+  }
+  const uids = new Set([...A.liveChats.keys(), ...A.savedChats.keys()]);
+  for (const uid of uids) {
+    const chat = findChat(A, uid);
+    if (chat && asked(chat)) {
+      rows.push(chatRow(S, chat));
+    }
+  }
+  return rows.filter(row => row.activeAt >= since).sort((a, b) => b.activeAt - a.activeAt);
+}
+
 /** The chat watches open, across connections (Hub.watches). */
 const chatWatches = new Set();
 
@@ -760,11 +1048,17 @@ function appended(before, now) {
 }
 
 /**
- * A connection's watch on a Work chat: its changes as `hub.chat` events,
- * from the snapshot the call answered with. A message's updates go at most
- * once per UPDATE_MS, each with its content as it is then, so the last one
- * of a turn is never lost; a state event first sends the updates due, so a
- * turn's end comes after its answer's last words.
+ * A connection's watch on a chat: its changes as `hub.chat` events, from the
+ * snapshot the call answered with. A message's updates go at most once per
+ * UPDATE_MS, each with its content as it is then, so the last one of a turn
+ * is never lost; a state event first sends the updates due, so a turn's end
+ * comes after its answer's last words.
+ *
+ * A Work chat's watch follows its conversation. A Chat's follows its uid
+ * (the sidebar's notes, `noted`): the chat its tab shows; once no tab does,
+ * the saved one, whose messages its client keeps under the same ids
+ * (carryIds); and that one into a tab again, under the same uid. A Chat's
+ * state changes with its tab's page too, at most once per ROW_MS for those.
  */
 class ChatWatch {
   /** message → what this connection has of it */
@@ -774,43 +1068,78 @@ class ChatWatch {
   /** message → the timer of its next update */
   timers = new Map();
   ended = false;
+  /** the conversation it follows: the Work chat, or the Chat a tab shows; null for a saved Chat */
+  conv = null;
+  /** a Chat's saved entry (AgentService.savedChats), while no tab shows it */
+  saved = null;
+  off = null;
+  /** a Chat's state event due for its tab's page, and when the last such went */
+  pageTimer = null;
+  pageAt = -Infinity;
+  stateTimer = null;
 
   /**
+   * @param {object} which  a Work chat, `{conv}`, or a Chat (ChatRef)
    * @param {Function} release  takes the watch out of its connection's, when
    *   the chat's removal ends it
    */
-  constructor(conn, S, conv, { sent, stateKey }, release) {
+  constructor(conn, S, which, { sent, stateKey }, release) {
     this.S = S;
-    this.conv = conv;
+    this.chatId = which.uid ?? null;
     this.sent = sent;
     this.stateKey = stateKey;
+    this.state = JSON.parse(stateKey);
     this.release = release;
     this.outbox = new Outbox(conn);
-    this.off = conv.subscribe(change => this.#onChange(change));
+    this.#follow(which.conv ?? null, which.saved ?? null);
     chatWatches.add(this);
   }
 
   end() {
     this.ended = true;
     chatWatches.delete(this);
-    this.off();
+    this.off?.();
+    this.off = null;
+    clearTimeout(this.pageTimer);
+    clearTimeout(this.stateTimer);
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
     }
     this.timers.clear();
   }
 
+  #follow(conv, saved) {
+    this.off?.();
+    this.conv = conv;
+    this.saved = saved;
+    this.off = conv ? conv.subscribe(change => this.#onChange(change)) : null;
+  }
+
   #send(params) {
-    this.outbox.send({ event: "hub.chat", params: { taskId: this.conv.uid, ...params } });
+    const which = this.chatId === null ? { taskId: this.conv.uid } : { chatId: this.chatId };
+    this.outbox.send({ event: "hub.chat", params: { ...which, ...params } });
+  }
+
+  #message(m) {
+    return hubMessage(this.S, m, this.chatId !== null);
+  }
+
+  #stateNow() {
+    return this.chatId === null ? chatState(this.S, this.conv) : chatIdState(this.S, { uid: this.chatId, conv: this.conv, saved: this.saved });
   }
 
   #onChange(change) {
     if (this.ended) {
       return;
     }
+    const A = this.S.AgentService;
     switch (change.type) {
       case "add":
         this.#added(change.message);
+        // A Chat's first question names it, and its last one's page is its page.
+        if (this.chatId !== null) {
+          this.#state();
+        }
         break;
       case "update":
         this.#updated(change.message);
@@ -818,19 +1147,29 @@ class ChatWatch {
       case "truncate":
         // An edit (Conversation.truncate) or a thought or steer dropped (drop).
         this.#removed(change.dropped ?? []);
+        if (this.chatId !== null) {
+          this.#state();
+        }
         break;
       case "reset":
-        // The sidebar takes a removed chat out of its tasks, then resets it
-        // (removeTask, pruneTasks, then forget): the watch ends with a last
-        // state event that says so. Any other reset is a chat that starts
-        // over, which a Work chat with messages doesn't (its agent is
-        // locked), and its messages go as any others.
-        if (this.S.AgentService.tasks.get(this.conv.uid) !== this.conv) {
-          this.#send({ change: "state", ...chatState(this.S, this.conv), removed: true });
-          this.end();
-          this.release();
+        // The sidebar takes a removed Work chat out of its tasks, then resets
+        // it (removeTask, pruneTasks, then forget). A tab's letting go of a
+        // Chat (a closed tab, a New chat) comes first, as letGo (noted), so a
+        // Chat's tab that loses it here is a clearing's (clearChat), which
+        // took the saved one too. The watch ends with a last state event that
+        // says so.
+        if (this.chatId === null ? A.tasks.get(this.conv.uid) !== this.conv : A.liveChats.get(this.chatId) !== this.conv) {
+          const saved = this.chatId === null ? null : A.savedChats.get(this.chatId);
+          if (saved) {
+            this.#rebase(null, saved);
+          } else {
+            this.#gone();
+          }
           break;
         }
+        // Any other reset is a chat that starts over under the same id: a
+        // Work chat with messages doesn't (its agent is locked), and a Chat
+        // keeps its uid only with none. Its messages go as any others.
         this.#removed([...this.sent.keys()]);
         this.#state();
         break;
@@ -838,13 +1177,142 @@ class ChatWatch {
       case "busy":
       case "queue":
       case "zen":
+      case "offer":
         this.#state();
         break;
     }
   }
 
+  /**
+   * A note of the sidebar's for a Chat's watch (AgentService.subscribeChanges,
+   * after carryIds): its tab let go of it, a tab shows it again, its tab's
+   * page or its title changed, or saved chats went.
+   */
+  noted(conv, change) {
+    if (this.ended || this.chatId === null) {
+      return;
+    }
+    const A = this.S.AgentService;
+    switch (change.type) {
+      case "letGo":
+        if (change.uid === this.chatId && conv === this.conv) {
+          if (change.saved) {
+            this.#rebase(null, change.saved);
+          } else {
+            this.#gone();
+          }
+        }
+        break;
+      case "shown":
+        if (conv.uid === this.chatId && conv !== this.conv && A.liveChats.get(this.chatId) === conv) {
+          this.#rebase(conv, null);
+        }
+        break;
+      case "page":
+        if (conv === this.conv) {
+          this.#pageState();
+        }
+        break;
+      case "title":
+        if (conv === this.conv) {
+          this.#state();
+        }
+        break;
+      case "chats":
+        // A clearing or the chats file's prune: the saved one may have gone.
+        if (!this.conv && !A.savedChats.has(this.chatId)) {
+          this.#gone();
+        }
+        break;
+    }
+  }
+
+  /** The chat went (removed, or let go by the sidebar): a last state event says so, and the watch ends with it. */
+  #gone() {
+    // A Work chat's as it is now, a Chat's as the client last had it.
+    const state = this.chatId === null ? chatState(this.S, this.conv) : this.state;
+    this.#send({ change: "state", ...state, removed: true });
+    this.end();
+    this.release();
+  }
+
+  /**
+   * A Chat moves: from its tab to the chats file (`saved`), or into a tab
+   * (`conv`). Its messages are the same, in the other form, with the ids
+   * the client has (carryIds): what changed with the form goes as updates,
+   * such as an answer that was still coming, now stopped.
+   */
+  #rebase(conv, saved) {
+    // Due updates were of the messages that leave.
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+    this.updated.clear();
+    const had = new Map([...this.sent.values()].map(out => [out.id, out]));
+    this.#follow(conv, saved);
+    const list = conv ? conv.messages : saved.messages;
+    const sent = new Map();
+    for (const m of list) {
+      const id = messageIds.get(m);
+      if (id && had.has(id)) {
+        sent.set(m, had.get(id));
+      }
+    }
+    const kept = new Set([...sent.values()].map(out => out.id));
+    const gone = [...had.keys()].filter(id => !kept.has(id));
+    this.sent = sent;
+    if (gone.length) {
+      this.#send({ change: "remove", ids: gone });
+    }
+    for (const m of list) {
+      const out = this.#message(m);
+      if (!out) {
+        continue;
+      }
+      const before = sent.get(m);
+      if (!before) {
+        sent.set(m, out);
+        this.#send({ change: "add", message: out });
+      } else if (JSON.stringify(before) !== JSON.stringify(out)) {
+        sent.set(m, out);
+        this.#send({ change: "update", message: out });
+      }
+    }
+    // Into a tab: chatForTab tells of it before the window's glue has the
+    // tab hold it, so its tab and page are read once that's done.
+    if (conv) {
+      clearTimeout(this.stateTimer);
+      this.stateTimer = setTimeout(() => {
+        this.stateTimer = null;
+        if (!this.ended) {
+          this.#state();
+        }
+      }, 0);
+    } else {
+      this.#state();
+    }
+  }
+
+  /** The tab went to another page, or its page's title changed: a state event, at most once per ROW_MS, as the page is then. */
+  #pageState() {
+    if (this.pageTimer) {
+      return;
+    }
+    this.pageTimer = setTimeout(
+      () => {
+        this.pageTimer = null;
+        if (!this.ended) {
+          this.pageAt = Date.now();
+          this.#state();
+        }
+      },
+      Math.max(0, this.pageAt + ROW_MS - Date.now())
+    );
+  }
+
   #added(m) {
-    const out = hubMessage(this.S, m);
+    const out = this.#message(m);
     if (out) {
       this.sent.set(m, out);
       this.#send({ change: "add", message: out });
@@ -871,11 +1339,11 @@ class ChatWatch {
   }
 
   #flush(m) {
-    if (this.ended || !this.conv.messages.includes(m)) {
+    if (this.ended || !this.conv?.messages.includes(m)) {
       return;
     }
     const before = this.sent.get(m);
-    const out = hubMessage(this.S, m);
+    const out = this.#message(m);
     if (!out) {
       // Hidden since (a step that turned out to be an ask's).
       if (before) {
@@ -917,12 +1385,13 @@ class ChatWatch {
   }
 
   #state() {
-    const state = chatState(this.S, this.conv);
+    const state = this.#stateNow();
     const key = JSON.stringify(state);
     if (key === this.stateKey) {
       return;
     }
     this.stateKey = key;
+    this.state = state;
     // The updates due go first: the answer's last words and its "done"
     // come before the state event that says the turn ended.
     for (const [m, timer] of [...this.timers]) {
@@ -932,6 +1401,183 @@ class ChatWatch {
     }
     this.#send({ change: "state", ...state });
   }
+}
+
+/** The list watches open, across connections (Hub.watches). */
+const listWatches = new Set();
+
+/**
+ * A connection's watch on the list (hub.list with watch): its rows' changes
+ * as `hub.list` events, from the rows the call answered with, the client's
+ * copy. A row the copy doesn't hold goes in once it's active at or after the
+ * call's `since`: a new conversation, or an older one active again. One the
+ * user removed, or the sidebar let go, goes out. A row's updates go at most
+ * once per ROW_MS, each with the row as it is then: an answer streams many
+ * times a second.
+ */
+class ListWatch {
+  /** key ("work:<taskId>" or "chat:<chatId>") → the row as the client has it, in JSON */
+  rows = new Map();
+  /** key → when its last update went */
+  sentAt = new Map();
+  /** key → the timer of its next look */
+  timers = new Map();
+  ended = false;
+
+  constructor(conn, S, since, rows) {
+    this.S = S;
+    this.since = since;
+    for (const row of rows) {
+      this.rows.set(`${row.kind}:${row.id}`, JSON.stringify(row));
+    }
+    this.outbox = new Outbox(conn);
+    listWatches.add(this);
+  }
+
+  end() {
+    this.ended = true;
+    listWatches.delete(this);
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+  }
+
+  /** A change of the sidebar's (AgentService.subscribeChanges): the rows it may change look again. */
+  noted(conv, change) {
+    if (this.ended) {
+      return;
+    }
+    if (!conv) {
+      // Saved chats went (a clearing, the chats file's prune).
+      for (const key of this.rows.keys()) {
+        if (key.startsWith("chat:")) {
+          this.#look(key);
+        }
+      }
+      return;
+    }
+    if (change.type === "letGo") {
+      this.#look(`chat:${change.uid}`);
+      return;
+    }
+    if (typeof conv.uid !== "string" || !conv.uid || (conv.kind !== "work" && !conv.keep)) {
+      return;
+    }
+    const key = `${conv.kind === "work" ? "work" : "chat"}:${conv.uid}`;
+    // A row the copy doesn't hold that the list can't either: a new task
+    // nothing was sent in yet, a self-check's.
+    const A = this.S.AgentService;
+    if (!this.rows.has(key) && !(conv.kind === "work" ? listedTask(A, conv) : A.liveChats.get(conv.uid) === conv)) {
+      return;
+    }
+    this.#look(key);
+  }
+
+  #look(key) {
+    if (this.timers.has(key)) {
+      return;
+    }
+    const wait = Math.max(0, (this.sentAt.get(key) ?? -Infinity) + ROW_MS - Date.now());
+    this.timers.set(
+      key,
+      setTimeout(() => {
+        this.timers.delete(key);
+        this.#flush(key);
+      }, wait)
+    );
+  }
+
+  #flush(key) {
+    if (this.ended) {
+      return;
+    }
+    const had = this.rows.get(key);
+    const row = rowOf(this.S, key);
+    if (!row) {
+      if (had !== undefined) {
+        this.rows.delete(key);
+        this.sentAt.delete(key);
+        this.outbox.send({ event: "hub.list", params: { change: "remove", kind: key.slice(0, 4), id: key.slice(5) } });
+      }
+      return;
+    }
+    if (had === undefined && row.activeAt < this.since) {
+      return;
+    }
+    const json = JSON.stringify(row);
+    if (json === had) {
+      return;
+    }
+    this.rows.set(key, json);
+    this.sentAt.set(key, Date.now());
+    this.outbox.send({ event: "hub.list", params: { change: "update", row } });
+  }
+}
+
+let offChanges = null;
+
+/**
+ * Hear the sidebar's changes (AgentService.subscribeChanges) from the hub's
+ * first call on the sidebar: a list watch's rows and a Chat watch's moves
+ * come from them, and a Chat's message ids go with it between its tab and
+ * the chats file (carryIds), so a client that reads it again has the same
+ * ids. It costs a call per change, for as long as Zen runs.
+ */
+function listen(S) {
+  offChanges ??= S.AgentService.subscribeChanges((conv, change) => {
+    if (change.type === "letGo" && change.saved) {
+      carryIds(
+        change.messages.filter(m => S.chatMessage(m)),
+        change.saved.messages
+      );
+    } else if (change.type === "shown" && change.saved) {
+      carryIds(change.saved.messages, conv.messages);
+    }
+    for (const watch of [...listWatches]) {
+      watch.noted(conv, change);
+    }
+    for (const watch of [...chatWatches]) {
+      watch.noted(conv, change);
+    }
+  });
+}
+
+/**
+ * The hub's ids of `from`'s messages to the messages of `to` in their
+ * places: the same messages in order, in another form. letGoOfChat saves a
+ * tab's chat with each message the file keeps (chatMessage) in order, and
+ * chatForTab's restoreChat copies each saved one in order.
+ */
+function carryIds(from, to) {
+  if (from.length !== to.length) {
+    return;
+  }
+  for (let i = 0; i < from.length; i++) {
+    const id = messageIds.get(from[i]);
+    if (id && !messageIds.has(to[i])) {
+      messageIds.set(to[i], id);
+    }
+  }
+}
+
+/**
+ * The Chat `chatId` names and the tab that shows it, for hub.reply and
+ * hub.continue: they act only through its tab, whose page a question goes
+ * with, and never in a private window (chatTab).
+ *
+ * @returns {{chat: object, place: {win: Window, tab: Element}}}
+ */
+function chatInTab(A, chatId) {
+  const ref = findChat(A, chatId);
+  if (!ref) {
+    throw notFound({ chatId });
+  }
+  const place = ref.conv && chatTab(ref.conv);
+  if (!place) {
+    throw tabClosed();
+  }
+  return { chat: ref.conv, place };
 }
 
 /** The Work chat that {taskId} or {space} names, for hub.chat and hub.reply. */
@@ -979,6 +1625,23 @@ async function authenticate(ctx, params) {
 }
 
 const handlers = {
+  // {since?, watch?} → {conversations}; with watch, hub.list events
+  async "hub.list"(ctx, params) {
+    const since = sinceOf(params);
+    const watch = watchOf(params);
+    const S = await sidebar();
+    const conversations = listOf(S, since);
+    const st = stateOf(ctx.conn);
+    if (watch && !ctx.conn.closed) {
+      // One per connection: watched again, the new answer is what its events change.
+      st.list?.end();
+      const w = new ListWatch(ctx.conn, S, since, conversations);
+      st.list = w;
+      ctx.after.push(() => w.outbox.open());
+    }
+    return { conversations };
+  },
+
   // {space, width?} → {mimeType, base64, width, height, url, title, at}
   async "hub.peek"(ctx, params) {
     const space = spaceOf(params);
@@ -1027,46 +1690,75 @@ const handlers = {
     return { space, steps };
   },
 
-  // {taskId} or {space}, watch? → {taskId, spaces, title, state, busy, queued, archived, messages}; with watch, hub.chat events
+  // {taskId}, {space} or {chatId}, and watch? → a Work chat: {taskId, spaces,
+  // title, state, busy, queued, archived, messages}; a Chat: {chatId, title,
+  // harness, page, tabPage, tabOpen, busy, queued, offer, messages}; with
+  // watch, hub.chat events
   async "hub.chat"(ctx, params) {
-    const which = oneOf(params);
+    const which = oneOf(params, ["taskId", "space", "chatId"]);
     const watch = watchOf(params);
     const S = await sidebar();
-    const conv = chatOf(ctx.service, S.AgentService, which);
+    const A = S.AgentService;
+    let ref;
+    let key;
+    if (which.chatId !== undefined) {
+      ref = findChat(A, which.chatId);
+      if (!ref) {
+        throw notFound({ chatId: which.chatId });
+      }
+      key = `chat:${ref.uid}`;
+    } else {
+      ref = { conv: chatOf(ctx.service, A, which) };
+      key = `work:${ref.conv.uid}`;
+    }
     const st = stateOf(ctx.conn);
-    if (watch && !st.chats.has(conv.uid)) {
-      // A chat the user removed since frees its place.
-      for (const [uid, w] of st.chats) {
-        if (w.conv.forgotten || S.AgentService.tasks.get(uid) !== w.conv) {
+    if (watch && !st.chats.has(key)) {
+      // A Work chat the user removed since frees its place. A Chat's watch
+      // ends as its chat goes.
+      for (const [k, w] of st.chats) {
+        if (w.chatId === null && (w.conv.forgotten || A.tasks.get(w.conv.uid) !== w.conv)) {
           w.end();
-          st.chats.delete(uid);
+          st.chats.delete(k);
         }
       }
       if (st.chats.size >= WATCHES_MAX) {
         throw tooMany("chats", WATCHES_MAX, `a connection watches at most ${WATCHES_MAX} chats`);
       }
     }
-    const snap = snapshot(S, conv);
+    const snap = ref.conv?.kind === "work" ? snapshot(S, ref.conv) : chatSnapshot(S, ref);
     if (watch && !ctx.conn.closed) {
       // Watched again: the new snapshot is what its events change.
-      st.chats.get(conv.uid)?.end();
-      const w = new ChatWatch(ctx.conn, S, conv, snap, () => {
-        if (st.chats.get(conv.uid) === w) {
-          st.chats.delete(conv.uid);
+      st.chats.get(key)?.end();
+      const w = new ChatWatch(ctx.conn, S, ref, snap, () => {
+        if (st.chats.get(key) === w) {
+          st.chats.delete(key);
         }
       });
-      st.chats.set(conv.uid, w);
+      st.chats.set(key, w);
       ctx.after.push(() => w.outbox.open());
     }
     return snap.result;
   },
 
-  // {taskId, text} → {taskId, queued}
+  // {taskId, text} → {taskId, queued}; {chatId, text} → {chatId, queued}
   async "hub.reply"(ctx, params) {
-    const taskId = taskIdOf(params);
+    const which = oneOf(params, ["taskId", "chatId"]);
     const text = textOf(params);
     const S = await sidebar();
     const A = S.AgentService;
+    if (which.chatId !== undefined) {
+      const { chat, place } = chatInTab(A, which.chatId);
+      if (chat.queue.filter(item => item.source === "phone").length >= PHONE_QUEUED_MAX) {
+        throw tooMany("queued", PHONE_QUEUED_MAX, `${PHONE_QUEUED_MAX} messages from the phone wait in this chat's queue already`);
+      }
+      // As the composer's Enter, through the glue of the chat's tab's
+      // window: at once when the agent is idle, else queued for the turn's
+      // end, and either way with the tab's page as it is when it goes out.
+      // Marked as from the phone; send() gives a Chat's turn no phone rules.
+      const item = place.win.ucAgentSidebar.enqueue(chat, { question: text, source: "phone" });
+      return { chatId: which.chatId, queued: !!item };
+    }
+    const { taskId } = which;
     const conv = chatOf(ctx.service, A, { taskId });
     if (conv.remote) {
       throw invalid("that is a remote task, whose caller sends its messages (sidebar.send): the phone can't");
@@ -1085,6 +1777,25 @@ const handlers = {
     // back. send() puts the phone's rules before the question.
     const item = A.enqueue(conv, { question: text, source: "phone", [S.USER_SEND]: true });
     return { taskId, queued: !!item };
+  },
+
+  // {chatId} → {chatId, taskId}
+  async "hub.continue"(ctx, params) {
+    const chatId = chatIdOf(params);
+    const S = await sidebar();
+    const { chat, place } = chatInTab(S.AgentService, chatId);
+    if (!chat.workOffer) {
+      throw noOffer();
+    }
+    // The offer's press, in the window of the chat's tab, with nothing on
+    // the screen changing (the glue's continueFromPhone): the new task's
+    // first question is marked as from the phone, and its turn hears the
+    // phone's rules, as hub.reply's Work messages do.
+    const task = place.win.ucAgentSidebar.continueFromPhone?.(chat);
+    if (!task) {
+      throw noOffer();
+    }
+    return { chatId, taskId: task.uid };
   },
 
   // {space} → {space, stopped}
@@ -1118,10 +1829,18 @@ const handlers = {
     return { space, stopped: true };
   },
 
-  // {space} or {taskId} → {ok}: false when this connection had no such watch
+  // {space}, {taskId}, {chatId} or {list: true} → {ok}: false when this connection had no such watch
   "hub.unwatch"(ctx, params) {
-    const which = oneOf(params);
+    const which = oneOf(params, ["space", "taskId", "chatId", "list"]);
     const st = stateOf(ctx.conn);
+    if (which.list) {
+      if (!st.list) {
+        return { ok: false };
+      }
+      st.list.end();
+      st.list = null;
+      return { ok: true };
+    }
     if (which.space !== undefined) {
       const outbox = st.spaces.get(which.space);
       if (!outbox) {
@@ -1131,12 +1850,13 @@ const handlers = {
       unwatchSteps(which.space, outbox);
       return { ok: true };
     }
-    const watch = st.chats.get(which.taskId);
+    const key = which.taskId !== undefined ? `work:${which.taskId}` : `chat:${which.chatId}`;
+    const watch = st.chats.get(key);
     if (!watch) {
       return { ok: false };
     }
     watch.end();
-    st.chats.delete(which.taskId);
+    st.chats.delete(key);
     return { ok: true };
   },
 };

@@ -714,6 +714,44 @@
     }
 
     /**
+     * The offer's Continue in Work, pressed on the user's phone (zenius's
+     * hub socket, hub.continue), for chat `chat` of a tab here: the offer
+     * goes, and a new task asks the offer's question and carries the chat,
+     * as the panel's press does (branchIntoWork), on the agent the window's
+     * new task has, which the press's task would run on. Its first question
+     * is marked as from the phone, and its turn hears the phone's rules.
+     *
+     * Nothing on the screen changes: the user may be at the computer, at
+     * another task. So the panel doesn't open, its mode stays, no window or
+     * tab comes forward, and the window's new task stays as it is: the task
+     * is one of its own even when that one is empty, since Work may show it
+     * now. A panel showing the chat goes on showing it, and the chat's
+     * "Continued in Work" note leads to the task. The directory lists the
+     * task, as it lists any new one.
+     *
+     * @param {object} chat
+     * @returns {object|null} the task, or null without the offer
+     */
+    function continueFromPhone(chat) {
+      const offer = chat?.workOffer;
+      // Never in a private window, whose chats the hub can't name anyway.
+      if (!keepChats || !offer || chat.kind === "work") {
+        return null;
+      }
+      // newDraft's test: a new task waiting to be typed into.
+      const waiting = draft && !draft.forgotten && !AgentService.tasks.has(draft.uid) && !draft.messages.length && !draft.busy ? draft : null;
+      const conv = AgentService.createTask({ source: "new", harness: waiting?.harness ?? null });
+      AgentService.dropOffer(chat);
+      const sent = AgentService.continueInWork(conv, chat, { upTo: null, question: offer.question?.text ?? "", source: "phone" });
+      if (!sent) {
+        AgentService.forget(conv);
+        return null;
+      }
+      sent.catch(e => console.error("[agent-sidebar]", e));
+      return conv;
+    }
+
+    /**
      * Start a work chat with a request (AgentSidebar.sys.mjs's startWorkChat:
      * the address bar's '>' row). The sidebar opens on the new task in Work
      * mode, and the user goes on with their page. Resolves to the task's uid
@@ -1204,10 +1242,13 @@
     /** A message the user sent while the agent worked. Enter queues it: a Chat
      * one goes with its tab's page as it is when it goes out, so `page` is a
      * function AgentService calls then. Steer sends it into the running turn,
-     * with the page as it is now. */
-    function enqueue(conv, { question, selection, attachments, handBack = null, [USER_SEND]: userSend = false }) {
+     * with the page as it is now. zenius's hub socket sends the user's
+     * message from their phone here too (`source` "phone", hub.reply): at
+     * once when the agent is idle, as AgentService.enqueue does, else at the
+     * turn's end, with the page of the chat's tab then. */
+    function enqueue(conv, { question, selection, attachments, source = null, handBack = null, [USER_SEND]: userSend = false }) {
       const page = conv.kind === "work" ? null : () => pageOf(tabOf(conv) ?? gBrowser.selectedTab);
-      return AgentService.enqueue(conv, { question, selection, attachments, page, handBack, [USER_SEND]: userSend });
+      return AgentService.enqueue(conv, { question, selection, attachments, page, source, handBack, [USER_SEND]: userSend });
     }
 
     function steer(conv, { question, selection, attachments, handBack = null, [USER_SEND]: userSend = false }) {
@@ -1351,6 +1392,10 @@
       if (event.target === gBrowser.selectedTab) {
         panel?.pageChanged();
       }
+      // Its page's title, which the hub's list and hub.chat give with the page.
+      if (keepChats && event.detail?.changed?.includes("label")) {
+        AgentService.tabPageChanged(conversations.get(event.target));
+      }
     }
 
     // The selected tab went to another page: the Chat header says so.
@@ -1359,6 +1404,20 @@
       onLocationChange(webProgress) {
         if (webProgress?.isTopLevel) {
           panel?.pageChanged();
+        }
+      },
+    };
+
+    // Any tab whose chat is kept went to another page: zenius's hub socket
+    // tells the user's phone which page the chat's tab shows (its tabPage),
+    // and a phone's message goes with that page. AgentService passes it on
+    // from the hub's first call that reaches the sidebar until Zen quits,
+    // and says nothing before.
+    const tabsProgressListener = {
+      onLocationChange(browser, webProgress) {
+        if (keepChats && webProgress?.isTopLevel) {
+          const tab = gBrowser.getTabForBrowser(browser);
+          AgentService.tabPageChanged(tab && conversations.get(tab));
         }
       },
     };
@@ -1436,6 +1495,7 @@
       newTask,
       newChat,
       branchIntoWork,
+      continueFromPhone,
       startWorkChat,
       watch,
       stopWatching,
@@ -1507,6 +1567,14 @@
       chatOfTab(tab) {
         return conversations.get(tab) ?? null;
       },
+      /**
+       * The tab of this window, in any Space, that shows chat `conv`, else
+       * null; null always in a private window, whose chats are never
+       * zenius's hub socket's to read or act on.
+       */
+      tabOfChat(conv) {
+        return keepChats ? tabOf(conv) : null;
+      },
       // Another window's openChat, before it selects a tab here that keeps a
       // chat: an empty chat made for the tab gives way to the kept one.
       rebindTab: rebind,
@@ -1554,5 +1622,7 @@
     listen(window, "zenius-watch", onWatchChanged);
     gBrowser.addProgressListener(progressListener);
     cleanups.push(() => gBrowser.removeProgressListener(progressListener));
+    gBrowser.addTabsProgressListener(tabsProgressListener);
+    cleanups.push(() => gBrowser.removeTabsProgressListener(tabsProgressListener));
   }
 })();

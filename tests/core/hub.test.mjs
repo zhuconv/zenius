@@ -331,22 +331,54 @@ test("after hub.auth, any other method gets ZEN_UNSUPPORTED, the agents' and dev
       ["hub.peek", { space: 1, width: 159 }],
       ["hub.peek", { space: 1, width: 1025 }],
       ["hub.peek", { space: 1, width: 480.5 }],
+      ["hub.list", []],
+      ["hub.list", { since: -1 }],
+      ["hub.list", { since: "1" }],
+      ["hub.list", { watch: "yes" }],
       ["hub.chat", {}],
       ["hub.chat", { taskId: "a", space: 1 }],
       ["hub.chat", { taskId: "" }],
+      ["hub.chat", { chatId: "" }],
+      ["hub.chat", { chatId: 1 }],
+      ["hub.chat", { chatId: "a", taskId: "a" }],
+      ["hub.chat", { chatId: "a", space: 1 }],
+      ["hub.chat", { chatId: "a", watch: "yes" }],
       ["hub.reply", { taskId: "a" }],
       ["hub.reply", { taskId: "a", text: "  \n" }],
       ["hub.reply", { taskId: "a", text: "\u00e9".repeat(4097) }],
+      ["hub.reply", { chatId: "a" }],
+      ["hub.reply", { chatId: "a", text: "  \n" }],
+      ["hub.reply", { chatId: "a", text: "\u00e9".repeat(4097) }],
+      ["hub.reply", { chatId: "a", taskId: "a", text: "hello" }],
+      ["hub.reply", { space: 1, text: "hello" }],
+      ["hub.continue", {}],
+      ["hub.continue", { chatId: "" }],
+      ["hub.continue", { chatId: 1 }],
+      ["hub.continue", { taskId: "a" }],
       ["hub.stop", {}],
+      // A Chat has no Stop, steps or picture from the phone: they take a task's space.
+      ["hub.stop", { chatId: "a" }],
+      ["hub.steps", { chatId: "a" }],
+      ["hub.peek", { chatId: "a" }],
       ["hub.unwatch", {}],
+      ["hub.unwatch", { list: false }],
+      ["hub.unwatch", { list: 1 }],
+      ["hub.unwatch", { list: true, space: 1 }],
+      ["hub.unwatch", { chatId: "" }],
+      ["hub.unwatch", { chatId: "a", taskId: "a" }],
     ];
     for (const [method, params] of invalid) {
       await assert.rejects(c.call(method, params), e => e.code === "ZEN_INVALID_ARGUMENT", `${method} ${JSON.stringify(params)}`);
     }
     for (const [method, params] of [
       ["hub.peek", { space: 1 }],
+      ["hub.list", {}],
+      ["hub.list", { since: 1, watch: true }],
       ["hub.chat", { taskId: "a" }],
+      ["hub.chat", { chatId: "a" }],
       ["hub.reply", { taskId: "a", text: "hello" }],
+      ["hub.reply", { chatId: "a", text: "hello" }],
+      ["hub.continue", { chatId: "a" }],
     ]) {
       await assert.rejects(
         c.call(method, params),
@@ -354,8 +386,10 @@ test("after hub.auth, any other method gets ZEN_UNSUPPORTED, the agents' and dev
         method
       );
     }
-    // The connection stays in after each.
+    // The connection stays in after each, and no list watch began.
     assert.deepEqual(await c.call("hub.unwatch", { space: 1 }), { ok: false });
+    assert.deepEqual(await c.call("hub.unwatch", { list: true }), { ok: false });
+    assert.deepEqual(await c.call("hub.unwatch", { chatId: "a" }), { ok: false });
   } finally {
     c.close();
   }
@@ -469,14 +503,14 @@ test("a connection watches at most 16 tasks' steps (ZEN_HUB_LIMIT), another conn
     await c2.call("hub.steps", { space: spaces[16], watch: true });
     assert.deepEqual(await c.call("hub.unwatch", { space: spaces[0] }), { ok: true });
     await c.call("hub.steps", { space: spaces[16], watch: true });
-    assert.deepEqual(await watches(), { steps: start.steps + 17, chats: start.chats });
+    assert.deepEqual(await watches(), { ...start, steps: start.steps + 17 });
     // Closed, its watches end: c2 still hears its own.
     c.close();
     const end = Date.now() + 5000;
     while ((await watches()).steps !== start.steps + 1 && Date.now() < end) {
       await sleep(50);
     }
-    assert.deepEqual(await watches(), { steps: start.steps + 1, chats: start.chats });
+    assert.deepEqual(await watches(), { ...start, steps: start.steps + 1 });
     const before = c2.frames.length;
     await h.call("pages.new", { space: spaces[16] });
     await c2.next((f, i) => i >= before && f.event === "hub.step" && f.params.space === spaces[16] && f.params.step.outcome !== "running");

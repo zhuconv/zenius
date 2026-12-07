@@ -655,6 +655,36 @@ function errorText(error) {
   return text;
 }
 
+/**
+ * zenius's hub socket (modules/hub.sys.mjs) hears here every conversation's
+ * changes, and a kept chat's moves between its tab and CHATS_FILE, from its
+ * first call that reaches the sidebar until Zen quits
+ * (AgentService.subscribeChanges): its list and chat watches follow them. A
+ * listener of each conversation would miss the chats tabs make later.
+ * Empty, before that call, it costs a size check per change.
+ */
+const changeListeners = new Set();
+
+/**
+ * Tell the change listeners: `conv` and one of its changes (emit's), or a
+ * note of AgentService's own, which emit never sends: `{type: "shown",
+ * saved}` (a tab took a chat: chatForTab), `{type: "letGo", uid, saved,
+ * messages}` (a tab let go of chat `uid`, saved as `saved`, or not saved
+ * without a message: letGoOfChat), `{type: "page"}` (its tab went to
+ * another page, or the page's title changed: tabPageChanged), `{type:
+ * "title"}` (a chat's agent titled its session), and with no conversation
+ * `{type: "chats"}` (saved chats went: a purge, or saveChats' prune).
+ */
+function noteChange(conv, change) {
+  for (const listener of [...changeListeners]) {
+    try {
+      listener(conv, change);
+    } catch (e) {
+      console.error(LOG, e);
+    }
+  }
+}
+
 /** One conversation, shown in a sidebar panel; one ACP session. */
 class Conversation {
   kind = "chat"; // "chat": a tab's chat; "work": a task's (see the file's header)
@@ -769,6 +799,9 @@ class Conversation {
       } catch (e) {
         console.error(LOG, e);
       }
+    }
+    if (changeListeners.size) {
+      noteChange(this, change);
     }
   }
 
@@ -3271,6 +3304,9 @@ function serializeTask(conv) {
     source: conv.source,
     harness: conv.harness,
     createdAt: conv.createdAt,
+    // When its last message came or changed: the hub's list orders and
+    // picks tasks by it, a restart's included.
+    activeAt: conv.activeAt,
     task: conv.task,
     zen: conv.zen
       ? { name: conv.zen.name, id: conv.zen.id, heldBy: conv.zen.heldBy ?? null, ...(conv.zen.accountsLeft?.length ? { accountsLeft: conv.zen.accountsLeft } : {}) }
@@ -3290,9 +3326,10 @@ function serializeTask(conv) {
 
 /**
  * A Chat message as CHATS_FILE keeps it: serializeMessage's, with attached
- * files by their names alone, never a screenshot's thumbnail.
+ * files by their names alone, never a screenshot's thumbnail. The hub
+ * socket bases a Chat's messages on it.
  */
-function chatMessage(m) {
+export function chatMessage(m) {
   const kept = serializeMessage(m);
   if (kept?.role === "user") {
     kept.files = (m.files ?? []).map(file => ({ name: String(file?.name ?? ""), kind: typeof file?.kind === "string" ? file.kind : null }));
@@ -3303,9 +3340,10 @@ function chatMessage(m) {
 /**
  * A tab's chat as CHATS_FILE keeps it: what its panel shows, the page it was
  * last asked about, and its agent's session, to resume. Never the page text
- * the session was sent (conv.sentPages) or attachments.
+ * the session was sent (conv.sentPages) or attachments. The hub socket
+ * reads a chat a tab shows through it, as one saved.
  */
-function serializeChat(conv) {
+export function serializeChat(conv) {
   const last = conv.messages.findLast(m => m.role === "user" && m.page?.url);
   return {
     uid: conv.uid,
@@ -3487,9 +3525,10 @@ function questionAgain(name, conv) {
  * agent's title for the session (`titled`), else by its first question cut
  * short (shortName); its first question (firstAsked) for the tooltip, on
  * one line, its first QUESTION_SHOWN characters; the page of its newest
- * question, and the pages its questions were asked on (chatPages).
+ * question, and the pages its questions were asked on (chatPages). The hub
+ * socket names a chat by it, as the directory does.
  */
-function earlierEntry(chat) {
+export function earlierEntry(chat) {
   const asked = firstAsked(chat);
   const question = oneLine(asked, QUESTION_SHOWN) || "Chat";
   const title = sessionTitleOf(chat.sessionTitle);
@@ -4033,6 +4072,11 @@ export const AgentService = {
         this.saveChatsSoon();
       }
     });
+    // The hub's watch on a saved chat follows it into its tab, its messages
+    // the saved ones' copies in order (restoreChat).
+    if (changeListeners.size) {
+      noteChange(conv, { type: "shown", saved: saved ?? null });
+    }
     return conv;
   },
 
@@ -4072,11 +4116,18 @@ export const AgentService = {
     if (!conv.keep || this.liveChats.get(conv.uid) !== conv) {
       return;
     }
-    if (conv.messages.length) {
-      this.savedChats.set(conv.uid, serializeChat(conv));
+    const saved = conv.messages.length ? serializeChat(conv) : null;
+    if (saved) {
+      this.savedChats.set(conv.uid, saved);
     }
     this.liveChats.delete(conv.uid);
     this.saveChatsSoon();
+    // Before the chat's messages go (reset, then a New chat's uid): the
+    // hub's watch on the chat goes on with the saved one, the ids its
+    // client has the same.
+    if (changeListeners.size) {
+      noteChange(conv, { type: "letGo", uid: conv.uid, saved, messages: conv.messages });
+    }
   },
 
   // An earlier chat is a saved one no tab shows, which the empty Chat view
@@ -4288,7 +4339,12 @@ export const AgentService = {
         this.dropChatFetches(chat);
       }
     }
+    const pruned = kept.length < this.savedChats.size;
     this.savedChats = new Map(kept.map(chat => [chat.uid, chat]));
+    // The hub's list and its watch on a saved chat hear that one went.
+    if (pruned && changeListeners.size) {
+      noteChange(null, { type: "chats" });
+    }
     const path = this.chatsPath();
     const data = { version: CHATS_VERSION, chats: kept };
     this.chatsWrite = this.chatsWrite
@@ -4344,6 +4400,10 @@ export const AgentService = {
         this.dropChatFetches(chat);
       }
     }
+    // The hub's list and its watch on a saved chat hear that one went.
+    if (changeListeners.size) {
+      noteChange(null, { type: "chats" });
+    }
     // The way back's line and the directory's rows and chips go now, not at
     // their next render: a cleared chat's question stayed on the screen (the
     // observe layer).
@@ -4362,6 +4422,29 @@ export const AgentService = {
   subscribeChats(listener) {
     this.chatListeners.add(listener);
     return () => this.chatListeners.delete(listener);
+  },
+
+  /**
+   * listener(conv, change) at every change of every conversation, and at
+   * the notes noteChange lists: zenius's hub socket, from its first call
+   * that reaches the sidebar until Zen quits, whose watches follow them.
+   * Returns the unsubscribe.
+   */
+  subscribeChanges(listener) {
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
+  },
+
+  /**
+   * The tab whose chat `conv` is went to another page, or its page's title
+   * changed (the glue's): the hub's list and its watch on the chat say
+   * which page the tab shows. Only a kept chat's: a private window's is
+   * never the hub's.
+   */
+  tabPageChanged(conv) {
+    if (changeListeners.size && conv?.keep && this.liveChats.get(conv.uid) === conv) {
+      noteChange(conv, { type: "page" });
+    }
   },
 
   /** A tab's chat the user's clearing took: its thread and session go, and the tab has a new, empty chat. */
@@ -4475,10 +4558,14 @@ export const AgentService = {
       }
       return;
     }
-    // A chat a tab keeps: the directory's Recent chats name it (chats).
+    // A chat a tab keeps: the directory's Recent chats name it (chats), and
+    // so do the hub's list and hub.chat.
     if (conv.keep && this.liveChats.get(conv.uid) === conv) {
       this.saveChatsSoon();
       this.tellTaskListeners(conv);
+      if (changeListeners.size) {
+        noteChange(conv, { type: "title" });
+      }
     }
   },
 
@@ -5272,6 +5359,11 @@ export const AgentService = {
     restoreRemote(conv, saved);
     const info = taskInfo(conv);
     conv.task = { ...info, since: info.state === conv.task.state ? conv.task.since : Date.now() };
+    // Not the restart's time: the hub's list would take every task for one
+    // just active. A file from before 0.2.9 has none, so the latest time
+    // it keeps: the last turn's end, or the state's change.
+    const at = value => (Number.isFinite(value) ? value : 0);
+    conv.activeAt = Number.isFinite(saved.activeAt) ? saved.activeAt : Math.max(conv.createdAt, at(saved.lastUsed), at(saved.task?.since));
     return conv;
   },
 
@@ -7445,7 +7537,7 @@ export const AgentService = {
    * that question, which carries it again. `source` says where a question
    * came from ("urlbar": the address bar's '>'; "remote": another of the
    * user's agents, a remote task's; "phone": the user's phone, through
-   * zenius's hub socket, whose turn hears PHONE_NOTE).
+   * zenius's hub socket, whose turn in a Work chat hears PHONE_NOTE).
    */
   async send(conv, { question, selection = "", page = null, attachments = [], replace = null, source = null, carried = null, user: given = null, handBack = null, [USER_SEND]: userSend = false }) {
     if (conv.busy) {
@@ -7594,8 +7686,10 @@ export const AgentService = {
         prompt.push({ type: "text", text: resumeNote(resumed) });
       }
       // A message from the user's phone (zenius's hub socket): the steps
-      // that can't be undone wait for the user at the computer.
-      if (source === "phone") {
+      // that can't be undone wait for the user at the computer. A Work
+      // chat's alone: Chat's agent only reads the page and offers Work, so
+      // none of those steps are its to take.
+      if (source === "phone" && conv.kind === "work") {
         prompt.push({ type: "text", text: PHONE_NOTE });
       }
       prompt.push({ type: "text", text: promptText(question, selection) });
@@ -8549,14 +8643,17 @@ export const AgentService = {
    * the task, unless its tab let go of it; a turn still running there gets
    * it at its end (laterNote), since a row after its words would start the
    * rest of them in a new bubble. Returns the send, or null when the chat
-   * has no question: then nothing goes.
+   * has no question: then nothing goes. `source` "phone" is the offer's
+   * press from the user's phone (zenius's hub socket, hub.continue): the
+   * task's first question is marked so, and its turn hears PHONE_NOTE, as a
+   * Work message from the phone does.
    *
    * @param {Conversation} task
    * @param {Conversation} chat
-   * @param {{upTo?: object|null, question?: string}} [options]  `upTo`: one of the chat's messages
+   * @param {{upTo?: object|null, question?: string, source?: "phone"|null}} [options]  `upTo`: one of the chat's messages
    * @returns {Promise<void>|null}
    */
-  continueInWork(task, chat, { upTo = null, question = "" } = {}) {
+  continueInWork(task, chat, { upTo = null, question = "", source = null } = {}) {
     if (task?.kind !== "work" || chat?.kind === "work" || task.messages.length || task.busy) {
       return null;
     }
@@ -8565,7 +8662,7 @@ export const AgentService = {
       return null;
     }
     const asked = String(question ?? "").trimEnd();
-    const sent = this.send(task, { question: asked ? `${asked}\n${CONTINUE_LINE}` : CONTINUE_LINE, carried });
+    const sent = this.send(task, { question: asked ? `${asked}\n${CONTINUE_LINE}` : CONTINUE_LINE, carried, source });
     if (!chat.keep || this.liveChats.get(chat.uid) === chat) {
       this.laterNote(chat, CONTINUED_NOTE, { task: task.uid });
     }

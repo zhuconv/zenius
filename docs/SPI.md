@@ -575,26 +575,37 @@ copy: the danger is the page itself.
 
 `modules/hub.sys.mjs` serves the hub's socket (PROTOCOL "Hub"). It keeps
 no state of the sidebar's or of the input layer's: it reads theirs, and acts
-only through the calls the panel's Enter and Stop make. A change to what it
-reads keeps the hub in step:
+only through the calls the panel's Enter, Stop and Continue in Work make. A
+change to what it reads keeps the hub in step:
 - The sidebar (`agent-sidebar/AgentService.sys.mjs`), once a window has
-  started it (`AgentService.base`, then `tasksReady`):
+  started it (`AgentService.base`, then `tasksReady` and `chatsReady`):
   - `tasks`, `chatOfSpace(space, source)` and `externalTasks()` find a
     Work chat by its uid or a task's space, and tell another program's
     task from no task.
   - `serializeMessage` (exported for the hub), `taskName`, `conv.task`,
     `conv.busy`, `conv.queue`, `conv.archivedAt`, `zenTasksBy(uid)` and
     `conv.subscribe` (its `add`, `update`, `truncate`, `reset`, `task`,
-    `busy`, `queue` and `zen` changes) give a chat and its changes. The hub
-    adds the live state the file's form leaves out, and leaves out the
-    sidebar's bookkeeping. A `reset` once the chat is out of `tasks` is its
-    removal: `removeTask` and `pruneTasks` take it out before `forget`
-    resets it.
+    `busy`, `queue`, `zen` and `offer` changes) give a chat and its
+    changes. The hub adds the live state the file's form leaves out, and
+    leaves out the sidebar's bookkeeping. A `reset` once the chat is out of
+    `tasks` is its removal: `removeTask` and `pruneTasks` take it out
+    before `forget` resets it.
   - `enqueue(conv, {question, source: "phone", [USER_SEND]: true})` is the
     composer's Enter for `hub.reply`. `send()` puts `PHONE_NOTE`
-    (`remote.sys.mjs`) before such a question, the panel says "from your
-    phone" over it, and an edit or Retry of it is the user's own words
-    (`ownSource`).
+    (`remote.sys.mjs`) before such a question in a Work chat, the panel
+    says "from your phone" over it, and an edit or Retry of it is the
+    user's own words (`ownSource`).
+  - `conv.activeAt`, which the tasks file keeps too, orders `hub.list`.
+  - Chats: `liveChats` (a tab's, by uid, only in a window whose chats are
+    kept) and `savedChats` (the chats file's), read as the file keeps them
+    (`serializeChat`, `chatMessage`, and the directory's name from
+    `earlierEntry`), with `oneLine` for a preview, and `conv.workOffer`.
+    `subscribeChanges(fn)` tells the hub what no chat's own changes do: a
+    tab shows a chat (`shown`), lets go of it (`letGo`, with its saved form
+    and the messages it had, so a watch goes on with the same ids), its
+    tab's page or the agent's title changed (`page`, `title`), and saved
+    chats went (`chats`, with no chat). A `reset` of a Chat no tab holds
+    any more is a clearing's (`clearChat`), which took the saved one too.
   - `cancel(conv)` is the panel's Stop for `hub.stop`, and `remoteActive`
     (`remote.sys.mjs`) says whether a remote task still ran.
   - `zenFrontTab(conv)`, `pageAddress` and `pageTitle`, with
@@ -602,6 +613,13 @@ reads keeps the hub in step:
     `drawPicture(conv, tab, {width, height})` on a stand-in chat
     (`{kind: "work", zen: {id: space}}`), give `hub.peek` the live card's
     picture. The hub encodes the JPEG, with the observe layer's `toBase64`.
+- The glue of the window whose tab shows a Chat (`window.ucAgentSidebar`):
+  `tabOfChat(conv)` finds that tab, never in a private window;
+  `enqueue(conv, {question, source: "phone"})` is that Chat's composer's
+  Enter, with the tab's page as it goes out; and `continueFromPhone(chat)`
+  is the offer's press, with nothing on the screen changing. The glue tells
+  `AgentService.tabPageChanged(conv)` as a tab goes to another page or its
+  title changes.
 - The input layer: `stepsOf(space)` and `onStep(fn)`
   (`input/steps.sys.mjs`), the ring the sidebar reads too.
 - The core: `spaces.feed()` says what is a task, a record's `ownership`,

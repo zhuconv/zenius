@@ -1,12 +1,12 @@
 // A client of the hub's socket (PROTOCOL.md "Hub") for tests: a raw NDJSON
 // connection that sends frames or text, waits for the frames that match or
-// for zenius to close it, and calls methods. tests/core/hub.test.mjs and
-// tests/ux/hub.test.mjs use it.
+// for zenius to close it, and calls methods. tests/core/hub.test.mjs,
+// tests/ux/hub.test.mjs and tests/ux/hub-chats.test.mjs use it.
 import assert from "node:assert/strict";
 import net from "node:net";
 
 /** What hub.auth lets a connection call. */
-export const HUB_METHODS = ["hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.stop", "hub.unwatch"];
+export const HUB_METHODS = ["hub.list", "hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.continue", "hub.stop", "hub.unwatch"];
 
 /**
  * @typedef {object} RawConnection

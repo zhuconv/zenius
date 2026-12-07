@@ -577,7 +577,8 @@ function fillQuestion(el, message) {
     parts.push(div("src", "from the address bar"));
   } else if (message.source === "phone") {
     // The user sent it from their phone, through their own app (zenius's
-    // hub socket): its turn left the steps that can't be undone to them.
+    // hub socket), in Work or in Chat, with the same line: a Work turn left
+    // the steps that can't be undone to them, and Chat's agent only reads.
     parts.push(div("src", "from your phone"));
   } else if (message.source === "remote") {
     // Another of the user's agents sent it (remote tasks): which one.
