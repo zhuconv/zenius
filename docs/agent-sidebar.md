@@ -699,7 +699,8 @@ tests in the same commit.
   "urlbar"` puts "from the address bar" over the request.
 
 `window.ucAgentSidebar`, in each browser window but a popup (a window whose
-toolbar isn't visible, such as a site's sign-in window, has no sidebar):
+toolbar isn't visible, such as a site's sign-in window, has no sidebar) and
+Zen's little window (below):
 
 | Name | What |
 |---|---|
@@ -725,6 +726,38 @@ toolbar isn't visible, such as a site's sign-in window, has no sidebar):
 started a hold is the `source` of zenius's spaceChanged, kept in the task's
 `zen.heldBy`, since zenius gives a hand-off without a reason Ego's default,
 `manual_takeover`.
+
+## Little windows
+
+The panel never shows in Zen's little window (Zen 1.25: a small window for
+opening a link or an address quickly, its root marked `zen-little-window`),
+whatever the window it came from shows, and nothing brings it up there later:
+the user's call. Every way in does nothing there, as Zen's own sidebar
+commands do nothing there:
+
+- The panel is registered there with `visible: false`, so the browser shows
+  it by no way (`SidebarController._canShow`): not from the sidebar state a
+  new window copies from the window that opened it (or, opened from none,
+  the last window's), nor from Ctrl+Alt+Z's toggle or another window's
+  `SidebarController.show`. That state keeps naming the panel, so the window
+  passes it on as it came: to a window opened from it, and as the last window
+  to close, to the next one.
+- ⌘⇧A does nothing, "select, press, ask" included. Zen's own keys on the same
+  keys stay off there, as in any window.
+- The window has no `window.ucAgentSidebar` and isn't registered with
+  `AgentSidebar.sys.mjs`, so, as for a popup, nothing outside it reaches its
+  sidebar: its address bar has no '>' row ('>' input gets the address bar's
+  own results), `startWorkChat(win)` throws "This window has no agent
+  sidebar", and zenius's tasks panel, its notifications and another window's
+  `openChat` open nothing there.
+- It shows no remote task's arrival card. While a little window is in
+  front, the card shows in the most recent window that isn't one, the
+  regular window behind it, as if the little window weren't there; with no
+  little window in front it shows in the front window, as always.
+
+A regular window's panel stays as it is when a little window opens from it.
+The little window's tab, moved into a regular window (Zen's open in a
+Space), shows there as any tab does, with the panel there as usual.
 
 ## The self-check's scenarios
 
@@ -926,7 +959,7 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#live-shot`, `#live-text` | Its picture (a canvas) and its line: `Live on <host>`, `Waiting for you on <host>` (a hand-off), `You have control on <host>` (a Take over), or the host |
 | `#live-src` | A remote task's source over the card's line: `From <label> on <address>` (`From <address>` without a label) (`AgentService.remoteSource(conv)`, from `conv.remote`, each part a first-strong isolate); hidden for any other task. A remote question (`message.source === "remote"`) has the same line as its `.src`, where a '>' question says "from the address bar" and one the user sent from their phone (`"phone"`, zenius's hub socket: PROTOCOL "Hub") says "from your phone". On the card the line heads the card's foot, and in each place the address is a chip (`.addr`, panel.js's `fillSource`; the text is unchanged) |
 | `#remote-end` | Under a remote task's last answer, once it stopped, why (`AgentService.remoteEnd(conv)`, from the observe layer's `conv.remote.final.stopReason`): "Stopped by <address>" (its caller's `sidebar.stop`, the address isolated), "Stopped at its time limit", "Stopped when remote tasks were turned off", "Stopped when Zen quit", or "Stopped" (the user's Stop). The task's state text says the same, on its directory row and in the title's tooltip. Hidden while it runs, when it failed (its error says why), and once the user takes a turn there themselves: an edit of the caller's question is the user's own (no `.src` line), and makes the chat theirs |
-| `#arrival[role=group]`, `#arrival-text`, `#arrival-watch`, `#arrival-stop`, `#arrival-close` | A remote task's arrival, over the composer, when one starts while the panel is open in the front window: "Task from <label> on <address>" (also the group's `aria-label`), with Watch (the task's page if it has one yet, else the task here), Stop (`AgentService.cancel`, as the panel's Stop) and ✕. It takes no focus and moves nothing (I1), and goes after 10 s (`uc.agent-sidebar.arrival-ms`, for tests), though not from under the pointer or the focus. With the sidebar closed, zenius shows the same card over its strip (`#zenius-arrival`, `ZeniusUI.remoteArrival`). Its look: lined up with the question box, Working's purple dot, the text (two lines at most, the address a chip) and ✕ on top, Watch and Stop under them on the right, as the live card's buttons; it slides up as it comes (none with reduced motion) |
+| `#arrival[role=group]`, `#arrival-text`, `#arrival-watch`, `#arrival-stop`, `#arrival-close` | A remote task's arrival, over the composer, when one starts while the panel is open in the front window (with a little window in front, the window behind it: Little windows): "Task from <label> on <address>" (also the group's `aria-label`), with Watch (the task's page if it has one yet, else the task here), Stop (`AgentService.cancel`, as the panel's Stop) and ✕. It takes no focus and moves nothing (I1), and goes after 10 s (`uc.agent-sidebar.arrival-ms`, for tests), though not from under the pointer or the focus. With the sidebar closed, zenius shows the same card over its strip (`#zenius-arrival`, `ZeniusUI.remoteArrival`). Its look: lined up with the question box, Working's purple dot, the text (two lines at most, the address a chip) and ✕ on top, Watch and Stop under them on the right, as the live card's buttons; it slides up as it comes (none with reduced motion) |
 | `#watch`, `#watch-hint`, `#take-over` | Watch, hidden while this window watches the task; in its place then, the hint "⌃Tab back to your tabs" ("Ctrl+Tab" off the Mac), not a button; Take over, shown while the agent has the page, except while zenius reports a Take over refused |
 | `#feedback` (`aria-label` "Problem report") | The problem report card, between `#header` and `#messages`; hidden while no report waits. While it shows, the empty chat's `#empty` gives way |
 | `#feedback` > `#fb-lead`, `#fb-issue-title`, `#fb-issue-body`, `#fb-status`, `#fb-actions` | Where the report would go and what Send or Copy does; the title (a `textarea` kept to one line) and the body, both editable while the report waits for the user and hidden once it's posted or copied; the state's line, `.error` after a failure; the buttons |
@@ -968,7 +1001,8 @@ The address bar: the '>' row is `.urlbarView-row[dynamicType="zeniusAskAgent"]`,
 the first row, from the provider `ZeniusAskAgent`. Find it by these, never
 by the icon, which may change. Input without '>' gets no such row, and the
 address bar searches as usual: since 0.1.8 there's no `ZeniusAskAgentSuggest`
-second row. A test types '>' (the input field's value, then an `input`
+second row. A little window's address bar has no such row either. A test
+types '>' (the input field's value, then an `input`
 event): `gURLBar.search("> …")` reads '>' as Firefox's Actions restrict
 token and shows no row.
 
@@ -982,7 +1016,9 @@ token and shows no row.
   it in each open window, for the SDK's doctor. A property, so the sidebar's
   start loads no zenius module (I4). A start that throws undoes what it did
   before the throw. A popup has no start, so no `zeniusSidebarStart`, and
-  the status lists it as skipped.
+  the status lists it as skipped. A little window's start records itself as
+  any window's does: the sidebar starts there, with its panel hidden and
+  its key bound to nothing.
 - The sidebar panel's title is "Agent".
 
 ## State

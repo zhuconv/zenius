@@ -17,6 +17,8 @@
  *  - Watch: shows a task's tabs in this window, with a pill over the page,
  *    and goes back to the user's tabs on ⌃Tab;
  *  - reads the selection and the page text from the tab when asked.
+ * In Zen's little window none of this shows: the panel is registered there
+ * but never shown, and the shortcut does nothing (LITTLE_WINDOW, below).
  * Prefs: uc.agent-sidebar.shortcut ("accel,shift+A"; Zen's own key for it is
  *        switched off while the script runs),
  *        uc.agent-sidebar.max-page-chars (120000),
@@ -83,6 +85,16 @@
     // Before anything is registered: whatever the start sets up goes when
     // the window does.
     listen(window, "unload", onUnload);
+
+    // Zen's little window (1.25), a small window for opening a link or an
+    // address quickly, never shows the panel, the user's call: there every
+    // way into it does nothing, as Zen's own sidebar commands do nothing
+    // there. Zen marks the window's root before the window loads
+    // (ZenPreloadedScripts.js; ZenLittleWindow.isLittleWindow reads the same
+    // mark), and the mark stays for the window's life: its tab goes to a
+    // regular window as the little window closes. A Zen without little
+    // windows never sets it.
+    const LITTLE_WINDOW = document.documentElement.hasAttribute("zen-little-window");
 
     const PANEL = "viewAgentSidebar";
     const ACTOR = "AgentSidebar";
@@ -504,8 +516,9 @@
     }
 
     // Clearing history takes chats with it: the way back's line and the
-    // directory's rows and chips go at once, not at their next render.
-    if (keepChats) {
+    // directory's rows and chips go at once, not at their next render. A
+    // little window has neither.
+    if (keepChats && !LITTLE_WINDOW) {
       cleanups.push(
         AgentService.subscribeChats(() => {
           panel?.pageChanged();
@@ -739,24 +752,54 @@
     // it's open in this window, else over zenius's strip in Zen's own
     // sidebar, where zenius tells the user a task needs them. It takes no
     // focus, opens nothing and selects nothing (I1), and goes after
-    // ARRIVAL_MS, or when dismissed. Only the front window shows it, and
-    // only for a task that just started.
+    // ARRIVAL_MS, or when dismissed. Only one window shows it, the front
+    // window (arrivalWindow), and only for a task that just started. A
+    // little window shows none, since its Watch shows the task in the window
+    // it's in, in the panel when the task has no page yet: while one is in
+    // front, the window behind it shows the card.
 
     const arrived = new Set(AgentService.tasks.keys());
-    cleanups.push(
-      AgentService.subscribeTasks(conv => {
-        if (!conv || conv.source !== "remote" || arrived.has(conv.uid) || !AgentService.tasks.has(conv.uid)) {
-          return;
-        }
-        arrived.add(conv.uid);
-        if (Date.now() - (conv.createdAt ?? 0) > ARRIVAL_FRESH_MS) {
-          return;
-        }
-        if (Services.wm.getMostRecentWindow("navigator:browser") === window) {
-          showArrival(conv);
-        }
-      })
-    );
+    if (!LITTLE_WINDOW) {
+      cleanups.push(
+        AgentService.subscribeTasks(conv => {
+          if (!conv || conv.source !== "remote" || arrived.has(conv.uid) || !AgentService.tasks.has(conv.uid)) {
+            return;
+          }
+          arrived.add(conv.uid);
+          if (Date.now() - (conv.createdAt ?? 0) > ARRIVAL_FRESH_MS) {
+            return;
+          }
+          if (arrivalWindow() === window) {
+            showArrival(conv);
+          }
+        })
+      );
+    }
+
+    /**
+     * The window that shows a remote task's arrival card: the front browser
+     * window, as it always was, unless that's a little window, which shows
+     * none. Then it's the most recent window that isn't one, the window
+     * behind it, as if the little window weren't there: a popup there shows
+     * none, as a popup in front never has. Zen 1.24 has no little windows,
+     * so there it's always the front window. On 1.25 a little window is a
+     * browser window to the window mediator and to BrowserWindowTracker,
+     * whose orderedWindows lists every browser window on both Zens, most
+     * recent first (minimized ones last). Not getTopWindow(), though on 1.25
+     * it skips little windows: it also skips popups, taskbar tabs and
+     * windows on another virtual desktop, and a popup in front must keep
+     * showing no card.
+     *
+     * @returns {Window|null}
+     */
+    function arrivalWindow() {
+      const front = Services.wm.getMostRecentWindow("navigator:browser");
+      if (!front?.document.documentElement.hasAttribute("zen-little-window")) {
+        return front;
+      }
+      const { BrowserWindowTracker } = ChromeUtils.importESModule("resource:///modules/BrowserWindowTracker.sys.mjs");
+      return BrowserWindowTracker.orderedWindows.find(w => !w.closed && !w.document.documentElement.hasAttribute("zen-little-window")) ?? null;
+    }
 
     function showArrival(conv) {
       const text = remoteSource(conv, "Task from");
@@ -914,6 +957,16 @@
               title: "Agent",
               iconUrl: "chrome://global/skin/icons/highlights.svg",
               hasCustomHeader: true,
+              // In a little window the browser shows it by no way at all
+              // (SidebarController._canShow reads this): not from the
+              // sidebar state a new window copies from the one that opened
+              // it, or the last window's when none did, nor from
+              // Ctrl+Alt+Z's toggle or another window's show. It's
+              // registered there all the same, so that state keeps naming
+              // the panel and the window passes it on as it came: to a
+              // window opened from it, and as the last window to close, to
+              // the next one. Without the panel the browser would drop it.
+              visible: !LITTLE_WINDOW,
             },
             PANEL
           )
@@ -1096,8 +1149,13 @@
      * The shortcut opens and closes the panel. With the panel open, newly
      * selected text on the page goes into the composer instead of closing it,
      * so "select, press, ask" works the same whether the panel is open or not.
+     * In a little window it does nothing, the address bar included: closing
+     * its results closes a little window that is only its address bar.
      */
     async function toggle() {
+      if (LITTLE_WINDOW) {
+        return;
+      }
       // The key may come while the address bar is open (after ⌘T or ⌘L).
       releaseAddressBar();
       const tab = gBrowser.selectedTab;
@@ -1331,6 +1389,22 @@
     /** Takes the sidebar out of the window: everything its start set up. */
     function uninit() {
       end("uninit");
+    }
+
+    // A little window's start ends here (LITTLE_WINDOW), with the panel
+    // registered but never shown and the key bound to nothing. The key still
+    // switches Zen's own keys on the same keys off, as in any window, so
+    // pressing it there does nothing at all. The window gets no
+    // window.ucAgentSidebar and isn't registered in AgentSidebar.sys.mjs:
+    // as for a popup, nothing outside it reaches its sidebar (the address
+    // bar's '>' row, AgentSidebar's startWorkChat, zenius's tasks panel and
+    // notifications, another window's sidebar).
+    if (LITTLE_WINDOW) {
+      registerPanel();
+      installShortcut();
+      // Not in a window the sidebar has left: its keyset went with it.
+      window.delayedStartupPromise?.then(() => setTimeout(() => document.getElementById("agent-sidebar-keys") && disableConflictingKeys(), 1000));
+      return;
     }
 
     window.ucAgentSidebar = {
