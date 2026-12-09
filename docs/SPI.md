@@ -575,26 +575,59 @@ copy: the danger is the page itself.
 
 `modules/hub.sys.mjs` serves the hub's socket (PROTOCOL "Hub"). It keeps
 no state of the sidebar's or of the input layer's: it reads theirs, and acts
-only through the calls the panel's Enter, Stop and Continue in Work make. A
-change to what it reads keeps the hub in step:
+only through the calls the panel's own presses make: Enter, Edit, an ask
+card's Send or Skip, a permission's button, Stop, Continue in Work, and a
+task menu's Rename, Pin and Archive. So AgentService's rules hold with no
+copy of them in the hub. The checks that live in the sidebar's UI, which
+the hub can't call, are mirrored in it, each with a comment at the UI's
+that names its mirror, so a change to one goes to both:
+- `askChecked`: the ask card's `wordsFor`, `askComplete` and pick rule
+  (`panel.js`).
+- `editTarget`: `startEditing`'s and `sendEdit`'s busy and archived checks
+  (`panel.js`).
+- `hub.edit`'s blank words: `sendEdit`'s rule, the composer's default only
+  for a passage or files (`panel.js`).
+- `hub.rename`'s compare: both Rename boxes' `endRename` (`panel.js`,
+  `directory.sys.mjs`).
+- `hub.pin`'s refusals: the row menu's Pin (`directory.sys.mjs`'s
+  `openMenu`).
+
+A change to what it reads keeps the hub in step:
 - The sidebar (`agent-sidebar/AgentService.sys.mjs`), once a window has
   started it (`AgentService.base`, then `tasksReady` and `chatsReady`):
   - `tasks`, `chatOfSpace(space, source)` and `externalTasks()` find a
     Work chat by its uid or a task's space, and tell another program's
     task from no task.
   - `serializeMessage` (exported for the hub), `taskName`, `conv.task`,
-    `conv.busy`, `conv.queue`, `conv.archivedAt`, `zenTasksBy(uid)` and
+    `conv.busy`, `conv.queue`, `conv.archivedAt`, `conv.pinnedAt`,
+    `isCredentialAsk(ask)` (an ask's `credential`), `zenTasksBy(uid)` and
     `conv.subscribe` (its `add`, `update`, `truncate`, `reset`, `task`,
     `busy`, `queue`, `zen` and `offer` changes) give a chat and its
     changes. The hub adds the live state the file's form leaves out, and
     leaves out the sidebar's bookkeeping. A `reset` once the chat is out of
     `tasks` is its removal: `removeTask` and `pruneTasks` take it out
     before `forget` resets it.
-  - `enqueue(conv, {question, source: "phone", [USER_SEND]: true})` is the
-    composer's Enter for `hub.reply`. `send()` puts `PHONE_NOTE`
-    (`remote.sys.mjs`) before such a question in a Work chat, the panel
-    says "from your phone" over it, and an edit or Retry of it is the
-    user's own words (`ownSource`).
+  - `enqueue(conv, {question, source: "phone", attachments, [USER_SEND]:
+    true})` is the composer's Enter for `hub.reply`. `send()` puts
+    `PHONE_NOTE` (`remote.sys.mjs`) before such a question in a Work chat,
+    the panel says "from your phone" over it, and the panel's own edit or
+    Retry of it is the user's own words (`ownSource`).
+  - `editPlan(conv, i)` and `editLossText(plan, work)` give `hub.editLoss`
+    the edit box's line. `send(conv, {question, selection, attachments,
+    replace, source: "phone", carried, [USER_SEND]: true})` is the panel's
+    Edit, then Send, for a Work chat's `hub.edit`, which keeps the phone's
+    source.
+  - `answerAsk(conv, message, answers)` and `answerPermission(conv,
+    message, optionId)` are an ask card's Send or Skip and a permission's
+    button, for `hub.answer` and `hub.permission`.
+  - What `hub.editLoss`, `hub.edit`, `hub.answer` and `hub.permission`
+    read of a message: its `role` and `hidden`; a question's `selection`,
+    `attachments` (the files whose contents the sidebar still holds) and
+    `carried`; an ask's `questions` (`key`, `options[].value`, `multi`,
+    `other`) and `answer`; a permission's `options[].id` and `answer`.
+  - `renameTask`, `pinTask`, `unpinTask`, `canPin` (with `pins.sys.mjs`'s
+    `PIN_CAP`), `archiveTask` and `unarchiveTask` are a task menu's, for
+    `hub.rename`, `hub.pin` and `hub.archive`.
   - `conv.activeAt`, which the tasks file keeps too, orders `hub.list`.
   - Chats: `liveChats` (a tab's, by uid, only in a window whose chats are
     kept) and `savedChats` (the chats file's), read as the file keeps them
@@ -615,18 +648,27 @@ change to what it reads keeps the hub in step:
     picture. The hub encodes the JPEG, with the observe layer's `toBase64`.
 - The glue of the window whose tab shows a Chat (`window.ucAgentSidebar`):
   `tabOfChat(conv)` finds that tab, never in a private window;
-  `enqueue(conv, {question, source: "phone"})` is that Chat's composer's
-  Enter, with the tab's page as it goes out; and `continueFromPhone(chat)`
-  is the offer's press, with nothing on the screen changing. The glue tells
-  `AgentService.tabPageChanged(conv)` as a tab goes to another page or its
-  title changes.
+  `enqueue(conv, {question, source: "phone", attachments})` is that Chat's
+  composer's Enter, with the tab's page as it goes out; `submit(conv,
+  {question, selection, attachments, replace, source: "phone"})` is its
+  panel's Edit, then Send, with the tab's page then; and
+  `continueFromPhone(chat)` is the offer's press, with nothing on the
+  screen changing. The glue tells `AgentService.tabPageChanged(conv)` as a
+  tab goes to another page or its title changes.
+- The glue of that window, or for a Work chat of any window where the
+  sidebar started but a private one: `readAttachment(file)` reads the
+  phone's images as the panel reads an attached image (`attachments.mjs`,
+  in the window's realm), and `defaultQuestion()` is the composer's
+  question for files that come with no words.
 - The input layer: `stepsOf(space)` and `onStep(fn)`
   (`input/steps.sys.mjs`), the ring the sidebar reads too.
 - The core: `spaces.feed()` says what is a task, a record's `ownership`,
   `paused` and `gone` give the picture's refusals, and
   `ZeniusUI.stopByUser(rec)` is the strip's Stop for another program's
   task. `RpcServer`'s `onInvalid` lets the hub end a connection whose first
-  line isn't a JSON object.
+  line isn't a JSON object, and its `maxFrameBytes` and `onTooLong` cap a
+  frame on the hub's socket (`service.sys.mjs`'s `HUB_FRAME_MAX`), before
+  `hub.auth` too, without ever holding a longer one whole.
 
 ## Content modules
 

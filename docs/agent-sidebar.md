@@ -201,6 +201,14 @@ tests in the same commit.
   zenius's feed keeps the task, through a restart, and a new task given its
   id later takes neither (`pins.sys.mjs`, `AgentService.pinTask`,
   `unpinTask`, `labelTask`, `marks`).
+  - The user's phone has a Work task's Pin or Unpin, Rename, and Archive or
+    Unarchive too (zenius's hub socket, `hub.pin`, `hub.rename` and
+    `hub.archive`: PROTOCOL "Hub"), a remote task's included, through the
+    same calls and so with the same rules: no Pin past `PIN_CAP` or for an
+    archived task, and a name left as the task shows it renames nothing.
+    Nothing else on the screen changes: a panel that shows the task shows
+    it archived, where the menu's Archive moves its own window's panel on
+    (`leaveTask`). Why: the user isn't at that window.
 - **The agent's own ask**: Work's agent asks with its own tool, Claude
   Code's AskUserQuestion or Codex's request_user_input, which its adapter
   turns into ACP's `elicitation/create`. The sidebar declares
@@ -239,6 +247,13 @@ tests in the same commit.
   mode only with its feature `default_mode_request_user_input`, which
   Work's process turns on.
   The text rule above stays as the fallback.
+  - The user's phone can answer an open ask too, or Skip it (zenius's hub
+    socket, `hub.answer`: PROTOCOL "Hub"), by the card's rules (a pick or
+    words for every question, one pick unless it's a several-pick, words
+    only where the card has a field) and through `answerAsk`, so the agent
+    and the card get it as from the card. Never an ask for a password or a
+    code (`isCredentialAsk`), Skip included: that one waits for the
+    computer, where the card says where passwords and codes go.
 - **zenius's strip agrees**: the sidebar tells zenius each task's word
   (`ZeniusUI.noteSidebarTask`): working while its turn runs, and needing
   the user for the reasons only the sidebar knows (a permission, a
@@ -316,6 +331,15 @@ tests in the same commit.
     new message instead." The edit goes back to the newest point, or, with
     none, starts a new session. A note where the edit goes says the same,
     since those steps and messages stay on screen.
+  - The user's phone can edit a question too (zenius's hub socket:
+    `hub.editLoss` gives the edit box's line, word for word, and `hub.edit`
+    sends the edit: PROTOCOL "Hub"), never while a turn runs or in an
+    archived task, as the panel's Edit. It keeps the question's passage,
+    files and carried chat as the panel's does, and a Chat's goes with the
+    page its tab shows then. Unlike the panel's, it stays marked as from
+    the phone, so the panel says "from your phone" over it and a Work turn
+    hears the phone's rules, and it gives back a task that had ended as the
+    user's Enter does.
 - **What AgentService keeps holds no panel**, or the panel would leak. An
   object a panel made keeps that panel's whole window, about
   0.9 MB, for as long as anything holds it. So AgentService keeps its own
@@ -735,6 +759,7 @@ Zen's little window (below):
 | `watching` | The uid of the task this window watches, else null, whoever began the watch: the card, the directory, zenius's tasks panel or a notification |
 | `currentTask` | The task Work mode shows |
 | `conversationFor(tab)`, `submit(conv, { question, selection, attachments })` | A tab's chat, and asking in it (the dispatch tests) |
+| `readAttachment(file)` | `file`, one of this window's Files, read as the panel reads one the user attaches (`attachments.mjs`, in this window's realm, which has the image decoder and the canvases it scales and thumbs with). zenius's hub socket reads the phone's images through it (`hub.reply`, `hub.edit`), so they come out as the panel's attached images do |
 | `keepsChats`, `earlierChat()`, `chats(query)`, `openChat(uid, { question })`, `currentChat`, `chatOfTab(tab)`, `rebindTab(tab)` | Whether the window keeps chats (not a private window); the earlier chat the selected tab's empty chat offers back, `{uid, at, question, page, pages}` or null; the chats the directory lists, newest first, all of them or a search's matches (`AgentService.chats`; none where chats aren't kept); bring one to its tab, in any Space, or with `question` (a chip's) to that question's page, resolving to whether a tab shows it now; the uid of the chat the selected tab shows or keeps, in Chat mode; the chat a tab shows, else null (none is made); another window's `openChat` before it selects a tab here: an empty chat made for the tab gives way to the one it keeps |
 | `openLink(url)`, `openChatPage(uid, question)` | A link in an answer: a web page only, in a new tab. A question's page link: that question's page as the chat keeps it (`AgentService.chatPageUrl`, an http(s): or file: URL), selecting the tab already on that very address among those the windows show (each its Space in view), this window's first, never an agent's (`AgentService.isAgentsTab`), else in a new tab; a private window's reads only the chat its panel shows (which has no uid: `null`), among its own tabs. Returns whether there was such a page |
 | `panel.show(conv)`, `panel.compose(conv, { selection })` | The open panel |
@@ -975,7 +1000,7 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#ext-bar[data-ended]` > `#ext-bar-text`, `#ext-stop` | In the question's place, while it runs, where to reply, and Stop task: "Reply to Claude Code in zenius-eval, where it runs. The sidebar can't chat with it." (`replyLine`; "Reply to Claude Code on laptop/t5x." for an hc terminal, "Reply to the agent where it runs." with no source); once it ended, how (`Finished`, `Stopped by you` or `Closed`, then its age), with `data-ended` `finished` (a ✓) or `stopped`/`closed` (a –) |
 | `#live[data-live="true"\|"false"][data-watching="true"\|"false"][data-drawn][data-every]` | The live card, the thread's last child, hidden until the task has a tab. `data-live` is true while the agent works on the page (the red dot); `data-watching` is true while this window watches the card's task; `data-drawn` counts the pictures drawn, and stays put while the card can't be seen; `data-every` is the wait for the next picture in ms, or `kept` after a very slow one. A test counts pictures by `data-drawn`: the card doesn't call drawSnapshot |
 | `#live-shot`, `#live-text` | Its picture (a canvas) and its line: `Live on <host>`, `Waiting for you on <host>` (a hand-off), `You have control on <host>` (a Take over), or the host |
-| `#live-src` | A remote task's source over the card's line: `From <label> on <address>` (`From <address>` without a label) (`AgentService.remoteSource(conv)`, from `conv.remote`, each part a first-strong isolate); hidden for any other task. A remote question (`message.source === "remote"`) has the same line as its `.src`, where a '>' question says "from the address bar" and one the user sent from their phone (`"phone"`, zenius's hub socket: PROTOCOL "Hub") says "from your phone", in a Work chat and in a Chat alike: `hub.reply`'s messages, and the first question of a task `hub.continue` started. Only a Work turn hears the phone's rules (`PHONE_NOTE`): Chat's agent only reads the page and offers Work. On the card the line heads the card's foot, and in each place the address is a chip (`.addr`, panel.js's `fillSource`; the text is unchanged) |
+| `#live-src` | A remote task's source over the card's line: `From <label> on <address>` (`From <address>` without a label) (`AgentService.remoteSource(conv)`, from `conv.remote`, each part a first-strong isolate); hidden for any other task. A remote question (`message.source === "remote"`) has the same line as its `.src`, where a '>' question says "from the address bar" and one the user sent from their phone (`"phone"`, zenius's hub socket: PROTOCOL "Hub") says "from your phone", in a Work chat and in a Chat alike: `hub.reply`'s messages, `hub.edit`'s edits (which keep it, where the panel's own Edit and Retry make a question the user's at the computer: `ownSource`), and the first question of a task `hub.continue` started. Only a Work turn hears the phone's rules (`PHONE_NOTE`): Chat's agent only reads the page and offers Work. On the card the line heads the card's foot, and in each place the address is a chip (`.addr`, panel.js's `fillSource`; the text is unchanged) |
 | `#remote-end` | Under a remote task's last answer, once it stopped, why (`AgentService.remoteEnd(conv)`, from the observe layer's `conv.remote.final.stopReason`): "Stopped by <address>" (its caller's `sidebar.stop`, the address isolated), "Stopped at its time limit", "Stopped when remote tasks were turned off", "Stopped when Zen quit", or "Stopped" (the user's Stop). The task's state text says the same, on its directory row and in the title's tooltip. Hidden while it runs, when it failed (its error says why), and once the user takes a turn there themselves: an edit of the caller's question is the user's own (no `.src` line), and makes the chat theirs |
 | `#arrival[role=group]`, `#arrival-text`, `#arrival-watch`, `#arrival-stop`, `#arrival-close` | A remote task's arrival, over the composer, when one starts while the panel is open in the front window (with a little window in front, the window behind it: Little windows): "Task from <label> on <address>" (also the group's `aria-label`), with Watch (the task's page if it has one yet, else the task here), Stop (`AgentService.cancel`, as the panel's Stop) and ✕. It takes no focus and moves nothing (I1), and goes after 10 s (`uc.agent-sidebar.arrival-ms`, for tests), though not from under the pointer or the focus. With the sidebar closed, zenius shows the same card over its strip (`#zenius-arrival`, `ZeniusUI.remoteArrival`). Its look: lined up with the question box, Working's purple dot, the text (two lines at most, the address a chip) and ✕ on top, Watch and Stop under them on the right, as the live card's buttons; it slides up as it comes (none with reduced motion) |
 | `#watch`, `#watch-hint`, `#take-over` | Watch, hidden while this window watches the task; in its place then, the hint "⌃Tab back to your tabs" ("Ctrl+Tab" off the Mac), not a button; Take over, shown while the agent has the page, except while zenius reports a Take over refused |
@@ -1297,7 +1322,9 @@ config.json is only read.
   other request is refused at once, unseen, by its reject option. The card
   shows the call's title, never the request's own. This rests on the
   pinned adapters' shapes (claude-agent-acp 0.107.0, codex-acp 2.6.0),
-  checked again at each update.
+  checked again at each update. The user's phone can press one of the
+  card's buttons too (zenius's hub socket, `hub.permission`: PROTOCOL
+  "Hub"), through `answerPermission`, as the panel's button does.
 - Its Chat session gets the server started with `--docs-only`, which serves
   `docs` and `offer_work` alone. `docs` is zenius's own text about its
   error codes, URLs, files and limits, read from the installed version and

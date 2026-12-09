@@ -161,7 +161,7 @@ function applied(messages, list) {
 }
 
 const ROW_KEYS = ["activeAt", "busy", "harness", "id", "kind", "queued", "title"];
-const WORK_ROW = [...ROW_KEYS, "archived", "remote", "spaces", "state"].sort();
+const WORK_ROW = [...ROW_KEYS, "archived", "pinned", "pinnedAt", "remote", "spaces", "state"].sort();
 const CHAT_ROW = [...ROW_KEYS, "offer", "page", "tabOpen", "tabPage", "text"].sort();
 const CHAT_STATE = ["at", "busy", "change", "chatId", "offer", "page", "queued", "tabOpen", "tabPage", "title"];
 
@@ -317,6 +317,8 @@ test("hub.list: the sidebar's Work chats and Chats, newest first, each in its ro
       state: expected.task.state,
       spaces: [],
       archived: false,
+      pinned: false,
+      pinnedAt: null,
       remote: false,
     });
     assert.deepEqual(Object.keys(row(ids.one)).sort(), CHAT_ROW);
@@ -808,6 +810,9 @@ test("hub.reply into a Chat: at once when idle with its tab's page then, and whe
         ["hub.chat", { chatId }],
         ["hub.reply", { chatId, text: "hi" }],
         ["hub.continue", { chatId }],
+        ["hub.editLoss", { chatId, id: 1 }],
+        ["hub.edit", { chatId, id: 1, text: "hi" }],
+        ["hub.answer", { chatId, id: 1, answers: null }],
       ]) {
         assert.deepEqual(await refusal(c.call(method, params)), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } }, `${method} ${chatId}`);
       }
@@ -865,6 +870,10 @@ test("a private window's Chat is never listed and can't be named: no uid, absent
       assert.deepEqual(await refusal(c.call("hub.chat", { chatId })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
       assert.deepEqual(await refusal(c.call("hub.reply", { chatId, text: "hi" })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
       assert.deepEqual(await refusal(c.call("hub.continue", { chatId })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
+      // Nor its messages: no edit, no answer from the phone.
+      assert.deepEqual(await refusal(c.call("hub.editLoss", { chatId, id: 1 })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
+      assert.deepEqual(await refusal(c.call("hub.edit", { chatId, id: 1, text: "hi" })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
+      assert.deepEqual(await refusal(c.call("hub.answer", { chatId, id: 1, answers: null })), { code: "ZEN_HUB_NOT_FOUND", data: { chatId } });
     }
   } finally {
     c.close();
@@ -1066,7 +1075,7 @@ test("hub.unwatch {chatId} ends a Chat's watch, and Chats count with Work chats 
   const hubLines = log.split("\n").filter(line => line.includes("(hub socket)"));
   assert.ok(hubLines.length > 0);
   for (const line of hubLines) {
-    assert.match(line, /rpc (?:hub\.[a-z]+|\(unknown method\)) [\d.]+ms [A-Za-z_]+ \(hub socket(?:, before hub\.auth)?\)$/, line);
+    assert.match(line, /rpc (?:hub\.[A-Za-z]+|\(unknown method\)) [\d.]+ms [A-Za-z_]+ \(hub socket(?:, before hub\.auth|, a frame over \d+ bytes)?\)$/, line);
   }
   assert.ok(!log.includes(ids?.chat ?? "no chat"), "no chatId in the log");
   assert.ok(!log.includes(`idle reply ${run}`), "no reply's text in the log");

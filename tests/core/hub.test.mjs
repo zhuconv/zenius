@@ -366,6 +366,51 @@ test("after hub.auth, any other method gets ZEN_UNSUPPORTED, the agents' and dev
       ["hub.unwatch", { list: true, space: 1 }],
       ["hub.unwatch", { chatId: "" }],
       ["hub.unwatch", { chatId: "a", taskId: "a" }],
+      // A message's id is a positive integer, as hub.chat gives it.
+      ["hub.editLoss", { taskId: "a" }],
+      ["hub.editLoss", { taskId: "a", id: 0 }],
+      ["hub.editLoss", { taskId: "a", id: 1.5 }],
+      ["hub.editLoss", { taskId: "a", id: "1" }],
+      ["hub.editLoss", { chatId: "a", taskId: "a", id: 1 }],
+      ["hub.editLoss", { space: 1, id: 1 }],
+      ["hub.edit", { taskId: "a", text: "hello" }],
+      ["hub.edit", { taskId: "a", id: 1, text: 5 }],
+      ["hub.edit", { taskId: "a", id: 1, text: "\u00e9".repeat(4097) }],
+      ["hub.edit", { chatId: "a", id: 1, text: [] }],
+      ["hub.edit", { taskId: "a", id: 1, images: "photo" }],
+      ["hub.edit", { taskId: "a", id: 1, images: [null] }],
+      ["hub.edit", { taskId: "a", id: 1, images: [{ mimeType: 1, base64: "" }] }],
+      ["hub.edit", { taskId: "a", id: 1, images: [{ mimeType: "image/png" }] }],
+      ["hub.edit", { taskId: "a", id: 1, images: [{ mimeType: "image/png", base64: "", name: 5 }] }],
+      ["hub.edit", { taskId: "a", id: 1, images: [{ mimeType: "image/png", base64: "", name: "x".repeat(121) }] }],
+      ["hub.reply", { taskId: "a", text: "hello", images: {} }],
+      ["hub.answer", { taskId: "a", id: 1 }],
+      ["hub.answer", { taskId: "a", id: 1, answers: [] }],
+      ["hub.answer", { taskId: "a", id: 1, answers: "yes" }],
+      ["hub.answer", { taskId: "a", id: 1, answers: { q: null } }],
+      ["hub.answer", { taskId: "a", id: 1, answers: { q: [] } }],
+      ["hub.answer", { taskId: "a", id: 1, answers: { q: { picks: "a" } } }],
+      ["hub.answer", { taskId: "a", id: 1, answers: { q: { text: 1 } } }],
+      ["hub.answer", { taskId: "a", id: 1, answers: { q: { picks: ["a", "a"] } } }],
+      ["hub.answer", { chatId: "a", id: 1, answers: { q: { text: "a".repeat(4097) }, r: { text: "b".repeat(4096) } } }],
+      ["hub.permission", { taskId: "a", id: 1 }],
+      ["hub.permission", { taskId: "a", id: 1, optionId: 1 }],
+      ["hub.permission", { taskId: "a", id: 1, optionId: "" }],
+      // Only a Work chat has a permission.
+      ["hub.permission", { chatId: "a", id: 1, optionId: "allow" }],
+      ["hub.rename", { taskId: "a" }],
+      ["hub.rename", { taskId: "a", name: null }],
+      ["hub.rename", { taskId: "a", name: 5 }],
+      ["hub.rename", { taskId: "a", name: "\u00e9".repeat(4097) }],
+      // A Chat has no task menu from the phone.
+      ["hub.rename", { chatId: "a", name: "x" }],
+      ["hub.pin", { taskId: "a" }],
+      ["hub.pin", { taskId: "a", pinned: "yes" }],
+      ["hub.pin", { taskId: "a", pinned: 1 }],
+      ["hub.pin", { chatId: "a", pinned: true }],
+      ["hub.archive", { taskId: "a" }],
+      ["hub.archive", { taskId: "a", archived: null }],
+      ["hub.archive", { chatId: "a", archived: true }],
     ];
     for (const [method, params] of invalid) {
       await assert.rejects(c.call(method, params), e => e.code === "ZEN_INVALID_ARGUMENT", `${method} ${JSON.stringify(params)}`);
@@ -379,6 +424,16 @@ test("after hub.auth, any other method gets ZEN_UNSUPPORTED, the agents' and dev
       ["hub.reply", { taskId: "a", text: "hello" }],
       ["hub.reply", { chatId: "a", text: "hello" }],
       ["hub.continue", { chatId: "a" }],
+      ["hub.editLoss", { taskId: "a", id: 1 }],
+      ["hub.editLoss", { chatId: "a", id: 1 }],
+      ["hub.edit", { taskId: "a", id: 1, text: "hello" }],
+      ["hub.edit", { chatId: "a", id: 1 }],
+      ["hub.answer", { taskId: "a", id: 1, answers: null }],
+      ["hub.answer", { chatId: "a", id: 1, answers: { q: { picks: ["a"], text: "b" } } }],
+      ["hub.permission", { taskId: "a", id: 1, optionId: "allow" }],
+      ["hub.rename", { taskId: "a", name: "" }],
+      ["hub.pin", { taskId: "a", pinned: false }],
+      ["hub.archive", { taskId: "a", archived: true }],
     ]) {
       await assert.rejects(
         c.call(method, params),
@@ -548,4 +603,148 @@ test("hub.stop: a task the sidebar doesn't drive ends as the strip's Stop ends i
   } finally {
     c.close();
   }
+});
+
+test("hub.reply's and hub.edit's images are checked before anything reads them, and before the sidebar is needed: at most 8 (ZEN_HUB_LIMIT, images), each at most 3.5 MiB once out of base64 (image_bytes), all of them at most 10 MiB (message_bytes); bad base64 is image_unreadable, and a type the phone may not send, or bytes that aren't of their type, image_type; up to each limit, the call goes on to the sidebar", async () => {
+  const key = newKey();
+  writeKey(key);
+  const c = await hub(key);
+  /** An image of `size` bytes that starts with `head`: its first bytes are all zenius reads of it before the sidebar. */
+  const image = (head, size, mimeType) => {
+    const bytes = Buffer.alloc(size);
+    Buffer.from(head).copy(bytes);
+    return { mimeType, base64: bytes.toString("base64") };
+  };
+  const JPEG = [0xff, 0xd8, 0xff, 0xe0];
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const ascii = text => [...Buffer.from(text, "latin1")];
+  const refusal = call =>
+    call.then(
+      () => "ok",
+      e => ({ code: e.code, data: e.data ?? null })
+    );
+  const reason = r => ({ code: "ZEN_INVALID_ARGUMENT", data: { reason: r } });
+  const sidebarNeeded = { code: "ZEN_SIDEBAR_UNAVAILABLE", data: { reason: "no_sidebar" } };
+  const MIB = 1024 * 1024;
+  try {
+    for (const method of ["hub.reply", "hub.edit"]) {
+      // No words: the images make it a question.
+      const call = images => refusal(c.call(method, method === "hub.reply" ? { taskId: "a", images } : { chatId: "a", id: 1, images }));
+      const small = image(JPEG, 100, "image/jpeg");
+      assert.deepEqual(await call(Array(9).fill(small)), { code: "ZEN_HUB_LIMIT", data: { limit: "images", max: 8 } }, method);
+      assert.deepEqual(await call(Array(8).fill(small)), sidebarNeeded, method);
+      assert.deepEqual(await call([image(JPEG, 3.5 * MIB + 1, "image/jpeg")]), { code: "ZEN_HUB_LIMIT", data: { limit: "image_bytes", max: 3670016 } }, method);
+      const most = image(PNG, 3.5 * MIB, "image/png");
+      assert.deepEqual(await call([most, most, image(PNG, 3 * MIB + 1, "image/png")]), { code: "ZEN_HUB_LIMIT", data: { limit: "message_bytes", max: 10485760 } }, method);
+      assert.deepEqual(await call([most, most, image(PNG, 3 * MIB, "image/png")]), sidebarNeeded, method);
+      assert.deepEqual(await call([{ mimeType: "image/jpeg", base64: "not base64!" }]), reason("image_unreadable"), method);
+      for (const [why, bad] of [
+        ["another type", image(ascii("BM"), 64, "image/bmp")],
+        ["svg", { mimeType: "image/svg+xml", base64: Buffer.from("<svg/>").toString("base64") }],
+        ["a JPEG called a PNG", image(JPEG, 64, "image/png")],
+        ["not a GIF's version", image(ascii("GIF88a"), 64, "image/gif")],
+        ["a RIFF that isn't WebP", image([...ascii("RIFF"), 0, 0, 0, 0, ...ascii("WAVE")], 64, "image/webp")],
+        ["no bytes", { mimeType: "image/png", base64: "" }],
+      ]) {
+        assert.deepEqual(await call([small, bad]), reason("image_type"), `${method}: ${why}`);
+      }
+      for (const good of [
+        image(ascii("GIF87a"), 64, "image/gif"),
+        image(ascii("GIF89a"), 64, "image/gif"),
+        image([...ascii("RIFF"), 1, 2, 3, 4, ...ascii("WEBP")], 64, "image/webp"),
+        { ...small, name: "x".repeat(120) },
+      ]) {
+        assert.deepEqual(await call([good]), sidebarNeeded, `${method}: ${good.mimeType}`);
+      }
+    }
+    // A reply with images may have no words; with neither, its text is malformed.
+    assert.deepEqual(await refusal(c.call("hub.reply", { chatId: "a", text: "  ", images: [] })), { code: "ZEN_INVALID_ARGUMENT", data: null });
+  } finally {
+    c.close();
+  }
+});
+
+/** The hub socket's cap on a frame (service.sys.mjs's HUB_FRAME_MAX): 16 MiB, its newline included. */
+const FRAME_MAX = 16 * 1024 * 1024;
+
+/** `frame` as one line of exactly `bytes` bytes, its newline included: its params padded with `char`. */
+function sized(frame, bytes, char = "x") {
+  const line = pad => `${JSON.stringify({ ...frame, params: { ...frame.params, pad } })}\n`;
+  const room = bytes - Buffer.byteLength(line(""));
+  const width = Buffer.byteLength(char);
+  assert.ok(room >= 0 && room % width === 0, `${room} bytes of padding in characters of ${width}`);
+  const out = line(char.repeat(room / width));
+  assert.equal(Buffer.byteLength(out), bytes);
+  return out;
+}
+
+test("a frame on the hub's socket is at most 16 MiB, its newline included, from the first one on: a longer one gets ZEN_HUB_LIMIT (data.limit 'frame', data.max) with id null as soon as zenius has read past the cap, and the connection closes; one of exactly 16 MiB runs, before hub.auth and after, and the connection goes on; the cap counts bytes, not characters; the agents' socket has none", async () => {
+  const key = newKey();
+  writeKey(key);
+  const limit = { code: "ZEN_HUB_LIMIT", data: { limit: "frame", max: FRAME_MAX } };
+  const errorOf = f => ({ code: f.error.code, data: f.error.data });
+  const open = async () => {
+    const c = await rawConnect(socket);
+    await c.next(f => f.event === "hello");
+    return c;
+  };
+  // Up to the cap: hub.auth itself, then a call, and the connection goes on.
+  let c = await open();
+  try {
+    c.write(sized({ id: 1, method: "hub.auth", params: { key } }, FRAME_MAX));
+    assert.deepEqual((await c.next(f => f.id === 1, 60000)).result, { ok: true, methods: METHODS });
+    c.write(sized({ id: 2, method: "hub.unwatch", params: { space: 1 } }, FRAME_MAX));
+    assert.deepEqual((await c.next(f => f.id === 2, 60000)).result, { ok: false });
+    assert.deepEqual(await c.call("hub.unwatch", { list: true }), { ok: false });
+    // One byte more: the error, with no id, and the close.
+    c.write(sized({ id: 3, method: "hub.unwatch", params: { space: 1 } }, FRAME_MAX + 1));
+    const refused = await c.next(f => f.error, 60000);
+    assert.deepEqual(errorOf(refused), limit);
+    assert.equal(refused.id, null);
+    assert.equal(await c.closed(), true);
+    assert.equal(c.frames.some(f => f.id === 3), false);
+  } finally {
+    c.close();
+  }
+  // Before hub.auth: a hub.auth a byte too long, with the right key, never runs.
+  c = await open();
+  try {
+    c.write(sized({ id: 1, method: "hub.auth", params: { key } }, FRAME_MAX + 1));
+    assert.deepEqual(errorOf(await c.next(f => f.error, 60000)), limit);
+    assert.equal(await c.closed(), true);
+    assert.equal(c.frames.some(f => f.id === 1), false);
+  } finally {
+    c.close();
+  }
+  // A line that reaches the cap with no newline yet can't fit its newline:
+  // refused then, before it ends, so zenius never holds it whole.
+  c = await open();
+  try {
+    c.write(`{"id": 1, "method": "hub.auth", "params": {"key": "${"x".repeat(FRAME_MAX)}`);
+    assert.deepEqual(errorOf(await c.next(f => f.error, 60000)), limit);
+    assert.equal(await c.closed(), true);
+  } finally {
+    c.close();
+  }
+  // Bytes, not characters: fewer than 16 Mi characters, each of two bytes,
+  // more than 16 MiB.
+  const wide = String.fromCodePoint(0xe9);
+  const frame = { id: 1, method: "hub.auth", params: { key } };
+  const bare = Buffer.byteLength(`${JSON.stringify({ ...frame, params: { key, pad: "" } })}\n`);
+  const over = bare + 2 * Math.ceil((FRAME_MAX + 1 - bare) / 2);
+  const line = sized(frame, over, wide);
+  assert.ok(line.length < FRAME_MAX && over > FRAME_MAX);
+  c = await open();
+  try {
+    c.write(line);
+    assert.deepEqual(errorOf(await c.next(f => f.error, 60000)), limit);
+    assert.equal(await c.closed(), true);
+  } finally {
+    c.close();
+  }
+  // The log has each, with no method and no params.
+  assert.equal(zenLog().split(`rpc (unknown method) 0.0ms ZEN_HUB_LIMIT (hub socket, a frame over ${FRAME_MAX} bytes)`).length - 1, 4);
+  assert.equal(zenLog().includes("x".repeat(64)), false);
+  // The agents' socket takes a longer frame: the cap is the hub's alone.
+  assert.equal(await h.chrome("return arg.length;", "y".repeat(FRAME_MAX + 10)), FRAME_MAX + 10);
 });

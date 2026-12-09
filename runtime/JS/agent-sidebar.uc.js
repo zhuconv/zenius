@@ -1559,6 +1559,19 @@
         const chinese = /^zh(-|$)/i.test(Services.locale.appLocaleAsBCP47);
         return chinese ? "解释一下这段内容。" : "Explain this.";
       },
+      /**
+       * `file` read as the panel reads one the user attaches
+       * (attachments.mjs), in this window's realm, which has the image
+       * decoder and the canvases it scales and thumbs with: zenius's hub
+       * socket reads the phone's images here (hub.reply, hub.edit), so they
+       * come out as the panel's do. The module loads at the first.
+       *
+       * @param {File} file  one of this window's
+       */
+      readAttachment(file) {
+        const { readAttachment } = ChromeUtils.importESModule(BASE + "attachments.mjs", { global: "current" });
+        return readAttachment(file, { maxChars: Services.prefs.getIntPref(PREF_MAX_CHARS, 120000) });
+      },
       get panel() {
         return panel;
       },

@@ -324,6 +324,7 @@ export class Directory {
     }
     this.menuTask = uid;
     const { pin, rename, archive } = this.menuItems;
+    // Mirrored for the phone's Pin in hub.sys.mjs's hub.pin: change both.
     const full = !conv.pinnedAt && !AgentService.canPin(this.scope);
     pin.hidden = !!conv.archivedAt;
     pin.setAttribute("label", conv.pinnedAt ? "Unpin" : "Pin");
@@ -429,6 +430,7 @@ export class Directory {
       return;
     }
     this.renaming = null;
+    // Mirrored for the phone's Rename in hub.sys.mjs's hub.rename: change both.
     const conv = keep && edit.field.value !== edit.start ? AgentService.taskByUid(edit.uid, this.scope) : null;
     if (conv?.external) {
       AgentService.labelTask(conv, edit.field.value);

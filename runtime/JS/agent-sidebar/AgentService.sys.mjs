@@ -1204,9 +1204,10 @@ export function handBackChatNote(back, agent) {
 
 /**
  * The mark of a message the user sent by their own press in the composer
- * (Enter, Send or Steer). A Symbol, so no RPC call's params can carry it:
- * only such a message gives back a Work chat's task that had ended
- * (AgentService.resumeFinished).
+ * (Enter, Send or Steer), or from their phone through the user's hub: the
+ * hub's hub.reply and hub.edit (zenius/modules/hub.sys.mjs) set it. A
+ * Symbol, so no RPC call's params can carry it: only such a message gives
+ * back a Work chat's task that had ended (AgentService.resumeFinished).
  */
 export const USER_SEND = Symbol("the user's own send");
 

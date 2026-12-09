@@ -5,8 +5,24 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 
-/** What hub.auth lets a connection call. */
-export const HUB_METHODS = ["hub.list", "hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.continue", "hub.stop", "hub.unwatch"];
+/** What hub.auth lets a connection call: 0.2.11 added hub.editLoss and the six after it. */
+export const HUB_METHODS = [
+  "hub.list",
+  "hub.peek",
+  "hub.steps",
+  "hub.chat",
+  "hub.reply",
+  "hub.continue",
+  "hub.stop",
+  "hub.unwatch",
+  "hub.editLoss",
+  "hub.edit",
+  "hub.answer",
+  "hub.permission",
+  "hub.rename",
+  "hub.pin",
+  "hub.archive",
+];
 
 /**
  * @typedef {object} RawConnection

@@ -690,6 +690,7 @@ function answersAtOnce(message) {
 
 /** Whether `q` takes words at all: its "other" field, or a question of words only. */
 function wordsFor(q) {
+  // Mirrored for the phone's answers in hub.sys.mjs's askChecked: change both.
   return !!q.other || !q.options.length;
 }
 
@@ -709,6 +710,7 @@ function isAnswered(held) {
 
 /** Every question has a pick or words: Send may go. */
 function askComplete(message) {
+  // Mirrored for the phone's answers in hub.sys.mjs's askChecked: change both.
   const held = heldFor(message);
   return message.questions.every(q => isAnswered(held.get(q.key)));
 }
@@ -838,6 +840,7 @@ function fillAsk(el, message) {
             return;
           }
           const mine = held.get(q.key);
+          // Mirrored for the phone's answers in hub.sys.mjs's askChecked: change both.
           mine.picks = !q.multi
             ? [option.value]
             : mine.picks.includes(option.value)
@@ -2405,6 +2408,7 @@ function endRename({ keep = false, render = true } = {}) {
     return;
   }
   renaming = null;
+  // Mirrored for the phone's Rename in hub.sys.mjs's hub.rename: change both.
   if (keep && edit.field.value !== edit.start) {
     AgentService.renameTask(edit.conv, edit.field.value);
   }
@@ -3124,6 +3128,7 @@ els.arrivalClose.addEventListener("click", hideArrival);
  * forgets, before the edit goes (AgentService.editPlan). */
 function startEditing(el) {
   const message = messageOf.get(el);
+  // Mirrored for the phone's edit in hub.sys.mjs's editTarget: change both.
   if (!conv || conv.busy || conv.archivedAt || !message) {
     return;
   }
@@ -3206,10 +3211,12 @@ function ownSource(source) {
 
 function sendEdit(text) {
   const message = editing?.message;
+  // Mirrored for the phone's edit in hub.sys.mjs's editTarget: change both.
   if (!message || !conv || conv.busy || conv.archivedAt) {
     return;
   }
   const attachments = message.attachments ?? [];
+  // Mirrored for the phone's blank words in hub.sys.mjs's hub.edit: change both.
   const question = text.trim() || (message.selection || attachments.length ? glue.defaultQuestion() : "");
   if (!question) {
     return;

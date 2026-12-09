@@ -139,6 +139,12 @@ const STATS_WINDOW = 512;
 const RECENT_CALLS = 20;
 const FEEDBACK_MODULE = "chrome://userscripts/content/zenius/modules/feedback.sys.mjs";
 const HUB_MODULE = "chrome://userscripts/content/zenius/modules/hub.sys.mjs";
+/**
+ * The most bytes a frame on the hub's socket takes, its newline included
+ * (PROTOCOL.md "Hub"): the phone's images within hub.sys.mjs's limits fit in
+ * one. Here, not in that module, so the socket's start loads none of it (I4).
+ */
+const HUB_FRAME_MAX = 16 * 1024 * 1024;
 const NO_FEEDBACK = Object.freeze({ pending: () => null, cooldown: () => null });
 /** zenius doctor's calls, which a report's list of calls leaves out (#noteCall). */
 const STATUS_READS = new Set(["browser.version", "browser.health", "browser.methods"]);
@@ -559,6 +565,10 @@ class Service {
         hello: () => this.#hello(),
         onFrame: (conn, frame) => this.#hub().onFrame(this, conn, frame),
         onInvalid: conn => this.#hub().onInvalid(conn),
+        // From a connection's first frame on, hub.auth's too: a client with
+        // no key yet can't have zenius hold a line as long as it likes.
+        maxFrameBytes: HUB_FRAME_MAX,
+        onTooLong: (conn, max) => this.#hub().tooLong(conn, max),
         // A connection that sent nothing never loaded the module.
         onClose: conn => (Cu.isESModuleLoaded(HUB_MODULE) ? this.#hub().closed(conn) : undefined),
       });

@@ -1521,12 +1521,26 @@ or prints it.
 | `hub.list` | `{since?, watch?}` | `{conversations}`; with `watch`, `hub.list` events |
 | `hub.peek` | `{space, width?}` | `{mimeType, base64, width, height, url, title, at}` |
 | `hub.steps` | `{space, watch?}` | `{space, steps}`; with `watch`, `hub.step` events |
-| `hub.chat` | `{taskId}`, `{space}` or `{chatId}`, and `watch?` | a Work chat: `{taskId, spaces, title, state, busy, queued, archived, messages}`; a Chat: `{chatId, title, harness, page, tabPage, tabOpen, busy, queued, offer, messages}`; with `watch`, `hub.chat` events |
-| `hub.reply` | `{taskId, text}` or `{chatId, text}` | `{taskId, queued}` or `{chatId, queued}` |
+| `hub.chat` | `{taskId}`, `{space}` or `{chatId}`, and `watch?` | a Work chat: `{taskId, spaces, title, state, busy, queued, archived, pinned, pinnedAt, messages}`; a Chat: `{chatId, title, harness, page, tabPage, tabOpen, busy, queued, offer, messages}`; with `watch`, `hub.chat` events |
+| `hub.reply` | `{taskId, text?, images?}` or `{chatId, text?, images?}` | `{taskId, queued}` or `{chatId, queued}` |
+| `hub.editLoss` | `{taskId, id}` or `{chatId, id}` | `{taskId, id, loss}` or `{chatId, id, loss}` |
+| `hub.edit` | `{taskId, id, text?, images?}` or `{chatId, id, text?, images?}` | `{taskId}` or `{chatId}` |
+| `hub.answer` | `{taskId, id, answers}` or `{chatId, id, answers}` | `{taskId}` or `{chatId}` |
+| `hub.permission` | `{taskId, id, optionId}` | `{taskId}` |
 | `hub.continue` | `{chatId}` | `{chatId, taskId}` |
 | `hub.stop` | `{space}` | `{space, stopped}` |
+| `hub.rename` | `{taskId, name}` | `{taskId, title}` |
+| `hub.pin` | `{taskId, pinned}` | `{taskId, pinned}` |
+| `hub.archive` | `{taskId, archived}` | `{taskId, archived}` |
 | `hub.unwatch` | `{space}`, `{taskId}`, `{chatId}` or `{list: true}` | `{ok}`: false when this connection had no such watch |
 
+- A frame is at most 16777216 bytes (16 MiB), its line with its newline,
+  from the first one on, `hub.auth`'s too: a client that holds no key yet
+  can't have zenius hold a line as long as it likes. A longer one gets
+  `ZEN_HUB_LIMIT`, with `data.limit: "frame"` and `data.max`, and `id` null,
+  as soon as zenius has read past the cap: none of it runs, zenius never
+  holds it whole, and it closes the connection once the error is out. The
+  images below fit in one frame within their limits.
 - The first frame must be `hub.auth` with the key, which zenius compares in
   constant time. Anything else first gets `ZEN_HUB_UNAUTHORIZED`: a line that
   isn't a JSON object gets it after the usual `ZEN_INVALID_ARGUMENT`, both
@@ -1539,7 +1553,11 @@ or prints it.
   `dev.*`, and `hub.auth` again, whose key zenius doesn't read. A line that
   isn't a JSON object gets the usual `ZEN_INVALID_ARGUMENT`, and the
   connection stays too. zenius's log gets each call's method, time and
-  outcome, never its params.
+  outcome, never its params, an image's bytes among them.
+- `hub.auth`'s `methods` lists the methods below, so a hub knows what this
+  zenius has: one before 0.2.11 lists none of `hub.editLoss`, `hub.edit`,
+  `hub.answer`, `hub.permission`, `hub.rename`, `hub.pin` and
+  `hub.archive`, nor does its `hub.reply` take `images`.
 - `space` is a task's id, as `spaces.list` and the task feed give it (SPI
   "The task feed"): a task's Space, live or ended, or a Space an agent
   claimed. Any other, a Space of the user's own included, is
@@ -1549,14 +1567,25 @@ or prints it.
   agent's, is listed there but has no chat: `ZEN_HUB_NOT_A_CHAT`.
 - `chatId` is a Chat's id (its uid in the chats file), as `hub.list` gives
   it. A private window's Chat has none: it's never listed and can't be
-  named, and `hub.reply` and `hub.continue` never act in a private window.
-  An unknown `chatId`, or a `taskId` given as one, is `ZEN_HUB_NOT_FOUND`.
-- `hub.list`, `hub.peek`, `hub.chat`, `hub.reply` and `hub.continue` need a
-  window where zenius's agent sidebar started. Without one:
-  `ZEN_SIDEBAR_UNAVAILABLE`, with `data.reason: "no_sidebar"`. `hub.stop`
-  works without it.
+  named, and no method acts in a private window. An unknown `chatId`, or a
+  `taskId` given as one, is `ZEN_HUB_NOT_FOUND`.
+- `id` is a message's id, as `hub.chat` gives it, in the chat that `taskId`
+  or `chatId` names. When the chat has no message with that id now (an edit
+  took it, or there never was one): `ZEN_HUB_NOT_FOUND`, with
+  `data.messageId`.
+- `hub.list`, `hub.peek`, `hub.chat`, `hub.reply`, `hub.continue`, and the
+  methods that act on a chat's message or a task's menu (`hub.editLoss`,
+  `hub.edit`, `hub.answer`, `hub.permission`, `hub.rename`, `hub.pin`,
+  `hub.archive`) need a window where zenius's agent sidebar started. Without
+  one: `ZEN_SIDEBAR_UNAVAILABLE`, with `data.reason: "no_sidebar"`.
+  `hub.stop` works without it.
+- A well-formed call that can't act now gets `ZEN_INVALID_ARGUMENT` with
+  `data.reason`, as listed under each method. A malformed param gets
+  `ZEN_INVALID_ARGUMENT` naming it, with no `data.reason`.
 - `hub.peek` and `hub.stop` are a task's: a Chat's turn has no Stop from
-  the phone, and its tab no picture.
+  the phone, and its tab no picture. `hub.permission` and the task menu's
+  methods are a Work task's too: only a Work chat has a permission, and the
+  menus of a Chat and of another program's task aren't the phone's.
 
 `hub.list` gives the sidebar's conversations, Work's and Chat's, newest
 `activeAt` first.
@@ -1571,9 +1600,11 @@ or prints it.
     its end;
   - `activeAt`, when it last changed (a message, or an answer's words), in
     ms since the epoch.
-- A Work row also has `state`, `spaces` and `archived`, as `hub.chat` gives
-  them, and `remote`: a remote task, whose caller sends its messages, so
-  `hub.reply` refuses it.
+- A Work row also has `state`, `spaces`, `archived`, `pinned` and
+  `pinnedAt`, as `hub.chat` gives them, and `remote`: a remote task, whose
+  caller sends its messages, so `hub.reply` and `hub.edit` refuse it. An
+  archived task is listed too (`archived: true`), so the phone can
+  unarchive it.
 - A Chat row also has:
   - `page`, the page its last question was asked about, as its row in
     Chat's directory names it: `{url, title}`, the url without its query or
@@ -1638,7 +1669,8 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
   the chat has it, and the live state the file doesn't keep:
   - an answer's `state`: `"streaming"` while its words come;
   - a thought's `ms`: null while it's open. A thought shows once it has words;
-  - an ask's or a permission's `answer`: null while it's open;
+  - an ask's or a permission's `answer`: null while it's open (their forms
+    are below);
   - a step's `status`, `"in_progress"` while it runs, and a script's lines'
     outcomes.
   A message the panel doesn't show, such as zenius's own prompt in the
@@ -1649,7 +1681,9 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
   `{state, text, why?, since}`. `busy` says whether a turn runs, `queued`
   how many messages wait for its end, `spaces` lists the zenius tasks it
   drives, and `archived` says whether the user archived it (read-only in
-  the sidebar until they unarchive it).
+  the sidebar until they unarchive it). `pinned` says whether it's pinned
+  (Pinned, at the top of All tasks, newest pin first), and `pinnedAt` since
+  when, in ms since the epoch, or null.
 - With `watch: true`, `{"event": "hub.chat", "params": {taskId, change,
   ...}}` events come after the call's answer, and applied to it in order
   they keep a copy of the chat:
@@ -1662,9 +1696,10 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
     answer's last words.
   - `change: "remove"`, `ids`: messages that went, by an edit or a thought
     the sidebar dropped.
-  - `change: "state"`, with `state`, `busy`, `queued`, `spaces`, `title`
-    and `archived` as they are now: one of them changed, such as a turn's
-    start or end, a Rename, an archive or an unarchive.
+  - `change: "state"`, with `state`, `busy`, `queued`, `spaces`, `title`,
+    `archived`, `pinned` and `pinnedAt` as they are now: one of them
+    changed, such as a turn's start or end, a Rename, an archive or an
+    unarchive, a Pin or an Unpin.
   - The user removed the chat (or the sidebar let it go, as it does the
     oldest finished tasks past its list's cap): a last `change: "state"`
     with `removed: true`, and no `remove` for its messages. The watch ends
@@ -1710,12 +1745,15 @@ holds (a hand-off or Take over).
   known to be theirs, or a captcha. An account the message calls the
   user's counts as theirs only when Zen was already signed in to it before
   the task.
-- `text` is at most 8192 bytes of UTF-8, and not blank.
+- `text` is at most 8192 bytes of UTF-8, and not blank. With `images`, the
+  photos that go with it (below), it may be blank or absent: the
+  question is then the composer's default for files ("Explain this.", or
+  the user's own default), as the panel's.
 - At most 5 of the phone's messages wait in a chat's queue (`ZEN_HUB_LIMIT`,
   `data.limit: "queued"`). The user's Stop puts what waits back in the
   box, as it does any message.
-- A remote task, whose caller sends its messages, and an archived task:
-  `ZEN_INVALID_ARGUMENT`.
+- A remote task, whose caller sends its messages: `ZEN_INVALID_ARGUMENT`,
+  with `data.reason: "remote"`. An archived task: `"archived"`.
 
 With `chatId`, `hub.reply` sends the user's message into a Chat, as its
 composer's Enter does: at once when the agent is idle, else when its turn
@@ -1728,8 +1766,52 @@ does.
   "tab_closed"`. A message that still waits when the Chat's tab closes goes
   with the tab, as the composer's does: it's never sent, and a watch sees
   `queued` 0 and no `add` for it.
-- `text`, and the 5 of the phone's messages that may wait, are as for a
-  Work chat.
+- `text`, `images`, and the 5 of the phone's messages that may wait, are as
+  for a Work chat. A message that waits in the queue waits with its images.
+
+`hub.editLoss` gives what the panel's edit box says under the question's
+text before the edit goes. `loss` is the box's line, word for word, when
+sending the edit makes the agent forget steps or messages (for example
+"Sending this edit takes the agent back before the last 3 steps above, and
+it forgets them. The pages stay as they are. To keep them, send a new
+message instead."), or null when it forgets nothing. It's refused as
+`hub.edit` would be now, so a phone that gets an answer can send the edit.
+
+`hub.edit` is the panel's Edit, then Send, of the user's question `id`.
+- The question and everything after it go (a watch's `remove`, with their
+  ids), and the edited question goes at once in their place (a watch's
+  `add`). It keeps the passage, the files and a task's carried chat the
+  question had, as the panel's Edit does; the phone's images go after its
+  files.
+- A question the sidebar read back from the chat's saved form keeps only
+  its files' names, which `hub.chat` still shows: one from before Zen last
+  started, or in a Chat one a tab got back from that form (Undo Close Tab,
+  or a duplicated tab's copy). Its edit goes without those files, as the
+  panel's does, and `text` is then as for a question with no files.
+- When the agent forgets something, the chat gets the note the panel's
+  edit adds ("The agent went back before the last 3 steps above, and forgot
+  them."), as a watch's `add`, before the edited question's.
+- It's marked as from the phone (`source: "phone"`): the panel says "from
+  your phone" over it, and a Work turn gets the phone's rules, as
+  `hub.reply`'s does. (The panel's own Edit makes a question the user's own
+  words at the computer.)
+- A Chat's edit goes with the page its tab shows then, as the panel's Edit
+  does.
+- As with `hub.reply`, these are the user's words: a task that had ended
+  comes back as it would for their Enter, and a task the user holds stays
+  theirs.
+- `text` is at most 8192 bytes of UTF-8. It may be blank or absent only when
+  the question has a passage or files its edit keeps, or images come: the
+  question is then the composer's default for those, as the panel's.
+- The edit never waits in the queue. Refusals, `ZEN_INVALID_ARGUMENT` with
+  `data.reason`:
+  - `"not_a_question"`: `id` names a message that isn't one of the user's
+    questions (an answer, a step, a note, an ask).
+  - `"busy"`: a turn runs (the panel's Edit waits for its end too).
+  - `"archived"`: the task is archived.
+  - `"remote"`: a remote task, whose caller sends its messages.
+  - `"tab_closed"`: no tab shows the Chat.
+  - The images' refusals, below.
 
 `hub.continue` is the offer's Continue in Work, from the phone. With the
 Chat's offer up, a new Work task in the window of the Chat's tab asks the
@@ -1751,6 +1833,96 @@ task ends for its caller, stopped by the user. For another program's task,
 it's the strip's Stop, and that agent's next call fails saying the user
 stopped it (`ZEN_TASK_SPACE_INACTIVE`, `data.reason: "stopped"`). `stopped`
 says whether something ran that the Stop ended.
+
+An agent's question for the user, its ask card in the panel, is in
+`hub.chat` as `{id, role: "ask", from, title, questions: [{key, text,
+header, multi, options: [{value, label, description}], other, secret}],
+answer, credential}`. `answer` is null while it's open, then `{action,
+summary}`: `"accept"` with what the card shows after its arrow, `"decline"`
+for Skip, or `"cancel"` when it ended with its turn.
+- `credential` is true for an ask for a password or a code, by the panel's
+  own test: a question with `secret`, a question headed "Code", or words in
+  its title, questions or headers that ask for a password, a one-time code,
+  a card number and the like, in English or Chinese. Else false. The panel
+  masks all such an ask's fields and keeps none of its answer. Such an ask
+  is answered at the computer only, Skip included.
+
+`hub.answer` is the ask card's Send, or with `answers` null, its Skip.
+- `answers` is `{<key>: {picks?, text?}}`, by each question's `key`.
+  `picks`: the values of the options the user chose, one, or more for a
+  `multi` question. `text`: the words in its field, for a question with
+  `other`, or one with no options. Every question needs a pick or words. All
+  the words together: at most 8192 bytes of UTF-8.
+- The card shows the answer as it shows one given at the computer, and the
+  agent gets it in its request's shape.
+- Refusals, `ZEN_INVALID_ARGUMENT` with `data.reason`:
+  - `"not_an_ask"`: `id` names a message that isn't an ask.
+  - `"answered"`: the ask isn't open now: answered, skipped, or ended with
+    its turn.
+  - `"credential"`: an ask for a password or a code (`credential` true).
+  - `"incomplete"`: a question has neither a pick nor words.
+  - `"bad_answer"`: a key that isn't a question's, a pick that isn't one of
+    its options' values, more than one pick for a question that isn't
+    `multi`, or words for a question that takes none.
+
+An agent's request to take a step, its permission card in the panel, is in
+`hub.chat` as `{id, role: "permission", title, options: [{id, name, kind}],
+answer}`. `title` is the step the agent wants to take; `kind` is
+`"allow_once"`, `"allow_always"`, `"reject_once"` or `"reject_always"`;
+`answer` is null while it's open, then the chosen option's `id`, or
+`"cancelled"`. Only a Work chat has one: there a permission reaches the user
+only for a zenius step the chat shows.
+
+`hub.permission` is a press of one of its options' buttons, as in the
+panel: the agent gets that option. `optionId` is an option's `id`.
+- Refusals, `ZEN_INVALID_ARGUMENT` with `data.reason`:
+  - `"not_a_permission"`: `id` names a message that isn't a permission.
+  - `"answered"`: it isn't open now.
+  - `"no_option"`: `optionId` isn't one of its options' ids.
+
+`hub.reply` and `hub.edit` take `images`, `[{mimeType, base64, name?}]`:
+the photos that go with the message, after its other files. Chats take them
+too, as their composer does.
+- `mimeType` is `"image/jpeg"`, `"image/png"`, `"image/webp"` or
+  `"image/gif"`, and the bytes must be of that type: their first bytes are
+  checked. `base64` is the image's bytes in standard base64 (RFC 4648,
+  section 4): padded, with no line breaks or spaces. `name` is the file
+  name its chip shows, at most 120 code points; by default `"photo.jpg"`
+  (or `.png`, `.webp`, `.gif`).
+- At most 8 images a message, each at most 3670016 bytes (3.5 MiB) once
+  decoded, and all of a message's together at most 10485760 bytes (10 MiB):
+  `ZEN_HUB_LIMIT`, with `data.limit` `"images"`, `"image_bytes"` or
+  `"message_bytes"`, and `data.max`.
+- Bad base64, or an image the browser can't open: `ZEN_INVALID_ARGUMENT`,
+  with `data.reason: "image_unreadable"`. Another type, or bytes not of
+  their type: `"image_type"`.
+- Each is read as the panel reads an attached image: scaled to at most 1568
+  px on its longer side, with the panel's thumbnail. In Work, `hub.chat`'s
+  question then has it as it has an attached image, with its size (`info`)
+  and its thumbnail; in a Chat, by its name.
+- No image reaches the chat or the agent unless all of the call's pass, and
+  a refusal leaves the chat as it was.
+
+`hub.rename`, `hub.pin` and `hub.archive` are a task's menu's Rename, Pin
+or Unpin, and Archive or Unarchive, for a Work task `hub.list` lists, by
+`taskId`. A remote task has them too, as its menu does.
+- `hub.rename`: `name` is a string of at most 8192 bytes, taken as the
+  Rename box takes it: one line, cut at 80 characters. A blank one gives
+  the task its own name back, and one left as the task shows it renames
+  nothing, as the box's Enter. `title` is the name the task shows now.
+- `hub.pin`: `pinned` true pins the task (Pinned, at the top of All tasks,
+  newest pin first); false unpins it. Already so: nothing changes. Pinned
+  holds 20 tasks at most: `ZEN_HUB_LIMIT`, with `data.limit: "pins"` and
+  `data.max: 20`. An archived task can't be pinned: `ZEN_INVALID_ARGUMENT`,
+  with `data.reason: "archived"`.
+- `hub.archive`: `archived` true archives the task, as the menu's Archive:
+  it goes to Archived, a turn that runs stops as at the panel's Stop (a
+  remote task ends for its caller), its tabs stay, and its pin goes. False
+  unarchives it. Already so: nothing changes. Nothing else on the screen
+  changes: a panel that shows the task shows it archived, where the menu
+  moves its own panel on.
+- A Pin or an Unpin is a `state` change for a watched chat, and a row
+  update for a list watch, as a Rename and an archive are.
 
 ### Problem reports
 
@@ -1869,9 +2041,9 @@ ZEN_DIALOG_NOT_FOUND        ZEN_DOWNLOAD_FAILED
 - `ZEN_HUB_UNAUTHORIZED` (the core): on the hub's socket, a first frame that isn't `hub.auth`, or a wrong key ("Hub" above). zenius then closes the connection.
 - `ZEN_HUB_OFF` (the core): `hub.auth` with no usable key file: none, or one that breaks the key file's rules ("Hub" above); zenius's log says which. zenius then closes the connection.
 - `ZEN_HUB_NO_PICTURE` (the core): `hub.peek` has no picture to give; `data.reason` is `held`, `ended`, `no_page` or `busy`.
-- `ZEN_HUB_NOT_FOUND` (the core): on the hub's socket, no task has that space, no task of the sidebar's that `taskId`, or no Chat that `chatId` (`data.space`, `data.taskId` or `data.chatId`).
+- `ZEN_HUB_NOT_FOUND` (the core): on the hub's socket, no task has that space, no task of the sidebar's that `taskId`, no Chat that `chatId`, or the chat has no message with that `id` now (`data.space`, `data.taskId`, `data.chatId` or `data.messageId`).
 - `ZEN_HUB_NOT_A_CHAT` (the core): on the hub's socket, another program drives that task, so it has no chat in the sidebar (`data.space` or `data.taskId`).
-- `ZEN_HUB_LIMIT` (the core): a limit of the hub's socket; `data.limit` is `chats`, `spaces` or `queued`, and `data.max`.
+- `ZEN_HUB_LIMIT` (the core): a limit of the hub's socket; `data.limit` is `chats`, `spaces`, `queued`, `frame`, `images`, `image_bytes`, `message_bytes` or `pins`, and `data.max`.
 - `ZEN_SIDEBAR_UNAVAILABLE` (the core, on the hub's socket): no window has started zenius's agent sidebar (`data.reason: "no_sidebar"`).
 - `ZEN_SIGN_IN_PAGE` (the core and the observe layer, the sign-in rules): the method would read or act in a sign-in result, or act on a device-login page or a consent screen; `data.reason` (`authorization_response`, `device_login`, `consent` or `one_time_code`), `data.page` (`a sign-in result`, `the page right after a sign-in result`, or which provider's device sign-in page or consent screen), `data.method`, and `data.frame: true` for a frame of such a page. A sign-in result is a document whose address carries an OAuth authorization response (a `code` of at least 16 characters, or an `access_token` or `id_token`, in its query or its fragment), or whose referrer did: an agent that wrote the authorize link could sign in as the user with that code. Every method that reads or acts in documents (I5 class `document` or `frames`) is refused there, and its title, console, dialogs, downloads and requests aren't reported. A device-login page is a major provider's page for typing a device code (GitHub, Microsoft, Google, Facebook, Twitch), matched on its host and path however they're spelled (escapes decoded, each on its own and through up to three layers of encoding, repeated slashes collapsed, in any case, a trailing dot on the host dropped): reading works there, and every action (class `document` or `frames` with access `mutate`, `page.evaluate` included) is refused. A consent screen is a major provider's page where the user grants an app access to their account: Google's OAuth consent (and its unverified-app warning), GitHub's Authorize page, Microsoft's admin consent and personal-account consent by their addresses, and Microsoft's work and school consent prompt, where its page settings name consent (its page id or its form's target), since it shares its addresses with the sign-in page. Reading works there, and every action is refused, as on a device-login page; an action on Microsoft's sign-in host waits until the page has been parsed and checked. An action is also refused where the tab's current address is a device-login page's or a consent screen's, so a page that moves to one in place (`history.pushState`) is covered. Account choosers, sign-in pages and Google's identity step ("Sign in to <app>") are not consent screens. A one-time code: the agent's entry into a one-time-code field (its autocomplete token `one-time-code`, four or more one-character inputs side by side, or a name, id, label or placeholder that asks for a code, not a promo, coupon, gift, discount, referral, postal, zip or card code) by `page.fill`, or by a key of `page.press` or `page.keyboard` that puts text in or takes it out, a paste and `insertText` included, is refused with `data.site` when the tab's site had no visit in the user's history from before the task began (for a claimed Space, before its claim). Nothing goes in, and that page is then left to read but not act on, as a consent screen is, until it loads again or the user hands it back. Enter, Tab and the arrows go through. Navigation, `spaces.handOff` and `pages.close` work on all of them. In every frame a client gets, a URL that carries such a response is cut at its `?` or `#`, relative ones in headers included, so is a URL that holds one (as Firefox's error page for a failed load holds its address).
 

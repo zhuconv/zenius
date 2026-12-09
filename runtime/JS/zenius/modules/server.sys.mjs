@@ -34,14 +34,23 @@ export class RpcServer {
    * @param {(conn: Connection) => void} [opts.onInvalid]  after the error a
    *   line that isn't a JSON object gets (the hub's socket ends a connection
    *   whose first line isn't its hub.auth)
+   * @param {number} [opts.maxFrameBytes]  the most bytes a frame may take,
+   *   its newline included, from a connection's first frame on; 0 for any
+   *   (the agents' socket). The hub's socket has a cap: a client that holds
+   *   no key yet could otherwise have zenius hold a line as long as it likes.
+   * @param {(conn: Connection, max: number) => void} [opts.onTooLong]  a
+   *   frame went past maxFrameBytes: none of it runs, and the connection
+   *   ends once what this sends is out (Connection.end)
    */
-  constructor({ socketPath, hello, onOpen, onFrame, onClose, onInvalid }) {
+  constructor({ socketPath, hello, onOpen, onFrame, onClose, onInvalid, maxFrameBytes = 0, onTooLong }) {
     this.socketPath = socketPath;
     this.hello = hello;
     this.onOpen = onOpen;
     this.onFrame = onFrame;
     this.onClose = onClose;
     this.onInvalid = onInvalid;
+    this.maxFrameBytes = maxFrameBytes;
+    this.onTooLong = onTooLong;
   }
 
   listen() {
@@ -116,6 +125,8 @@ export class Connection {
   #decoder = new TextDecoder();
   /** Pieces of a frame whose newline hasn't arrived yet. */
   #pieces = [];
+  /** Those pieces' bytes, kept under a frame cap (RpcServer's maxFrameBytes). */
+  #pieceBytes = 0;
   closed = false;
   /** Per-connection state that method handlers may keep (event subscriptions). */
   state = {};
@@ -245,13 +256,30 @@ export class Connection {
     if (this.closed) {
       return;
     }
-    const text = this.#decoder.decode(new Uint8Array(buf), { stream: true });
+    const bytes = new Uint8Array(buf);
+    const text = this.#decoder.decode(bytes, { stream: true });
+    // A cap counts a frame's bytes, its newline included. The text's
+    // newlines are the bytes' 0x0a, one for one: UTF-8 has none inside a
+    // character, and the decoder passes each through, after a broken
+    // character too. So a line's bytes are known before its pieces join, and
+    // one past the cap is never held whole.
+    const max = this.#server.maxFrameBytes;
+    let at = 0;
     // Requests can be many MiB. Search only the new text and join a frame's
     // pieces once its newline arrives: growing one string and searching it
     // from the start on every chunk is quadratic.
     let start = 0;
     let nl;
     while ((nl = text.indexOf("\n", start)) !== -1) {
+      if (max) {
+        const end = bytes.indexOf(0x0a, at);
+        if (this.#pieceBytes + (end - at) + 1 > max) {
+          this.#tooLong(max);
+          return;
+        }
+        this.#pieceBytes = 0;
+        at = end + 1;
+      }
       this.#pieces.push(text.slice(start, nl));
       const line = this.#pieces.join("");
       this.#pieces = [];
@@ -260,9 +288,37 @@ export class Connection {
         this.#onLine(line);
       }
     }
+    if (max) {
+      this.#pieceBytes += count - at;
+      // Its newline, still to come, would take it past the cap.
+      if (this.#pieceBytes >= max) {
+        this.#tooLong(max);
+        return;
+      }
+    }
     if (start < text.length) {
       this.#pieces.push(text.slice(start));
     }
+  }
+
+  /**
+   * A frame went past the cap: what came of it goes, none of it runs, and
+   * the server says why (onTooLong) before the connection ends. The rest of
+   * it, and anything after, is read and dropped (end()).
+   */
+  #tooLong(max) {
+    this.#pieces = [];
+    this.#pieceBytes = 0;
+    if (this.closed) {
+      // A line before it in the same chunk ended the connection.
+      return;
+    }
+    try {
+      this.#server.onTooLong?.(this, max);
+    } catch (e) {
+      Cu.reportError(e);
+    }
+    this.end();
   }
 
   onStopRequest(_request, status) {

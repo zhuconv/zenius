@@ -237,7 +237,7 @@ test("hub.chat: a Work chat as the panel shows it, in the tasks file's form with
     );
     uid = out.uid;
     const { messages, ...chat } = await c.call("hub.chat", { taskId: uid });
-    assert.deepEqual(chat, { taskId: uid, spaces: [], title: out.title, state: out.state, busy: false, queued: 0, archived: false });
+    assert.deepEqual(chat, { taskId: uid, spaces: [], title: out.title, state: out.state, busy: false, queued: 0, archived: false, pinned: false, pinnedAt: null });
     const ids = messages.map(m => m.id);
     assert.ok(ids.every(id => Number.isSafeInteger(id) && id > 0) && new Set(ids).size === ids.length, `ids: ${ids}`);
     for (const m of messages) {
@@ -266,6 +266,19 @@ test("hub.chat: a Work chat as the panel shows it, in the tasks file's form with
     assert.deepEqual(await refusal(c.call("hub.reply", { taskId: extId, text: "hi" })), { code: "ZEN_HUB_NOT_A_CHAT", data: { taskId: extId } });
     assert.deepEqual(await refusal(c.call("hub.chat", { taskId: "no-such-task" })), { code: "ZEN_HUB_NOT_FOUND", data: { taskId: "no-such-task" } });
     assert.deepEqual(await refusal(c.call("hub.reply", { taskId: "no-such-task", text: "hi" })), { code: "ZEN_HUB_NOT_FOUND", data: { taskId: "no-such-task" } });
+    // The methods that act on a chat's message or on a task's menu name a task the same way.
+    for (const [method, params] of [
+      ["hub.editLoss", { id: 1 }],
+      ["hub.edit", { id: 1, text: "hi" }],
+      ["hub.answer", { id: 1, answers: null }],
+      ["hub.permission", { id: 1, optionId: "allow" }],
+      ["hub.rename", { name: "x" }],
+      ["hub.pin", { pinned: true }],
+      ["hub.archive", { archived: true }],
+    ]) {
+      assert.deepEqual(await refusal(c.call(method, { taskId: extId, ...params })), { code: "ZEN_HUB_NOT_A_CHAT", data: { taskId: extId } }, method);
+      assert.deepEqual(await refusal(c.call(method, { taskId: "no-such-task", ...params })), { code: "ZEN_HUB_NOT_FOUND", data: { taskId: "no-such-task" } }, method);
+    }
     for (const method of ["hub.chat", "hub.peek", "hub.stop", "hub.steps"]) {
       assert.deepEqual(await refusal(c.call(method, { space: own })), { code: "ZEN_HUB_NOT_FOUND", data: { space: own } }, method);
       assert.deepEqual(await refusal(c.call(method, { space: 987654 })), { code: "ZEN_HUB_NOT_FOUND", data: { space: 987654 } }, method);
@@ -349,7 +362,7 @@ test("hub.chat with watch, and hub.reply: the phone's message goes at once when 
       JSON.stringify(states)
     );
     for (const e of events.filter(e => e.change === "state")) {
-      assert.deepEqual(Object.keys(e).sort(), ["archived", "at", "busy", "change", "queued", "spaces", "state", "taskId", "title"]);
+      assert.deepEqual(Object.keys(e).sort(), ["archived", "at", "busy", "change", "pinned", "pinnedAt", "queued", "spaces", "state", "taskId", "title"]);
     }
     // The phone's messages, the user's own words, from the phone; the first isn't.
     assert.deepEqual(
@@ -555,7 +568,7 @@ test("hub.reply while the agent works: it waits for the turn's end, as the compo
     assert.equal(out.draft, [...texts, `mine ${run}`].join("\n\n"));
     assert.equal(promptFor(texts[0]).length, 0, "nothing that waited went out after the Stop");
     await chrome(`A.archiveTask(A.tasks.get(arg.uid)); return true;`, { uid });
-    assert.deepEqual(await refusal(c.call("hub.reply", { taskId: uid, text: `late ${run}` })), { code: "ZEN_INVALID_ARGUMENT", data: null });
+    assert.deepEqual(await refusal(c.call("hub.reply", { taskId: uid, text: `late ${run}` })), { code: "ZEN_INVALID_ARGUMENT", data: { reason: "archived" } });
     // Its chat still reads.
     assert.equal((await c.call("hub.chat", { taskId: uid })).taskId, uid);
   } finally {
@@ -720,7 +733,7 @@ test("hub.stop of a remote task ends it for its caller as the panel's Stop does 
     `,
       taskId
     );
-    assert.deepEqual(await refusal(c.call("hub.reply", { taskId, text: `from the phone ${run}` })), { code: "ZEN_INVALID_ARGUMENT", data: null });
+    assert.deepEqual(await refusal(c.call("hub.reply", { taskId, text: `from the phone ${run}` })), { code: "ZEN_INVALID_ARGUMENT", data: { reason: "remote" } });
     assert.equal((await c.call("hub.chat", { space })).taskId, taskId);
     assert.deepEqual(await c.call("hub.stop", { space }), { space, stopped: true });
     const status = await h.call("sidebar.status", { taskId });
@@ -770,4 +783,175 @@ test("a connection watches at most 16 chats (ZEN_HUB_LIMIT), watching one again 
   }
   assert.equal(await watching(), 0, "the closed connection's watches ended");
   await cleanup(uids);
+});
+
+test("hub.rename is the Rename box's Enter for a task hub.list lists: the name made one line of at most 80 characters, a blank one gives the task its own name back, and a name left as the task shows it renames nothing; title is the name it shows now, and a watched chat and a watched list hear it; a remote task has it too", async () => {
+  const c = await hub();
+  let uid = null;
+  let remote = null;
+  try {
+    const out = await chrome(
+      `
+      await S.openPanel();
+      const conv = await newChat("rename me " + arg.run);
+      await answered(conv, "Echo: rename me");
+      return { uid: conv.uid, own: AS.taskName(conv) };
+    `,
+      { run }
+    );
+    uid = out.uid;
+    await c.call("hub.chat", { taskId: uid, watch: true });
+    await c.call("hub.list", { watch: true });
+    const mark = c.frames.length;
+    const name = `Trip to Kyoto ${run}`;
+    assert.deepEqual(await c.call("hub.rename", { taskId: uid, name }), { taskId: uid, title: name });
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.title === name, 10000);
+    await c.next((f, i) => i >= mark && f.event === "hub.list" && f.params.row?.id === uid && f.params.row.title === name, 10000);
+    assert.equal(await chrome(`return A.tasks.get(arg).userTitle;`, uid), name, "the user's own name, as the box's Enter makes it");
+    // One line, at most 80 characters, as the box takes it (renameTask).
+    const long = `First line ${run}\nsecond line ${"x".repeat(100)}`;
+    const cut = await chrome(`return AS.oneLine(arg, 80);`, long);
+    assert.ok(!cut.includes("\n") && [...cut].length === 80, cut);
+    assert.deepEqual(await c.call("hub.rename", { taskId: uid, name: long }), { taskId: uid, title: cut });
+    // Blank: the task's own name back.
+    assert.deepEqual(await c.call("hub.rename", { taskId: uid, name: "   " }), { taskId: uid, title: out.own });
+    assert.equal(await chrome(`return A.tasks.get(arg).userTitle;`, uid), null);
+    // The name it shows, left as it is: nothing renamed, so the agent's later titles still name it.
+    assert.deepEqual(await c.call("hub.rename", { taskId: uid, name: out.own }), { taskId: uid, title: out.own });
+    assert.equal(await chrome(`return A.tasks.get(arg).userTitle;`, uid), null);
+    // A remote task's menu has Rename too.
+    await chrome(`await S.openPanel(); return true;`);
+    ({ taskId: remote } = await h.call("sidebar.start", { text: `remote rename ${run}`, source: { address: "desk/t9", label: "hub menu check" } }));
+    await chrome(`const conv = await S.until(() => A.tasks.get(arg), 10000); await answered(conv, "Echo: remote rename"); return true;`, remote);
+    assert.deepEqual(await c.call("hub.rename", { taskId: remote, name: `Remote ${run}` }), { taskId: remote, title: `Remote ${run}` });
+  } finally {
+    c.close();
+    await cleanup([uid, remote]);
+  }
+});
+
+test("hub.pin is All tasks' Pin and Unpin: hub.list's Work row and hub.chat, its result and its state event, have pinned and pinnedAt, and a watched list hears the row; already so, nothing changes; Pinned holds 20 tasks (ZEN_HUB_LIMIT, pins); an archived task can't be pinned (archived)", async () => {
+  const c = await hub();
+  let uids = [];
+  try {
+    uids = await chrome(
+      `
+      await S.openPanel();
+      const one = await newChat("pin me " + arg);
+      await answered(one, "Echo: pin me");
+      const others = [];
+      for (let i = 0; i < 20; i++) {
+        const conv = A.createTask({ source: "new" });
+        A.addTask(conv, "hub pin " + i + " " + arg);
+        others.push(conv.uid);
+      }
+      return [one.uid, ...others];
+    `,
+      run
+    );
+    const [uid] = uids;
+    const row = async id => (await c.call("hub.list", {})).conversations.find(r => r.id === id);
+    assert.deepEqual([(await row(uid)).pinned, (await row(uid)).pinnedAt], [false, null]);
+    const snap = await c.call("hub.chat", { taskId: uid, watch: true });
+    assert.deepEqual([snap.pinned, snap.pinnedAt], [false, null]);
+    await c.call("hub.list", { watch: true });
+    let mark = c.frames.length;
+    const t0 = Date.now();
+    assert.deepEqual(await c.call("hub.pin", { taskId: uid, pinned: true }), { taskId: uid, pinned: true });
+    const pinned = await row(uid);
+    assert.equal(pinned.pinned, true);
+    assert.ok(Number.isSafeInteger(pinned.pinnedAt) && pinned.pinnedAt >= t0 - 5000 && pinned.pinnedAt <= Date.now() + 5000, `pinnedAt ${pinned.pinnedAt}`);
+    const read = await c.call("hub.chat", { taskId: uid });
+    assert.deepEqual([read.pinned, read.pinnedAt], [true, pinned.pinnedAt]);
+    const state = await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.pinned === true, 10000);
+    assert.equal(state.params.pinnedAt, pinned.pinnedAt);
+    await c.next((f, i) => i >= mark && f.event === "hub.list" && f.params.row?.id === uid && f.params.row.pinned === true, 10000);
+    // The menu's own Pin keeps the same: AgentService has it pinned since then.
+    assert.equal(await chrome(`return A.tasks.get(arg).pinnedAt;`, uid), pinned.pinnedAt);
+    // Already pinned: nothing changes.
+    assert.deepEqual(await c.call("hub.pin", { taskId: uid, pinned: true }), { taskId: uid, pinned: true });
+    assert.equal((await row(uid)).pinnedAt, pinned.pinnedAt);
+    // Pinned holds 20: 19 more by the menu's Pin, then the phone's 21st is refused.
+    await chrome(`for (const uid of arg) A.pinTask(A.tasks.get(uid)); return true;`, uids.slice(1, 20));
+    assert.deepEqual(await refusal(c.call("hub.pin", { taskId: uids[20], pinned: true })), { code: "ZEN_HUB_LIMIT", data: { limit: "pins", max: 20 } });
+    assert.equal((await row(uids[20])).pinned, false);
+    // Unpin: the row and the chat say so, and the place is free again.
+    mark = c.frames.length;
+    assert.deepEqual(await c.call("hub.pin", { taskId: uid, pinned: false }), { taskId: uid, pinned: false });
+    assert.deepEqual([(await row(uid)).pinned, (await row(uid)).pinnedAt], [false, null]);
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.pinned === false && f.params.pinnedAt === null, 10000);
+    assert.deepEqual(await c.call("hub.pin", { taskId: uid, pinned: false }), { taskId: uid, pinned: false });
+    assert.deepEqual(await c.call("hub.pin", { taskId: uids[20], pinned: true }), { taskId: uids[20], pinned: true });
+    // Archived: no Pin in its menu.
+    await chrome(`A.archiveTask(A.tasks.get(arg)); return true;`, uid);
+    assert.deepEqual(await refusal(c.call("hub.pin", { taskId: uid, pinned: true })), { code: "ZEN_INVALID_ARGUMENT", data: { reason: "archived" } });
+    assert.deepEqual(await c.call("hub.pin", { taskId: uid, pinned: false }), { taskId: uid, pinned: false });
+  } finally {
+    c.close();
+    await cleanup(uids);
+  }
+});
+
+test("hub.archive is the menu's Archive and Unarchive: a turn that runs stops as at the panel's Stop and the pin goes; hub.list keeps listing the task, archived, and the watched chat's state says so; Unarchive brings it back; already so, nothing changes; a remote task's turn ends for its caller as for the user's Stop", async () => {
+  const c = await hub();
+  let uid = null;
+  let remote = null;
+  try {
+    const made = await chrome(
+      `
+      await S.openPanel();
+      const conv = await newChat("archive me " + arg.run);
+      await answered(conv, "Echo: archive me");
+      A.pinTask(conv);
+      const pinnedAt = conv.pinnedAt;
+      g.submit(conv, { question: "HOLDTURN archive " + arg.run, selection: "", attachments: [] }).catch(() => {});
+      await S.until(() => conv.busy && conv.messages.at(-1)?.role === "assistant", 30000);
+      return { uid: conv.uid, pinnedAt };
+    `,
+      { run }
+    );
+    uid = made.uid;
+    // pinTask does nothing once Pinned is full: with no pin made, "the pin
+    // goes" below would hold all the same.
+    assert.ok(Number.isSafeInteger(made.pinnedAt), `the pin took: ${made.pinnedAt}`);
+    await c.call("hub.chat", { taskId: uid, watch: true });
+    let mark = c.frames.length;
+    assert.deepEqual(await c.call("hub.archive", { taskId: uid, archived: true }), { taskId: uid, archived: true });
+    const out = await chrome(
+      `
+      const conv = A.tasks.get(arg);
+      await S.until(() => !conv.busy, 30000);
+      return { stopped: conv.stopped, pinnedAt: conv.pinnedAt, archivedAt: conv.archivedAt, inArchived: A.archivedTasks().includes(conv) };
+    `,
+      uid
+    );
+    assert.deepEqual([out.stopped, out.pinnedAt, out.inArchived], [true, null, true]);
+    assert.ok(Number.isSafeInteger(out.archivedAt));
+    const row = async () => (await c.call("hub.list", {})).conversations.find(r => r.id === uid);
+    assert.deepEqual(
+      (({ archived, pinned, pinnedAt, busy }) => ({ archived, pinned, pinnedAt, busy }))(await row()),
+      { archived: true, pinned: false, pinnedAt: null, busy: false }
+    );
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.archived === true && f.params.pinned === false, 10000);
+    // Already archived: nothing changes.
+    assert.deepEqual(await c.call("hub.archive", { taskId: uid, archived: true }), { taskId: uid, archived: true });
+    assert.equal(await chrome(`return A.tasks.get(arg).archivedAt;`, uid), out.archivedAt);
+    // Unarchive.
+    mark = c.frames.length;
+    assert.deepEqual(await c.call("hub.archive", { taskId: uid, archived: false }), { taskId: uid, archived: false });
+    assert.equal((await row()).archived, false);
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.archived === false, 10000);
+    assert.deepEqual(await c.call("hub.archive", { taskId: uid, archived: false }), { taskId: uid, archived: false });
+    // A remote task: its turn ends for its caller, as at the Stop.
+    await chrome(`await S.openPanel(); return true;`);
+    ({ taskId: remote } = await h.call("sidebar.start", { text: `HOLDTURN remote archive ${run}`, source: { address: "desk/t9", label: "hub menu check" } }));
+    await chrome(`const conv = await S.until(() => A.tasks.get(arg), 10000); await S.until(() => conv.busy && conv.messages.at(-1)?.role === "assistant", 30000); return true;`, remote);
+    assert.deepEqual(await c.call("hub.archive", { taskId: remote, archived: true }), { taskId: remote, archived: true });
+    await chrome(`const conv = A.tasks.get(arg); await S.until(() => !conv.busy, 30000); return true;`, remote);
+    const status = await h.call("sidebar.status", { taskId: remote });
+    assert.deepEqual([status.state, status.stopReason], ["stopped", "user"]);
+  } finally {
+    c.close();
+    await cleanup([uid, remote]);
+  }
 });

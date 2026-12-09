@@ -12,13 +12,27 @@
 // can't reach the socket (its profile allows run/<instance>.sock alone),
 // and the agents' socket has none of these methods.
 //
-// Four methods read: the sidebar's list of its Work chats and Chats; a
+// Five methods read: the sidebar's list of its Work chats and Chats; a
 // picture of a task's page, by the sidebar's live card's rule (the agent's
 // own page, while the agent has the task); a task's steps (the input
-// layer's ring); a chat, Work's or Chat's, as the panel shows it. Three act
-// as the user: a reply into a chat, marked as from the phone, the offer's
-// Continue in Work, and Stop. Each call's method, time and outcome go to the
-// log, never its params, the key or a reply's text.
+// layer's ring); a chat, Work's or Chat's, as the panel shows it; what an
+// edit of a question would make the agent forget. The rest act as the user,
+// each through the sidebar's own code for the same press, so AgentService's
+// rules hold with no copy of them here: a reply into a chat and an edit of
+// a question, both marked as from the phone and both with photos if the
+// user likes; an answer to the agent's ask, never to one for a password or
+// a code; a permission's button; the offer's Continue in Work; Stop; and a
+// task's Rename, Pin and Archive. Each call's method, time and outcome go to
+// the log, never its params, the key, a reply's text or an image's bytes.
+//
+// The checks that live in the sidebar's UI (panel.js, directory.sys.mjs),
+// which this module can't call, are mirrored here instead, each with a
+// comment at the UI's that names its mirror, so a change to one goes to
+// both: askChecked (the ask card's wordsFor, askComplete and pick rule),
+// editTarget (startEditing's and sendEdit's busy and archived checks),
+// hub.edit's blank words (sendEdit's), hub.rename's compare (both Rename
+// boxes' endRename) and hub.pin's refusals (the row menu's Pin, in the
+// directory's openMenu).
 //
 // A Chat is a tab's (AgentService.liveChats), or saved with no tab showing
 // it (savedChats). A private window's has no uid, so the hub can't name it,
@@ -42,8 +56,28 @@ ChromeUtils.defineESModuleGetters(lazy, {
 const SIDEBAR = "chrome://userscripts/content/agent-sidebar/";
 const UI = "chrome://userscripts/content/zenius/ui/index.sys.mjs";
 
-/** What a connection may call once hub.auth let it in. */
-export const METHODS = Object.freeze(["hub.list", "hub.peek", "hub.steps", "hub.chat", "hub.reply", "hub.continue", "hub.stop", "hub.unwatch"]);
+/**
+ * What a connection may call once hub.auth let it in, as hub.auth lists it:
+ * a hub tells by it what this zenius has (0.2.11 added hub.editLoss and the
+ * six after it).
+ */
+export const METHODS = Object.freeze([
+  "hub.list",
+  "hub.peek",
+  "hub.steps",
+  "hub.chat",
+  "hub.reply",
+  "hub.continue",
+  "hub.stop",
+  "hub.unwatch",
+  "hub.editLoss",
+  "hub.edit",
+  "hub.answer",
+  "hub.permission",
+  "hub.rename",
+  "hub.pin",
+  "hub.archive",
+]);
 
 // The key file: its content, less one trailing newline, is the key.
 const KEY_MIN = 32;
@@ -64,6 +98,31 @@ const PICTURE_FRESH_MS = 1000;
 // hub.reply: sidebar.send's text rule, and the phone's share of a queue.
 const MAX_TEXT_BYTES = 8192;
 const PHONE_QUEUED_MAX = 5;
+
+// hub.reply's and hub.edit's images: at most this many a message, each at
+// most the panel's size for an image it sends as it is (attachments.mjs's
+// MAX_IMAGE_BYTES), all of them together at most MESSAGE_BYTES_MAX. They
+// fit in one frame of the socket's (service.sys.mjs's HUB_FRAME_MAX) once
+// in base64.
+const IMAGES_MAX = 8;
+const IMAGE_BYTES_MAX = 3.5 * 1024 * 1024;
+const MESSAGE_BYTES_MAX = 10 * 1024 * 1024;
+// A chip's name, in characters (code points, as the sidebar's oneLine counts).
+const IMAGE_NAME_MAX = 120;
+const startsWith = (bytes, head) => bytes.length >= head.length && head.every((byte, i) => bytes[i] === byte);
+/**
+ * The types the phone may send: those both agents read as they are
+ * (attachments.mjs's IMAGE_TYPES). Each with the bytes its files start with,
+ * which must match before anything decodes them, and its default name.
+ */
+const IMAGE_TYPES = {
+  "image/jpeg": { name: "photo.jpg", is: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  "image/png": { name: "photo.png", is: b => startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
+  // GIF87a or GIF89a.
+  "image/gif": { name: "photo.gif", is: b => startsWith(b, [0x47, 0x49, 0x46, 0x38]) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61 },
+  // "RIFF", the file's length, then "WEBP".
+  "image/webp": { name: "photo.webp", is: b => startsWith(b, [0x52, 0x49, 0x46, 0x46]) && startsWith(b.subarray(8), [0x57, 0x45, 0x42, 0x50]) },
+};
 
 // Watches, per connection, and a message's updates at most this often.
 const WATCHES_MAX = 16;
@@ -93,10 +152,19 @@ function notFound(data) {
   return new ZenError("ZEN_HUB_NOT_FOUND", what, data);
 }
 
+/**
+ * A well-formed call that can't act now: `reason` says why, for the phone
+ * to show (PROTOCOL.md "Hub"). A malformed param is invalid(), with none.
+ */
+const cannot = (reason, message) => new ZenError("ZEN_INVALID_ARGUMENT", message, { reason });
+
 /** hub.reply and hub.continue act on a Chat only through its tab: the page a question goes with is the tab's. */
-const tabClosed = () =>
-  new ZenError("ZEN_INVALID_ARGUMENT", "no tab shows that Chat now: the user opens it in a tab first", { reason: "tab_closed" });
-const noOffer = () => new ZenError("ZEN_INVALID_ARGUMENT", "that Chat's agent doesn't offer Work now", { reason: "no_offer" });
+const tabClosed = () => cannot("tab_closed", "no tab shows that Chat now: the user opens it in a tab first");
+const noOffer = () => cannot("no_offer", "that Chat's agent doesn't offer Work now");
+
+/** The chat has no message with that id now: an edit took it, or it never was. */
+const noMessage = messageId =>
+  new ZenError("ZEN_HUB_NOT_FOUND", "that chat has no message with that id now: an edit took it, or there never was one", { messageId });
 
 function notAChat(data) {
   return new ZenError(
@@ -199,16 +267,165 @@ function widthOf(params) {
   return params.width;
 }
 
-/** sidebar.send's rule (methods/sidebar.sys.mjs). */
-function textOf(params) {
+const utf8Length = text => new TextEncoder().encode(text).length;
+
+/**
+ * sidebar.send's rule (methods/sidebar.sys.mjs): at most MAX_TEXT_BYTES of
+ * UTF-8, not blank. With `optional`, blank or absent ("" then): a message
+ * that images come with, or an edit of a question with a passage or files,
+ * is a question with no words too, which the composer's default asks.
+ */
+function textOf(params, { optional = false } = {}) {
   const { text } = params;
-  if (typeof text !== "string" || !text.trim()) {
-    throw invalid("text must be a non-empty string");
+  if (optional && (text === undefined || text === null)) {
+    return "";
   }
-  if (new TextEncoder().encode(text).length > MAX_TEXT_BYTES) {
+  if (typeof text !== "string" || (!optional && !text.trim())) {
+    throw invalid(optional ? "text must be a string" : "text must be a non-empty string");
+  }
+  if (utf8Length(text) > MAX_TEXT_BYTES) {
     throw invalid(`text must be at most ${MAX_TEXT_BYTES} bytes of UTF-8`);
   }
   return text;
+}
+
+/** A message's id in a chat, as hub.chat gives it. */
+function messageIdOf(params) {
+  if (!Number.isSafeInteger(params.id) || params.id < 1) {
+    throw invalid("id must be a message's id, as hub.chat gives it");
+  }
+  return params.id;
+}
+
+/** hub.pin's pinned, hub.archive's archived. */
+function flagOf(params, key) {
+  if (typeof params[key] !== "boolean") {
+    throw invalid(`${key} must be true or false`);
+  }
+  return params[key];
+}
+
+/** hub.rename's name, as the Rename box takes one: any string, made one line by renameTask; a blank one gives the task its own name back. */
+function newNameOf(params) {
+  const { name } = params;
+  if (typeof name !== "string") {
+    throw invalid("name must be a string (a blank one gives the task its own name back)");
+  }
+  if (utf8Length(name) > MAX_TEXT_BYTES) {
+    throw invalid(`name must be at most ${MAX_TEXT_BYTES} bytes of UTF-8`);
+  }
+  return name;
+}
+
+function optionIdOf(params) {
+  if (typeof params.optionId !== "string" || !params.optionId) {
+    throw invalid("optionId must be one of the permission's options' ids, a string");
+  }
+  return params.optionId;
+}
+
+/**
+ * hub.answer's answers: null for the card's Skip, else {<question key>:
+ * {picks?, text?}}, picks a list of option values and text a string, every
+ * question's words together at most MAX_TEXT_BYTES of UTF-8. Whether they
+ * fit the ask is checked against it (askChecked). A key such as
+ * "__proto__" stays a key: Object.fromEntries defines it as one.
+ *
+ * @returns {Object<string, {picks: Array, text: string}>|null}
+ */
+function answersOf(params) {
+  const { answers } = params;
+  if (answers === null) {
+    return null;
+  }
+  if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+    throw invalid("answers must be {<question key>: {picks?, text?}}, or null for Skip");
+  }
+  let bytes = 0;
+  const entries = Object.entries(answers).map(([key, given]) => {
+    if (!given || typeof given !== "object" || Array.isArray(given)) {
+      throw invalid("each of answers must be {picks?, text?}");
+    }
+    const picks = given.picks ?? [];
+    if (!Array.isArray(picks)) {
+      throw invalid("an answer's picks must be a list of its question's options' values");
+    }
+    // Picks are a set on the card: each option once.
+    if (new Set(picks).size !== picks.length) {
+      throw invalid("an answer's picks must name each option once");
+    }
+    const text = given.text ?? "";
+    if (typeof text !== "string") {
+      throw invalid("an answer's text must be a string");
+    }
+    bytes += utf8Length(text);
+    return [key, { picks: [...picks], text }];
+  });
+  if (bytes > MAX_TEXT_BYTES) {
+    throw invalid(`the answers' words must be at most ${MAX_TEXT_BYTES} bytes of UTF-8 together`);
+  }
+  return Object.fromEntries(entries);
+}
+
+/**
+ * hub.reply's and hub.edit's images, checked as far as they can be before
+ * anything reads them: their number, each one's type and name, its bytes
+ * once out of base64 and its first bytes against its type, then all of them
+ * together. Each check is on every image before any is read (readImages),
+ * so a refusal never leaves some read and others not.
+ *
+ * @returns {{bytes: Uint8Array, mimeType: string, name: string}[]}
+ */
+function imagesOf(params) {
+  const { images } = params;
+  if (images === undefined || images === null) {
+    return [];
+  }
+  if (!Array.isArray(images)) {
+    throw invalid("images must be a list of {mimeType, base64, name?}");
+  }
+  if (images.length > IMAGES_MAX) {
+    throw tooMany("images", IMAGES_MAX, `a message takes at most ${IMAGES_MAX} images`);
+  }
+  const out = [];
+  let total = 0;
+  for (const [i, image] of images.entries()) {
+    if (!image || typeof image !== "object" || Array.isArray(image)) {
+      throw invalid(`images[${i}] must be {mimeType, base64, name?}`);
+    }
+    const { mimeType, base64, name } = image;
+    if (typeof mimeType !== "string") {
+      throw invalid(`images[${i}].mimeType must be a string`);
+    }
+    if (typeof base64 !== "string") {
+      throw invalid(`images[${i}].base64 must be a string`);
+    }
+    if (name !== undefined && name !== null && (typeof name !== "string" || Array.from(name).length > IMAGE_NAME_MAX)) {
+      throw invalid(`images[${i}].name must be a string of at most ${IMAGE_NAME_MAX} characters`);
+    }
+    const type = Object.hasOwn(IMAGE_TYPES, mimeType) ? IMAGE_TYPES[mimeType] : null;
+    if (!type) {
+      throw cannot("image_type", `images[${i}] must be image/jpeg, image/png, image/webp or image/gif`);
+    }
+    let bytes;
+    try {
+      bytes = Uint8Array.fromBase64(base64);
+    } catch {
+      throw cannot("image_unreadable", `images[${i}].base64 isn't base64`);
+    }
+    if (bytes.length > IMAGE_BYTES_MAX) {
+      throw tooMany("image_bytes", IMAGE_BYTES_MAX, `an image is at most ${IMAGE_BYTES_MAX} bytes`);
+    }
+    total += bytes.length;
+    if (total > MESSAGE_BYTES_MAX) {
+      throw tooMany("message_bytes", MESSAGE_BYTES_MAX, `a message's images are at most ${MESSAGE_BYTES_MAX} bytes together`);
+    }
+    if (!type.is(bytes)) {
+      throw cannot("image_type", `images[${i}]'s bytes aren't ${mimeType}'s`);
+    }
+    out.push({ bytes, mimeType, name: name || type.name });
+  }
+  return out;
 }
 
 // --- The key -------------------------------------------------------------------
@@ -466,6 +683,19 @@ export const Hub = {
       st.started = true;
       refuse(conn, null);
     }
+  },
+
+  /**
+   * A frame past the socket's cap (the server's maxFrameBytes,
+   * service.sys.mjs's HUB_FRAME_MAX), its first one too: the server kept
+   * none of it, so it has no id and no method, and the connection ends once
+   * the error is out.
+   */
+  tooLong(conn, max) {
+    const error = tooMany("frame", max, `a frame on the hub's socket is at most ${max} bytes, its newline included`);
+    conn.send({ id: null, error: error.toWire() });
+    conn.end();
+    log(`rpc (unknown method) 0.0ms ${error.code} (hub socket, a frame over ${max} bytes)`);
   },
 
   /** The watches open, across connections: tests and a debugging session read it. */
@@ -760,6 +990,12 @@ function hubMessage(S, m, chat = false) {
       if (m.answer === null) {
         out.answer = null;
       }
+      if (m.role === "ask") {
+        // An ask for a password or a code, by the panel's own test: its card
+        // masks every field of words, and hub.answer leaves it to the
+        // computer, Skip included.
+        out.credential = S.isCredentialAsk(m);
+      }
       break;
     case "tool":
       out.status = m.status ?? "pending";
@@ -784,9 +1020,10 @@ function spacesOf(A, conv) {
 
 /**
  * The chat's state as a `state` event has it: the directory's (conv.task,
- * taskInfo), its turn, its queue, its zenius tasks, its name and whether
- * it's archived. Each of a Rename, the agent's title, an archive and an
- * unarchive comes as the chat's "task" change.
+ * taskInfo), its turn, its queue, its zenius tasks, its name, whether it's
+ * archived, and whether and since when it's pinned (All tasks shows Pinned
+ * newest pin first). Each of a Rename, the agent's title, an archive, an
+ * unarchive, a Pin and an Unpin comes as the chat's "task" change.
  */
 function chatState(S, conv) {
   return {
@@ -796,6 +1033,8 @@ function chatState(S, conv) {
     spaces: spacesOf(S.AgentService, conv),
     title: S.taskName(conv),
     archived: !!conv.archivedAt,
+    pinned: !!conv.pinnedAt,
+    pinnedAt: conv.pinnedAt ?? null,
   };
 }
 
@@ -820,6 +1059,8 @@ function snapshot(S, conv) {
       busy: state.busy,
       queued: state.queued,
       archived: state.archived,
+      pinned: state.pinned,
+      pinnedAt: state.pinnedAt,
       messages,
     },
     sent,
@@ -982,7 +1223,10 @@ function workRow(S, conv) {
     state: { ...conv.task },
     spaces: spacesOf(S.AgentService, conv),
     archived: !!conv.archivedAt,
-    // Its caller sends its messages (sidebar.send): hub.reply refuses it.
+    pinned: !!conv.pinnedAt,
+    pinnedAt: conv.pinnedAt ?? null,
+    // Its caller sends its messages (sidebar.send): hub.reply and hub.edit
+    // refuse it.
     remote: !!conv.remote,
   };
 }
@@ -1604,6 +1848,166 @@ function chatOf(service, A, which) {
   throw notFound({ space: which.space });
 }
 
+/** At most PHONE_QUEUED_MAX of the phone's messages wait in a chat's queue. */
+function queueRoom(conv) {
+  if (conv.queue.filter(item => item.source === "phone").length >= PHONE_QUEUED_MAX) {
+    throw tooMany("queued", PHONE_QUEUED_MAX, `${PHONE_QUEUED_MAX} messages from the phone wait in this chat's queue already`);
+  }
+}
+
+// --- A chat's message, and the phone's images -----------------------------------------
+
+/**
+ * The chat that {taskId} or {chatId} names, and its message `id`, the hub's
+ * as hub.chat gives it: a Work chat (chatOf), or a Chat a tab shows or a
+ * saved one (findChat), never a private window's. A message the panel no
+ * longer shows (a step that turned out to be an ask's) is gone, as one an
+ * edit took is.
+ *
+ * @returns {{conv: object|null, message: object}}  conv null for a saved
+ *   Chat: its messages are the chats file's, and none of them is open
+ */
+function messageOf(service, A, which, id) {
+  let conv;
+  let messages;
+  if (which.chatId !== undefined) {
+    const ref = findChat(A, which.chatId);
+    if (!ref) {
+      throw notFound({ chatId: which.chatId });
+    }
+    conv = ref.conv;
+    messages = conv ? conv.messages : ref.saved.messages;
+  } else {
+    conv = chatOf(service, A, which);
+    messages = conv.messages;
+  }
+  const message = messages.find(m => !m.hidden && messageIds.get(m) === id);
+  if (!message) {
+    throw noMessage(id);
+  }
+  return { conv, message };
+}
+
+/**
+ * hub.edit's checks, which hub.editLoss makes too, so a phone that got a
+ * loss line can send the edit: `id` is one of the user's questions, and its
+ * chat takes an edit as the panel's Edit does (startEditing, sendEdit:
+ * never while a turn runs, nor in an archived task). A remote task's
+ * caller sends its messages. A Chat's edit goes with its tab's page,
+ * through the tab's window (chatTab: never a private one), so a tab must
+ * show it.
+ *
+ * @returns {{conv: object, message: object, place: {win: Window, tab: Element}|null}}
+ *   place: the Chat's tab and its window; null for a Work chat
+ */
+function editTarget(service, A, which, id) {
+  const { conv, message } = messageOf(service, A, which, id);
+  if (message.role !== "user") {
+    throw cannot("not_a_question", "that message isn't one of the user's questions");
+  }
+  const busy = () => cannot("busy", "a turn runs: an edit waits for its end, as the panel's does");
+  if (which.chatId !== undefined) {
+    const place = conv && chatTab(conv);
+    if (!place) {
+      throw tabClosed();
+    }
+    if (conv.busy) {
+      throw busy();
+    }
+    return { conv, message, place };
+  }
+  if (conv.remote) {
+    throw cannot("remote", "that is a remote task, whose caller sends its messages (sidebar.send): the phone can't");
+  }
+  if (conv.archivedAt) {
+    throw cannot("archived", "the task is archived: the user unarchives it in the sidebar first");
+  }
+  if (conv.busy) {
+    throw busy();
+  }
+  return { conv, message, place: null };
+}
+
+/**
+ * A window where the sidebar started, for what only a window's realm does
+ * for a Work chat: read the phone's images as the panel reads attached ones,
+ * and give the composer's default question. Never a private window, where
+ * nothing here acts. A Chat's are its tab's window's.
+ */
+function sidebarWindow() {
+  for (const win of Services.wm.getEnumerator("navigator:browser")) {
+    if (!win.closed && win.ucAgentSidebar && !lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
+      return win;
+    }
+  }
+  throw unavailable("no_sidebar", "no window but a private one has started zenius's agent sidebar");
+}
+
+/**
+ * The phone's images, read as the panel reads the ones the user attaches:
+ * by attachments.mjs in `win`'s realm (the glue's readAttachment), so each
+ * is checked, scaled to at most 1568 px on its longer side and thumbed as
+ * the panel's are, and comes out as the panel's composer gives a question's
+ * attachment. One at a time: each decodes at its full size. All of them, or
+ * a refusal: no image reaches a chat unless every one reads. Nothing of one
+ * goes to the log.
+ *
+ * @param {Window} win
+ * @param {{bytes: Uint8Array, mimeType: string, name: string}[]} images  imagesOf's
+ * @returns {Promise<object[]>}
+ */
+async function readImages(win, images) {
+  const read = [];
+  for (const [i, image] of images.entries()) {
+    let file = null;
+    try {
+      // A File of the window's own, as a drop or a paste gives the panel one.
+      file = await win.ucAgentSidebar.readAttachment(new win.File([image.bytes], image.name, { type: image.mimeType }));
+    } catch {}
+    if (win.closed || !win.ucAgentSidebar) {
+      throw unavailable("no_sidebar", "the window that read the images closed meanwhile");
+    }
+    if (file?.kind !== "image") {
+      throw cannot("image_unreadable", `images[${i}] isn't an image the browser can open`);
+    }
+    // The panel's draft file once read (AgentService.fileRead), less its
+    // state and error (panel.js's composed).
+    const { name, kind, info, uri, mimeType, data, thumb } = file;
+    read.push({ name, kind, info, uri, mimeType, data, thumb });
+  }
+  return read;
+}
+
+/**
+ * hub.answer's answers against the ask, as its card takes them: each key a
+ * question's, each pick one of its options' values, one pick for a
+ * question that isn't multi, words only where the card has a field for them
+ * (its wordsFor: the question's "other", or no options), and a pick or
+ * words for every question (askComplete). answerAsk makes the agent's answer
+ * and the card's summary from them, as from the card's.
+ */
+function askChecked(ask, answers) {
+  for (const [key, { picks, text }] of Object.entries(answers)) {
+    const q = ask.questions.find(question => question.key === key);
+    if (!q) {
+      throw cannot("bad_answer", "an answer's key isn't one of the ask's questions'");
+    }
+    if (picks.some(pick => !q.options.some(option => option.value === pick))) {
+      throw cannot("bad_answer", "a pick isn't one of its question's options' values");
+    }
+    if (picks.length > 1 && !q.multi) {
+      throw cannot("bad_answer", "a question that isn't multi takes one pick");
+    }
+    if (text.trim() && !q.other && q.options.length) {
+      throw cannot("bad_answer", "words for a question that takes none: it has options, and no field for words");
+    }
+  }
+  const answered = q => Object.hasOwn(answers, q.key) && (answers[q.key].picks.length > 0 || !!answers[q.key].text.trim());
+  if (!ask.questions.every(answered)) {
+    throw cannot("incomplete", "every question of the ask needs a pick or words");
+  }
+}
+
 // --- The methods ---------------------------------------------------------------------
 
 /**
@@ -1740,42 +2144,67 @@ const handlers = {
     return snap.result;
   },
 
-  // {taskId, text} → {taskId, queued}; {chatId, text} → {chatId, queued}
+  // {taskId, text?, images?} → {taskId, queued}; {chatId, text?, images?} →
+  // {chatId, queued}
   async "hub.reply"(ctx, params) {
     const which = oneOf(params, ["taskId", "chatId"]);
-    const text = textOf(params);
+    const images = imagesOf(params);
+    // With images it's a question without words too, as in the composer.
+    const text = textOf(params, { optional: images.length > 0 });
     const S = await sidebar();
     const A = S.AgentService;
+    // The words, else the composer's default for files (panel.js's composed).
+    const question = win => (text.trim() ? text : win.ucAgentSidebar.defaultQuestion());
     if (which.chatId !== undefined) {
-      const { chat, place } = chatInTab(A, which.chatId);
-      if (chat.queue.filter(item => item.source === "phone").length >= PHONE_QUEUED_MAX) {
-        throw tooMany("queued", PHONE_QUEUED_MAX, `${PHONE_QUEUED_MAX} messages from the phone wait in this chat's queue already`);
+      let { chat, place } = chatInTab(A, which.chatId);
+      queueRoom(chat);
+      // Read in the window of the Chat's tab. The chat may change meanwhile,
+      // so everything is checked again before anything goes, and images that
+      // didn't all read go nowhere.
+      const read = images.length ? await readImages(place.win, images).catch(e => e) : [];
+      ({ chat, place } = chatInTab(A, which.chatId));
+      queueRoom(chat);
+      if (read instanceof Error) {
+        throw read;
       }
       // As the composer's Enter, through the glue of the chat's tab's
       // window: at once when the agent is idle, else queued for the turn's
-      // end, and either way with the tab's page as it is when it goes out.
-      // Marked as from the phone; send() gives a Chat's turn no phone rules.
-      const item = place.win.ucAgentSidebar.enqueue(chat, { question: text, source: "phone" });
+      // end with its images, and either way with the tab's page as it is
+      // when it goes out. Marked as from the phone; send() gives a Chat's
+      // turn no phone rules.
+      const item = place.win.ucAgentSidebar.enqueue(chat, { question: question(place.win), source: "phone", attachments: read });
       return { chatId: which.chatId, queued: !!item };
     }
     const { taskId } = which;
-    const conv = chatOf(ctx.service, A, { taskId });
-    if (conv.remote) {
-      throw invalid("that is a remote task, whose caller sends its messages (sidebar.send): the phone can't");
-    }
-    if (conv.archivedAt) {
-      // As the panel has it: an archived task is read-only until Unarchive.
-      throw invalid("the task is archived: the user unarchives it in the sidebar first");
-    }
-    if (conv.queue.filter(item => item.source === "phone").length >= PHONE_QUEUED_MAX) {
-      throw tooMany("queued", PHONE_QUEUED_MAX, `${PHONE_QUEUED_MAX} messages from the phone wait in this chat's queue already`);
+    const checked = () => {
+      const conv = chatOf(ctx.service, A, { taskId });
+      if (conv.remote) {
+        throw cannot("remote", "that is a remote task, whose caller sends its messages (sidebar.send): the phone can't");
+      }
+      if (conv.archivedAt) {
+        // As the panel has it: an archived task is read-only until Unarchive.
+        throw cannot("archived", "the task is archived: the user unarchives it in the sidebar first");
+      }
+      queueRoom(conv);
+      return conv;
+    };
+    checked();
+    const read = images.length ? await readImages(sidebarWindow(), images).catch(e => e) : [];
+    const conv = checked();
+    if (read instanceof Error) {
+      throw read;
     }
     // As the composer's Enter: at once when the agent is idle, else queued
     // for the turn's end. The user's own words, so a task that had ended
     // comes back as it would for their Enter (USER_SEND); a task the user
     // holds stays theirs, since only the composer's press there gives it
     // back. send() puts the phone's rules before the question.
-    const item = A.enqueue(conv, { question: text, source: "phone", [S.USER_SEND]: true });
+    const item = A.enqueue(conv, {
+      question: read.length ? question(sidebarWindow()) : text,
+      source: "phone",
+      attachments: read,
+      [S.USER_SEND]: true,
+    });
     return { taskId, queued: !!item };
   },
 
@@ -1858,5 +2287,183 @@ const handlers = {
     watch.end();
     st.chats.delete(key);
     return { ok: true };
+  },
+
+  // {taskId, id} or {chatId, id} → {taskId, id, loss} or {chatId, id, loss}
+  async "hub.editLoss"(ctx, params) {
+    const which = oneOf(params, ["taskId", "chatId"]);
+    const id = messageIdOf(params);
+    const S = await sidebar();
+    const A = S.AgentService;
+    // Refused as hub.edit would be now: a phone that has the line can send the edit.
+    const { conv, message } = editTarget(ctx.service, A, which, id);
+    // The edit box's line under its text (panel.js's startEditing), word for
+    // word: what sending the edit makes the agent forget, or null.
+    const loss = S.editLossText(A.editPlan(conv, conv.messages.indexOf(message)), conv.kind === "work");
+    return which.chatId !== undefined ? { chatId: which.chatId, id, loss } : { taskId: conv.uid, id, loss };
+  },
+
+  // {taskId, id, text?, images?} or {chatId, id, text?, images?} → {taskId} or {chatId}
+  async "hub.edit"(ctx, params) {
+    const which = oneOf(params, ["taskId", "chatId"]);
+    const id = messageIdOf(params);
+    const text = textOf(params, { optional: true });
+    const images = imagesOf(params);
+    const S = await sidebar();
+    const A = S.AgentService;
+    let target = editTarget(ctx.service, A, which, id);
+    // The panel's sendEdit: the words, else the composer's default for the
+    // question's passage or files, and the phone's images count as files.
+    const words = text.trim();
+    if (!words && !target.message.selection && !(target.message.attachments ?? []).length && !images.length) {
+      throw invalid("text must be a non-empty string: the question has no passage or files, and no images come");
+    }
+    const read = images.length ? await readImages(target.place?.win ?? sidebarWindow(), images).catch(e => e) : [];
+    // The chat may change while they're read: everything is checked again,
+    // and only then a refusal of the images, or the edit, all of it at once.
+    target = editTarget(ctx.service, A, which, id);
+    if (read instanceof Error) {
+      throw read;
+    }
+    const { conv, message, place } = target;
+    // The panel's sendEdit, with the passage, the files and the carried chat
+    // the question had, and the phone's images after its files. It stays
+    // the phone's, where the panel's own edit makes it the user's at the
+    // computer (ownSource): its Work turn hears the phone's rules, as
+    // hub.reply's does.
+    const edit = {
+      question: words || (place?.win ?? sidebarWindow()).ucAgentSidebar.defaultQuestion(),
+      selection: message.selection ?? "",
+      attachments: [...(message.attachments ?? []), ...read],
+      replace: message,
+      source: "phone",
+    };
+    if (place) {
+      // Through the glue of the Chat's tab's window, as the panel's Edit:
+      // the question goes with the page the tab shows now.
+      place.win.ucAgentSidebar.submit(conv, edit).catch(e => console.error("[zenius] hub:", e));
+      return { chatId: which.chatId };
+    }
+    // send() takes the question and what followed it out and puts the edit
+    // in their place at once, with its note if the agent forgets anything.
+    // As hub.reply's words, it gives back a task that had ended (USER_SEND),
+    // never one the user holds.
+    A.send(conv, { ...edit, carried: message.carried ?? null, [S.USER_SEND]: true }).catch(e => console.error("[zenius] hub:", e));
+    return { taskId: conv.uid };
+  },
+
+  // {taskId, id, answers} or {chatId, id, answers} → {taskId} or {chatId}
+  async "hub.answer"(ctx, params) {
+    const which = oneOf(params, ["taskId", "chatId"]);
+    const id = messageIdOf(params);
+    const answers = answersOf(params);
+    const S = await sidebar();
+    const A = S.AgentService;
+    const { conv, message } = messageOf(ctx.service, A, which, id);
+    if (message.role !== "ask") {
+      throw cannot("not_an_ask", "that message isn't one of the agent's asks");
+    }
+    // Open while its turn waits on it; answered, skipped or ended with its
+    // turn, it's settled (settleAsk), and a saved Chat's never is open.
+    if (!conv || message.answer !== null) {
+      throw cannot("answered", "that ask isn't open now: it was answered, skipped, or ended with its turn");
+    }
+    // The panel's own test: an injected agent may ask for a password or a
+    // code, which belongs in the site, and the card at the computer says so.
+    // So the phone can't answer one, nor Skip it.
+    if (S.isCredentialAsk(message)) {
+      throw cannot("credential", "an ask for a password or a code is answered at the computer only");
+    }
+    if (answers) {
+      askChecked(message, answers);
+    }
+    // The card's Send, or its Skip (null): the agent gets the answer in its
+    // request's shape, and the card shows it as one given at the computer.
+    A.answerAsk(conv, message, answers);
+    return which.chatId !== undefined ? { chatId: which.chatId } : { taskId: conv.uid };
+  },
+
+  // {taskId, id, optionId} → {taskId}: only a Work chat has a permission
+  async "hub.permission"(ctx, params) {
+    const taskId = taskIdOf(params);
+    const id = messageIdOf(params);
+    const optionId = optionIdOf(params);
+    const S = await sidebar();
+    const A = S.AgentService;
+    const { conv, message } = messageOf(ctx.service, A, { taskId }, id);
+    if (message.role !== "permission") {
+      throw cannot("not_a_permission", "that message isn't a permission the agent asks for");
+    }
+    // Settled at its turn's end too (settlePermissions).
+    if (message.answer !== null) {
+      throw cannot("answered", "that permission isn't open now: it was answered, or ended with its turn");
+    }
+    if (!message.options.some(option => option.id === optionId)) {
+      throw cannot("no_option", "optionId isn't one of the permission's options' ids");
+    }
+    // The press of that option's button in the panel: the agent gets it.
+    A.answerPermission(conv, message, optionId);
+    return { taskId };
+  },
+
+  // {taskId, name} → {taskId, title}
+  async "hub.rename"(ctx, params) {
+    const taskId = taskIdOf(params);
+    const name = newNameOf(params);
+    const S = await sidebar();
+    const conv = chatOf(ctx.service, S.AgentService, { taskId });
+    // The Rename box's Enter (panel.js's and directory.sys.mjs's endRename):
+    // a name left as the task shows it renames nothing, since it would
+    // become the user's own, which no later name of the agent's changes.
+    // renameTask makes the name one line of at most 80 characters, and a
+    // blank one gives the task its own name back.
+    if (name !== S.taskName(conv)) {
+      S.AgentService.renameTask(conv, name);
+    }
+    return { taskId, title: S.taskName(conv) };
+  },
+
+  // {taskId, pinned} → {taskId, pinned}
+  async "hub.pin"(ctx, params) {
+    const taskId = taskIdOf(params);
+    const pinned = flagOf(params, "pinned");
+    const S = await sidebar();
+    const A = S.AgentService;
+    const conv = chatOf(ctx.service, A, { taskId });
+    if (pinned && !conv.pinnedAt) {
+      // Where the menu has no Pin to press: an archived task's (Archive
+      // unpins), and Pin once Pinned is full, which the menu shows disabled.
+      if (conv.archivedAt) {
+        throw cannot("archived", "an archived task can't be pinned: the user unarchives it first");
+      }
+      if (!A.canPin()) {
+        const { PIN_CAP } = ChromeUtils.importESModule(`${SIDEBAR}pins.sys.mjs`);
+        throw tooMany("pins", PIN_CAP, `Pinned holds ${PIN_CAP} tasks at most: unpin one first`);
+      }
+      A.pinTask(conv);
+    } else if (!pinned && conv.pinnedAt) {
+      A.unpinTask(conv);
+    }
+    return { taskId, pinned: !!conv.pinnedAt };
+  },
+
+  // {taskId, archived} → {taskId, archived}
+  async "hub.archive"(ctx, params) {
+    const taskId = taskIdOf(params);
+    const archived = flagOf(params, "archived");
+    const S = await sidebar();
+    const A = S.AgentService;
+    const conv = chatOf(ctx.service, A, { taskId });
+    // The menu's Archive: the task goes to Archived, a turn that runs stops
+    // as at the panel's Stop (a remote task ends for its caller), its tabs
+    // stay and its pin goes. No panel moves on from it, as the menu's own
+    // window's does (leaveTask): nothing on the screen changes but the task,
+    // which a panel that shows it shows archived. Unarchive brings it back.
+    if (archived) {
+      A.archiveTask(conv);
+    } else {
+      A.unarchiveTask(conv);
+    }
+    return { taskId, archived: !!conv.archivedAt };
   },
 };
