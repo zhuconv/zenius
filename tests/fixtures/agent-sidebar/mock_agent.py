@@ -11,7 +11,10 @@ as if from a transcript on disk) and fork at a message. With --claude it looks
 like claude-agent-acp, minus resuming and forking: settings `model` and
 `effort`, and a system prompt it can only replace. --uuid gives sessions
 claude-agent-acp's ids (random UUIDs), which Chat's lists of URLs it may
-fetch go by, and with --claude it forks too, as claude-agent-acp does.
+fetch go by, and with --claude it forks too, as claude-agent-acp does: a
+fork of a titled session is titled as Claude Code titles one, its source's
+title with " (fork)" added, which it sends (session_info_update) when the
+fork's first prompt starts, as claude-agent-acp 0.107.0 does.
 --slow-start delays the answer to `initialize`, --slow-session the one to
 `session/new` and --slow-config the one to `session/set_config_option`, as
 a busy agent's, while it reads nothing else. --slow-fork answers
@@ -33,7 +36,8 @@ promptRequired, and the turn ends at once.
 
 Each message of an answer has an id (`messageId`). Each session's questions
 and message ids are kept in LOG.history.json, like transcripts on disk, so a
-restarted agent can fork a session too. session/fork takes the fork point the
+restarted agent can fork a session too, and its title (TITLE:, AFTERTITLE:)
+in LOG.titles.json. session/fork takes the fork point the
 way both real adapters do, in `_meta.jetbrains.air.fork.messageId`: the new
 session has the turns up to the one with that message.
 
@@ -236,19 +240,38 @@ HISTORY = LOG + ".history.json"
 history_lock = threading.Lock()
 histories = {}  # session id -> [{"question": ..., "messages": [message ids]}]
 counters = {"message": 0, "fork": 0}
+# Each session's title, kept beside its history as Claude Code keeps it in
+# the transcript, so a restarted agent titles a fork after its source.
+TITLES = LOG + ".titles.json"
+titles = {}  # session id -> its title
+fork_titles = {}  # with --claude: a fork's title, sent when its first prompt starts
 
 
 def load_histories():
-    try:
-        with open(HISTORY) as f:
-            histories.update(json.load(f))
-    except (OSError, ValueError):
-        pass
+    for path, into in ((HISTORY, histories), (TITLES, titles)):
+        try:
+            with open(path) as f:
+                into.update(json.load(f))
+        except (OSError, ValueError):
+            pass
 
 
 def save_histories():
     with open(HISTORY, "w") as f:
         json.dump(histories, f)
+
+
+def save_titles():
+    with open(TITLES, "w") as f:
+        json.dump(titles, f)
+
+
+def send_title(session, title):
+    """The agent's title for its session (session_info_update), kept for its forks."""
+    with history_lock:
+        titles[session] = title
+        save_titles()
+    update(session, {"sessionUpdate": "session_info_update", "title": title})
 
 
 def new_message(session):
@@ -279,6 +302,10 @@ def fork(params):
         session = str(uuid.uuid4()) if UUID else f"s{os.getpid()}-f{counters['fork']}"
         histories[session] = json.loads(json.dumps(turns))
         save_histories()
+        if CLAUDE and titles.get(source):
+            # Claude Code titles a fork as its source, with " (fork)" added.
+            titles[session] = fork_titles[session] = titles[source] + " (fork)"
+            save_titles()
     sessions[session] = dict(sessions.get(source) or {"model": MODELS[0][0], "effort": "low"})
     return session, None
 
@@ -814,9 +841,14 @@ def prompt(request):
     steers.pop(session, None)
     running.add(session)
     stop = "end_turn"
+    forked = fork_titles.pop(session, None)
+    if forked:
+        # claude-agent-acp 0.107.0 sends a session's stored title when a
+        # prompt starts (titleFromPrompt), a fork's too.
+        update(session, {"sessionUpdate": "session_info_update", "title": forked})
     title = re.search(r"(?:^|\s)TITLE:([^\n]*)", text)
     if title:
-        update(session, {"sessionUpdate": "session_info_update", "title": title.group(1).strip()})
+        send_title(session, title.group(1).strip())
     if "CRASH" in text:
         os._exit(3)
     elif "THINKTITLES" in text:
@@ -1109,7 +1141,7 @@ def prompt(request):
     if after:
         # After the client has seen the turn end, as Codex's title comes.
         time.sleep(0.5)
-        update(session, {"sessionUpdate": "session_info_update", "title": after.group(1).strip()})
+        send_title(session, after.group(1).strip())
 
 
 load_histories()

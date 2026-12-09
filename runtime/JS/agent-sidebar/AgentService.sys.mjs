@@ -2821,11 +2821,23 @@ const SESSION_TITLE_MAX = 80;
 // which the panel never shows.
 const PROMPT_PART = /^(?:(?:https?|file):\/\/|attachment:\S|\[@.*?\]\((?:file|attachment):|<(?:zenius-note|instructions|selection)>)/i;
 
+// The marks at the end of a forked session's title, on one line (oneLine):
+// Claude Code titles a fork as its source with " (fork)" added, numbered
+// in newer builds ("(fork 2)") and repeated in older ones. An edit of an
+// earlier question forks the chat's session (rewind), so without this each
+// edit renamed the chat, and its title kept the marks.
+const FORK_MARKS = /(?:^| )(?:\(fork(?: \d+)?\) ?)+$/;
+// How much of a title the marks are looked for in: far more than a title
+// and its marks, so the look stays quick whatever an agent sends.
+const SESSION_TITLE_SCAN = 1000;
+
 /** A session's title as a chat or a task keeps it: on one line, at most
- * SESSION_TITLE_MAX characters; "" for none, or for a part of a prompt
- * (PROMPT_PART). */
+ * SESSION_TITLE_MAX characters, without a fork's marks (FORK_MARKS); "" for
+ * none, or for a part of a prompt (PROMPT_PART). The marks go before the cut:
+ * cut first, a title could keep part of one. */
 function sessionTitleOf(value) {
-  const title = typeof value === "string" ? oneLine(value, SESSION_TITLE_MAX) : "";
+  const line = typeof value === "string" ? oneLine(value, SESSION_TITLE_SCAN).replace(FORK_MARKS, "") : "";
+  const title = oneLine(line, SESSION_TITLE_MAX);
   return PROMPT_PART.test(title) ? "" : title;
 }
 // agy's session/list: how many of its pages to look through for a chat's
@@ -4539,7 +4551,7 @@ export const AgentService = {
    * answer: it's the agent's words, as the answer is, on one line and at
    * most SESSION_TITLE_MAX characters. A title that is only a question
    * again (questionAgain), or a part of a prompt (sessionTitleOf), changes
-   * nothing.
+   * nothing, nor do a fork's marks (FORK_MARKS): an edit keeps the name.
    *
    * @param {Conversation} conv
    * @param {unknown} title

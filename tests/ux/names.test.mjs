@@ -8,7 +8,7 @@
 // on loopback only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,8 +107,20 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   dir = mkdtempSync(join(tmpdir(), "zen-ux-names-"));
+  const base = join(dir, "config-base.json");
+  execFileSync(process.execPath, [join(FIX, "config.mjs"), "--instance", instance, "--out", base, "--www", www(), "--logs", join(dir, "logs")]);
+  // A mock that looks like claude-agent-acp and forks as it does (--uuid),
+  // titling a fork as Claude Code does.
+  const cfg = JSON.parse(readFileSync(base, "utf8"));
+  const claude = cfg.agents.mockclaude;
+  cfg.agents.mockfork = {
+    ...claude,
+    name: "Mock Fork",
+    args: [...claude.args.slice(0, 2), join(dir, "logs", "mock-fork.log"), "--claude", "--uuid"],
+    env: { ...claude.env, CLAUDE_CODE_EXECUTABLE: "claude" },
+  };
   const config = join(dir, "config.json");
-  execFileSync(process.execPath, [join(FIX, "config.mjs"), "--instance", instance, "--out", config, "--www", www(), "--logs", join(dir, "logs")]);
+  writeFileSync(config, JSON.stringify(cfg, null, 2));
   await chrome(
     `
     await A.tasksReady;
@@ -547,4 +559,123 @@ test("a title that is a part of the prompt names nothing, as Claude Code's is wh
   assert.equal(out.chat, LONG_CUT, "nor one the chats file kept");
   assert.equal(out.about, "Attachment: size limits", "a title about attachments isn't an attachment's URI");
   assert.equal(out.named, "Tokyo flight prices");
+});
+
+test("an edit of a chat's earlier question keeps the chat's name: Claude Code titles the session each edit forks after the one it forked, with ' (fork)' added, and the chat is named without it; a title with a fork's marks, counted or not, names a task without them, marks alone name nothing, only the marks at a title's end go, before the 80-character cut, and a title the chats or tasks file kept with them comes back without them", async () => {
+  const title = `Tokyo flights ${run}`;
+  // Titles that keep what looks like a mark: inside a title, another word
+  // or case, glued to a word.
+  const kept = ["Spoon (fork) and knife", "Garden tools (Fork)", "Road trip forks (forks)", "Spoon(fork)"];
+  // 74 characters: with its mark, past the 80-character cut.
+  const nearCut = "Picnic plan for a weekend at the lake, with sandwiches, lemonade and games";
+  assert.equal(nearCut.length, 74);
+  const out = await chrome(
+    `
+    await S.openPanel();
+    g.setMode("chat");
+    const tabs = [];
+    const uids = [];
+    const res = { sent: [] };
+    const take = A.takeSessionTitle;
+    let conv = null;
+    let back = null;
+    let restored = null;
+    try {
+      tabs.push(await openTab(arg.www + "/names/fork-" + arg.run + ".html"));
+      const chat = g.conversationFor(tabs[0]);
+      A.setHarness(chat, "mockfork", { pick: false });
+      uids.push(chat.uid);
+      // Each title the chat's agent sends, as it sent it.
+      A.takeSessionTitle = function (c, t) {
+        if (c === chat) res.sent.push(t);
+        return take.call(this, c, t);
+      };
+      await ask(tabs[0], "Find the cheapest flight to Tokyo in March TITLE:" + arg.title);
+      await ask(tabs[0], "And which of them leaves in the morning " + arg.run);
+      res.first = chat.sessionTitle;
+      // The user edits the second question twice: each edit forks the
+      // session at the first answer.
+      for (const n of [1, 2]) {
+        const last = chat.messages.filter(m => m.role === "user").at(-1);
+        g.submit(chat, { question: "And which of them leaves before noon, edit " + n + " " + arg.run, selection: "", attachments: [], replace: last }).catch(() => {});
+        await S.until(() => chat.busy, 5000);
+        await S.until(() => !chat.busy, 30000);
+      }
+      A.takeSessionTitle = take;
+      res.edited = chat.sessionTitle;
+      await openDirectory();
+      await S.until(() => rowOf(chat.uid), 3000);
+      res.row = shownRow(chat.uid).name;
+      g.closeDirectory();
+      // Saved with the chat; one a chats file kept with the marks comes
+      // back without them, and the directory names it without them.
+      await A.saveChats();
+      const data = await IOUtils.readJSON(A.chatsPath());
+      const saved = data.chats.find(c => c.uid === chat.uid);
+      res.saved = saved?.sessionTitle ?? null;
+      back = A.restoreChat(JSON.parse(JSON.stringify({ ...saved, uid: "restored-" + chat.uid, sessionTitle: arg.title + " (fork) (fork)" })));
+      res.restored = back.sessionTitle;
+      const uid = "names-fork-" + arg.run;
+      uids.push(uid);
+      A.savedChats.set(uid, { ...JSON.parse(JSON.stringify(saved)), uid, sessionTitle: arg.title + " (fork 3)" });
+      res.listed = A.chats().find(c => c.uid === uid)?.name ?? null;
+      // A task's titles.
+      g.setMode("work");
+      conv = task(arg.long);
+      A.takeSessionTitle(conv, "Picnic plan (fork 2)");
+      res.counted = conv.sessionTitle ?? null;
+      A.takeSessionTitle(conv, "Weekend picnic (fork) (fork 3)");
+      res.several = conv.sessionTitle ?? null;
+      A.takeSessionTitle(conv, "(fork)");
+      A.takeSessionTitle(conv, " (fork 2) ");
+      res.marksAlone = conv.sessionTitle ?? null;
+      // Only Claude Code's marks at the end go: not one inside a title, nor
+      // another word or case, nor one glued to a word.
+      res.kept = [];
+      for (const title of arg.kept) {
+        A.takeSessionTitle(conv, title);
+        res.kept.push(conv.sessionTitle ?? null);
+      }
+      // The marks go before the 80-character cut, which would keep part of one.
+      A.takeSessionTitle(conv, arg.nearCut + " (fork)");
+      res.cut = conv.sessionTitle ?? null;
+      await A.saveTasks();
+      const tasks = await IOUtils.readJSON(A.tasksPath());
+      const kept = tasks.tasks.find(t => t.uid === conv.uid);
+      restored = A.restoreTask(JSON.parse(JSON.stringify({ ...kept, uid: "restored-" + conv.uid, zen: null, sessionTitle: "Picnic plan (fork)" })));
+      res.task = { title: restored.sessionTitle ?? null, name: M.taskName(restored) };
+      return res;
+    } finally {
+      A.takeSessionTitle = take;
+      g.closeDirectory();
+      if (back) A.forget(back);
+      if (restored) A.forget(restored);
+      if (conv) A.removeTask(conv);
+      for (const tab of tabs) win.gBrowser.removeTab(tab, { animate: false });
+      for (const uid of uids) A.savedChats.delete(uid);
+      await A.saveChats();
+      g.setMode("chat");
+    }
+  `,
+    { www: www(), run, title, long: LONG, kept, nearCut }
+  );
+  const forks = readFileSync(join(dir, "logs", "mock-fork.log"), "utf8")
+    .trim()
+    .split("\n")
+    .map(line => JSON.parse(line))
+    .filter(m => m.method === "session/fork");
+  assert.equal(out.first, title, "the agent's title names the chat");
+  assert.equal(forks.length, 2, "each edit forked the session");
+  assert.deepEqual(out.sent, [title, `${title} (fork)`, `${title} (fork) (fork)`], "the agent titled each fork after the one it forked, with ' (fork)' added");
+  assert.equal(out.edited, title, "the chat keeps its name through both edits");
+  assert.equal(out.row, title, "and so does its row in the directory");
+  assert.equal(out.saved, title, "the chats file keeps the name");
+  assert.equal(out.restored, title, "a chat the file kept with the marks comes back without them");
+  assert.equal(out.listed, title, "and the directory names it without them");
+  assert.equal(out.counted, "Picnic plan", "a counted mark names a task by the rest");
+  assert.equal(out.several, "Weekend picnic", "so do several marks");
+  assert.equal(out.marksAlone, "Weekend picnic", "marks alone name nothing");
+  assert.deepEqual(out.kept, kept, "a title keeps a mark inside it, another word or case, and a mark glued to a word");
+  assert.equal(out.cut, nearCut, "the marks go before the 80-character cut");
+  assert.deepEqual(out.task, { title: "Picnic plan", name: "Picnic plan" }, "a task the file kept with a mark comes back without it");
 });

@@ -74,7 +74,12 @@ tests in the same commit.
     (`questionAgain`). Nor does one that is a part of the prompt, as Claude
     Code's is then when the prompt began with something else: the page's
     address (whose query may hold a token) or an attached file's link
-    (`sessionTitleOf`), even one a tasks or chats file kept. A question cut
+    (`sessionTitleOf`), even one a tasks or chats file kept. A title's
+    fork marks don't count: Claude Code titles a session it forks, as an
+    edit does (Editing a message, below), as its source with " (fork)"
+    added, which newer builds number ("(fork 2)"), so a chat keeps its name
+    through an edit, and a title a file kept with the marks comes back
+    without them (`FORK_MARKS`). A question cut
     short is its first line's first sentence, at most 28 columns wide (a CJK or
     other wide character takes two), cut at a clause's end (a CJK clause
     mark, or a comma, semicolon or colon before a space), else at a word's,
