@@ -3588,7 +3588,10 @@ class UiController {
    * the agent sidebar of the window that shows the task, opened if it was
    * closed. With several chats at work, the user then answers the one that
    * asked. A task no Work chat drives (a CLI agent's) opens its read-only
-   * view there, with the hand-off card while it waits for the user.
+   * view there, with the hand-off card while it waits for the user. Where
+   * Zen's Space lock hides the task, the watch waits for Zen's unlock prompt,
+   * so this resolves once the user answers it; a lock during the watch
+   * suspends it.
    *
    * @param {object} rec
    * @param {string|null} [tabId]  the core's id of the task's tab to show
@@ -3682,7 +3685,9 @@ class UiController {
    * that needs the user, else on the task's front tab, and shows that
    * page's permission prompts again. It remembers where the user was; the
    * strip, or a chip where the strip can't be read, says what it shows, and
-   * ⌃Tab goes back (ui/watch.sys.mjs).
+   * ⌃Tab goes back (ui/watch.sys.mjs). Where Zen's Space lock hides the
+   * task's Space, it waits for Zen's unlock prompt and resolves once the
+   * user answers it; a lock during the watch suspends it.
    *
    * @param {object} rec
    * @param {Window|null} [from]  the window the user asked in: with window

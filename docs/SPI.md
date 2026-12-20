@@ -2540,6 +2540,12 @@ deadline += await ctx.gate();
     tabs." as a watch begins, and "Task done: <task>. Control Tab goes back
     to your tabs." as its task ends. The closing pill's announcement then
     says only "This tab closes when you leave it."
+  - Where Zen's Space lock (Zen 1.27, macOS and Windows) hides the task's
+    Space, a Watch waits for Zen's unlock prompt and resolves once the user
+    answers it (false after a cancel). A lock during a watch suspends it:
+    nothing of it shows over the lock, a task that ends meanwhile is said
+    done without its name, and after the unlock the watch goes on if the
+    window is back on the task's tab, else it ends.
   - `ZeniusUI.stopWatching(win, {back})` ends it (with `back`, as ⌃Tab),
     an ended task's way back included. `ZeniusUI.watching(win)` gives the
     watched task's Space id, else null. `ZeniusUI.watchingDone(win)` gives

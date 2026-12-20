@@ -20,6 +20,25 @@
 // leaves it (SPEC §3.5); the hints say "Task done, [⌃Tab] back to your
 // tabs"; ⌃Tab goes back until the user goes elsewhere themselves. Nothing
 // moves by itself.
+//
+// Zen's Space lock (Zen 1.27 on macOS and Windows, zen.spaces.lock.enabled)
+// hides a locked Space's tabs until the user authenticates with their OS
+// account: Zen keeps the Space's empty tab selected, turns any selection of
+// its tabs into that, and asks for the credentials when the window comes to
+// the Space, or when the user is back after Lock Now, the screen lock or
+// idle. The strip and the chip sit outside the Space, so over the lock they
+// would name the task the lock hides. So a watch neither shows past the lock
+// nor ends because of it:
+// - A Watch of a task whose Space is locked waits for Zen's prompt. Once the
+//   user unlocks, it begins on the tab Zen brings back, as on an open Space.
+//   If the window goes elsewhere first (a cancel, after which Zen goes back
+//   to the Space the user was in), it ends without having begun: nothing
+//   showed, and nothing is said.
+// - A lock during a watch suspends it: the hints say nothing until the Space
+//   is open again. Then it goes on if the window is back on the task's tab,
+//   or ends where the user went, as it always has.
+// Where Zen has no Space lock (an older Zen, Linux, the pref off), none of
+// this runs: there's no gZenWorkspaces.isSpaceLocked, or it's always false.
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
@@ -104,6 +123,9 @@ export class Watches {
    * or still has the way back from a task that ended, keeps its way back to
    * where the user first was; otherwise it's `from`.
    *
+   * Where Zen's Space lock hides the task's Space, this resolves once the
+   * user has answered Zen's prompt (#waitForUnlock).
+   *
    * @param {Window} win
    * @param {number} id
    * @param {Place} from  where the user is now
@@ -112,7 +134,10 @@ export class Watches {
    */
   async begin(win, id, from, show) {
     const w = this.#state(win);
-    const back = active(w) ? w.back : from;
+    // A Watch while another waits for Zen's unlock replaces it, and keeps its
+    // way back: the window is on the locked Space now, not where the user was.
+    const back = active(w) ? w.back : (w.pending?.back ?? from);
+    this.#settlePending(win, w, false);
     const before = win.gBrowser.selectedTab;
     w.switching++;
     try {
@@ -125,16 +150,20 @@ export class Watches {
     }
     const tab = win.gBrowser.selectedTab;
     if (!this.hooks.isTaskTab(id, tab)) {
-      // The task's tabs went meanwhile. A watch that this switch took the
-      // window away from ends here: another task's, or an ended task's, on
-      // its page.
+      // The task's tabs went meanwhile, or Zen's Space lock hides them. A
+      // watch that this switch took the window away from ends here: another
+      // task's, or an ended task's, on its page.
       const stays = w.id !== null ? this.hooks.isTaskTab(w.id, tab) : tab === before;
       if (active(w) && !stays) {
         this.#end(win, w);
       }
+      if (lockedHere(win)) {
+        return this.#waitForUnlock(win, w, id, back, show);
+      }
       return false;
     }
     const moved = w.id !== id;
+    this.#unsuspend(win, w);
     w.id = id;
     w.done = null;
     w.back = back;
@@ -192,7 +221,9 @@ export class Watches {
         w.done = { id, name };
         this.#texts(win, w);
         this.#updateChip(win, w);
-        this.hooks.changed(win, { space: null, done: true, name });
+        // Over Zen's Space lock, the window says the task is done without
+        // naming it (#suspend).
+        this.hooks.changed(win, { space: null, done: true, name: w.suspended ? "" : name });
       }
     }
   }
@@ -229,13 +260,193 @@ export class Watches {
         onKey: null,
         onTabSelect: null,
         recheck: null,
+        /** @type {{id: number, back: Place, show: () => Promise<void>, resolve: (shown: boolean) => void, space: string}|null} a Watch waiting for Zen's unlock */
+        pending: null,
+        onPending: null,
+        onUnload: null,
+        /** @type {{tab: Element, space: string}|null} the watch under Zen's Space lock, and the tab it hid */
+        suspended: null,
+        onLock: null,
+        onSpace: null,
       };
       this.#windows.set(win, w);
     }
     return w;
   }
 
+  /**
+   * Zen's Space lock hides task `id`'s Space: the watch waits for Zen's
+   * prompt, and shows nothing meanwhile. Once the user unlocks, Zen brings
+   * back the Space's tab, and the watch begins as it would have on an open
+   * Space: `show` again (the task's tab, its prompts), the hints, and a word
+   * to the agent sidebar. If the window goes elsewhere first, or a newer
+   * Watch comes, it ends without a word.
+   *
+   * @param {Window} win
+   * @param {object} w
+   * @param {number} id
+   * @param {Place} back
+   * @param {() => Promise<void>} show
+   * @returns {Promise<boolean>} whether the window shows the task
+   */
+  #waitForUnlock(win, w, id, back, show) {
+    // Two Watches whose switches overlap (a double click on Open) both get
+    // past begin()'s settle before either waits: the later replaces the
+    // earlier, which resolves false rather than never.
+    this.#settlePending(win, w, false);
+    return new Promise(resolve => {
+      w.pending = { id, back, show, resolve, space: win.gZenWorkspaces.activeWorkspace };
+      // Zen tells of the unlock before it brings back the Space's tab: look
+      // once it has.
+      w.onPending ??= () => Promise.resolve().then(() => this.#pendingCheck(win, w));
+      w.onUnload ??= () => this.#settlePending(win, w, false);
+      win.addEventListener("ZenSpaceLockChanged", w.onPending);
+      win.addEventListener("TabSelect", w.onPending);
+      win.addEventListener("unload", w.onUnload);
+      this.#followSpaces(win, w);
+    });
+  }
+
+  #pendingCheck(win, w) {
+    const p = w.pending;
+    if (!p) {
+      return;
+    }
+    if (win.closed || win.gZenWorkspaces.activeWorkspace !== p.space) {
+      this.#settlePending(win, w, false);
+      return;
+    }
+    if (win.gZenWorkspaces.isSpaceLocked(p.space)) {
+      // Zen still asks, or waits for the user to unlock. A tab the lock
+      // doesn't hide (an Essential) is the user going elsewhere.
+      if (!lockedHere(win)) {
+        this.#settlePending(win, w, false);
+      }
+      return;
+    }
+    this.#settlePending(win, w, null);
+    this.begin(win, p.id, p.back, p.show).then(p.resolve, e => {
+      console.error("[zenius] the watch after Zen's unlock failed", e);
+      p.resolve(false);
+    });
+  }
+
+  /**
+   * The waiting Watch is over: it resolves to `result`, or, with null, to
+   * the begin that follows.
+   */
+  #settlePending(win, w, result) {
+    const p = w.pending;
+    if (!p) {
+      return;
+    }
+    w.pending = null;
+    win.removeEventListener("ZenSpaceLockChanged", w.onPending);
+    win.removeEventListener("TabSelect", w.onPending);
+    win.removeEventListener("unload", w.onUnload);
+    this.#unfollowSpaces(win, w);
+    if (result !== null) {
+      p.resolve(result);
+    }
+  }
+
+  /**
+   * Zen's Space lock took the window off the watched tab (Lock Now, the
+   * screen lock, idle): the watch is suspended, not ended. The hints say
+   * nothing while the lock covers the task. The agent sidebar isn't told,
+   * and ⌃Tab still goes back. Once the Space is open again, #afterLock
+   * decides.
+   *
+   * @param {Window} win
+   * @param {object} w
+   * @param {Element} tab  the tab the lock hid
+   */
+  #suspend(win, w, tab) {
+    w.suspended = { tab, space: win.gZenWorkspaces.activeWorkspace };
+    if (w.chip) {
+      w.chip.hidden = true;
+    }
+    setStripWatching(win, null);
+    // Zen tells of the unlock before it brings back the Space's tab: look
+    // once it has.
+    w.onLock ??= () => Promise.resolve().then(() => this.#afterLock(win, w));
+    win.addEventListener("ZenSpaceLockChanged", w.onLock);
+    this.#followSpaces(win, w);
+  }
+
+  /**
+   * A suspended watch, once the lock no longer covers the window: it goes on
+   * if the window is back on the task's tab, as Zen brings back the tab it
+   * hid, and otherwise ends where the user went, as leaving a watched task
+   * always has.
+   */
+  #afterLock(win, w) {
+    const s = w.suspended;
+    if (!s || win.closed) {
+      return;
+    }
+    if (lockedHere(win) && win.gZenWorkspaces.activeWorkspace === s.space) {
+      return;
+    }
+    const tab = win.gBrowser.selectedTab;
+    if (!(w.id !== null ? this.hooks.isTaskTab(w.id, tab) : tab === s.tab)) {
+      this.#end(win, w);
+      return;
+    }
+    this.#unsuspend(win, w);
+    this.#texts(win, w);
+    this.#updateChip(win, w);
+  }
+
+  #unsuspend(win, w) {
+    if (!w.suspended) {
+      return;
+    }
+    w.suspended = null;
+    win.removeEventListener("ZenSpaceLockChanged", w.onLock);
+    this.#unfollowSpaces(win, w);
+  }
+
+  /**
+   * Zen's Space switches, while a watch waits under the lock: one to another
+   * Space ends it. Zen selects nothing new when both Spaces show its empty
+   * tab (another locked Space, or one with no tabs), so TabSelect can't tell.
+   */
+  #followSpaces(win, w) {
+    if (w.onSpace) {
+      return;
+    }
+    w.onSpace = ({ workspace } = {}) => {
+      // Zen calls its listeners in the middle of the switch: this one
+      // neither throws nor waits.
+      try {
+        if (w.switching) {
+          return;
+        }
+        const space = workspace?.uuid ?? null;
+        if (w.pending && w.pending.space !== space) {
+          this.#settlePending(win, w, false);
+        }
+        if (w.suspended && w.suspended.space !== space) {
+          this.#end(win, w);
+        }
+      } catch (e) {
+        console.error("[zenius] following Zen's Space switch failed", e);
+      }
+    };
+    win.gZenWorkspaces.addChangeListeners?.(w.onSpace);
+  }
+
+  #unfollowSpaces(win, w) {
+    if (!w.onSpace || w.pending || w.suspended) {
+      return;
+    }
+    win.gZenWorkspaces?.removeChangeListeners?.(w.onSpace);
+    w.onSpace = null;
+  }
+
   #end(win, w) {
+    this.#unsuspend(win, w);
     w.id = null;
     w.done = null;
     w.back = null;
@@ -264,9 +475,18 @@ export class Watches {
       if (w.switching) {
         return;
       }
+      if (w.suspended) {
+        this.#afterLock(win, w);
+        return;
+      }
+      const previous = event.detail?.previousTab;
       if (w.id !== null) {
         if (!this.hooks.isTaskTab(w.id, win.gBrowser.selectedTab)) {
-          this.#end(win, w);
+          if (hiddenByLock(win, previous)) {
+            this.#suspend(win, w, previous);
+          } else {
+            this.#end(win, w);
+          }
           return;
         }
         // Another of the task's tabs, or another pane of a split: the chip
@@ -280,7 +500,10 @@ export class Watches {
       // marks that tab closing, in the same call, so look once that's over:
       // a page the user left closes later (the core's closeLeft, a tick on).
       const done = w.done;
-      const previous = event.detail?.previousTab;
+      if (done && hiddenByLock(win, previous)) {
+        this.#suspend(win, w, previous);
+        return;
+      }
       if (done) {
         Promise.resolve().then(() => {
           if (w.done === done && !w.switching && !(previous && (previous.closing || !previous.isConnected))) {
@@ -384,6 +607,10 @@ export class Watches {
   }
 
   #texts(win, w) {
+    // Over Zen's Space lock the hints say nothing (#suspend).
+    if (w.suspended) {
+      return;
+    }
     const { name, done } = this.#hint(w);
     setStripWatching(win, { name, done, key: BACK_KEY, words: BACK_KEY_WORDS });
     if (w.chip) {
@@ -393,7 +620,7 @@ export class Watches {
 
   /** The chip shows only while the strip's words can't be read. */
   #updateChip(win, w) {
-    if (!active(w) || win.closed || stripSeen(win)) {
+    if (!active(w) || w.suspended || win.closed || stripSeen(win)) {
       if (w.chip) {
         w.chip.hidden = true;
       }
@@ -426,6 +653,29 @@ export class Watches {
 /** A watch, or the way back from a task that ended while watched. */
 function active(w) {
   return w.id !== null || w.done !== null;
+}
+
+/**
+ * Whether Zen's Space lock hides the window's Space now: it's locked, and
+ * Zen shows its empty tab. False where Zen has no Space lock.
+ *
+ * @param {Window} win
+ */
+function lockedHere(win) {
+  const spaces = win.gZenWorkspaces;
+  const space = spaces?.activeWorkspace;
+  return !!space && typeof spaces.isSpaceLocked === "function" && !!spaces.isSpaceLocked(space) && !!win.gBrowser.selectedTab?.hasAttribute("zen-empty-tab");
+}
+
+/**
+ * Whether the selection just left `tab` for Zen's lock: the window's Space
+ * is locked now, and `tab` was one of its tabs.
+ *
+ * @param {Window} win
+ * @param {Element|null|undefined} tab  the tab selected before
+ */
+function hiddenByLock(win, tab) {
+  return !!tab && lockedHere(win) && tab.getAttribute("zen-workspace-id") === win.gZenWorkspaces.activeWorkspace;
 }
 
 /**

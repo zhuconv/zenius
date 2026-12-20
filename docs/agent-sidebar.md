@@ -752,7 +752,7 @@ Zen's little window (below):
 | `newTask()` | Work mode on a new task, ready to type |
 | `newChat()` | Chat mode on the selected tab's chat, started over as More > New does (its thread stays saved, except in a private window, which keeps no chats), ready to type |
 | `toggleDirectory()`, `closeDirectory()`, `directoryOpen` | The directory |
-| `watch(uid, { tab })` | Watch a task (on `tab`, one of its tabs, if given) with zenius's `ZeniusUI.watch`; resolves to whether the window shows it. Watching another task keeps the way back |
+| `watch(uid, { tab })` | Watch a task (on `tab`, one of its tabs, if given) with zenius's `ZeniusUI.watch`; resolves to whether the window shows it. Watching another task keeps the way back. Where Zen's Space lock hides the task, it resolves once the user answers Zen's unlock prompt; a lock during the watch suspends it |
 | `stopWatching({ back = true })` | End the watch; with `back`, return to the user's Space and tab. Resolves to whether a watch ended |
 | `takeOver(uid)` | zenius's Take over, then a watch; resolves to whether the user has the task |
 | `openChatOfSpace(space, source)` | The sidebar open on the Work chat that drives zenius task `space` (`AgentService.chatOfSpace`), as zenius's tasks panel's Open, its tab names and a notification's click do, or on the task's read-only view when another agent drives it (`ExternalTasks.ofSpace`, after a `sync`); resolves to whether it shows the task |
