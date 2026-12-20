@@ -7,9 +7,9 @@ import test from "node:test";
 import { isolate, joinParts, labelParts, partsText } from "../../runtime/JS/zenius/ui/text.sys.mjs";
 
 test("labelParts sets each whole name apart, the longest first, and leaves the words around it as they are", () => {
-  assert.deepEqual(labelParts("Resume agent clears this page, so copy what you need from it first.", ["Resume agent"]), [
+  assert.deepEqual(labelParts("Resume agent clears this page, so save or copy what you need from it first.", ["Resume agent"]), [
     { label: "Resume agent" },
-    " clears this page, so copy what you need from it first.",
+    " clears this page, so save or copy what you need from it first.",
   ]);
   assert.deepEqual(labelParts("The agent is waiting for Resume agent.", ["Resume agent"]), ["The agent is waiting for ", { label: "Resume agent" }, "."]);
   // The tasks panel names both of its buttons: "Resume agent" stays whole.

@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- An app's "Edit item" dialog whose Save sits at the page's bottom edge,
+     for the hold pill's band (tests/ux/holdband.test.mjs, issue #14). The
+     test sets the layout in place with <html data-layout>:
+     - "modal": a tall modal from 40 px below the viewport's top to 24 px
+       above its bottom, its footer pinned, Save at the footer's right end;
+     - "bar": an action bar fixed to the viewport's bottom edge, 64 px high,
+       Save exactly centered, Cancel to its left.
+     Synthetic data only. Each submit counts a save in the page
+     (html[data-saves], and data-last-save says which button sent it), and
+     the presses that reach the page are in html[data-pressed]. -->
+<html lang="en" data-layout="modal" data-saves="0">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zoo: edit dialog</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { font: 14px/20px system-ui, sans-serif; background: #eef0f3; color: #15171a; }
+  .list { padding: 24px 32px; }
+  .list h1 { font-size: 18px; margin: 0 0 12px; }
+  .backdrop { position: fixed; inset: 0; background: rgba(15, 18, 24, 0.38); }
+  #edit { box-sizing: border-box; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); display: flex; flex-direction: column; }
+  #edit header { padding: 16px 20px 8px; }
+  #edit h2 { font-size: 17px; margin: 0; }
+  #edit .fields { padding: 8px 20px; display: flex; flex-direction: column; gap: 6px; }
+  #edit label { font-weight: 600; }
+  #edit input { font: inherit; padding: 8px 10px; border: 1px solid #b9bec7; border-radius: 6px; }
+  #edit footer { margin-top: auto; display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid #e3e5e9; }
+  #edit button { font: inherit; height: 36px; min-width: 72px; padding: 0 16px; border-radius: 6px; border: 1px solid #b9bec7; background: #fff; }
+  #edit button#save { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 600; }
+
+  html[data-layout="modal"] #edit { position: fixed; top: 40px; bottom: 24px; left: 0; right: 0; margin-inline: auto; width: min(640px, 92vw); }
+  html[data-layout="bar"] .backdrop { display: none; }
+  html[data-layout="bar"] #edit { margin: 24px auto; width: min(640px, 92vw); }
+  html[data-layout="bar"] #edit footer { position: fixed; left: 0; right: 0; bottom: 0; height: 64px; box-sizing: border-box; padding: 0 16px; margin: 0; background: #fff; border-top: 1px solid #d5d8dd; display: grid; grid-template-columns: 1fr auto 1fr; column-gap: 8px; }
+  html[data-layout="bar"] #edit footer #cancel { grid-column: 1; justify-self: end; }
+  html[data-layout="bar"] #edit footer #save { grid-column: 2; }
+</style>
+</head>
+<body>
+<main class="list" aria-hidden="true">
+  <h1>Items (synthetic)</h1>
+  <ol>
+    <li>synthetic item alpha</li>
+    <li>synthetic item beta</li>
+  </ol>
+</main>
+<div class="backdrop"></div>
+<form id="edit" role="dialog" aria-modal="true" aria-labelledby="edit-title" action="/api/echo" method="post">
+  <header><h2 id="edit-title">Edit item</h2></header>
+  <div class="fields">
+    <label for="name">Name</label>
+    <input id="name" name="name" type="text" autocomplete="off" spellcheck="false" value="">
+  </div>
+  <footer>
+    <button type="button" id="cancel">Cancel</button>
+    <button type="submit" id="save">Save</button>
+  </footer>
+</form>
+<script>
+  "use strict";
+  const root = document.documentElement;
+  const field = document.getElementById("name");
+  let saves = 0;
+  document.getElementById("edit").addEventListener("submit", event => {
+    event.preventDefault();
+    saves += 1;
+    root.dataset.saves = String(saves);
+    root.dataset.lastSave = JSON.stringify({ value: field.value, submitter: event.submitter ? event.submitter.id : null, trusted: event.isTrusted });
+  });
+  let pressed = [];
+  document.addEventListener("mousedown", event => {
+    pressed = [...pressed, (event.target && event.target.id) || (event.target && event.target.localName) || "?"].slice(-6);
+    root.dataset.pressed = JSON.stringify(pressed);
+  }, true);
+</script>
+</body>
+</html>

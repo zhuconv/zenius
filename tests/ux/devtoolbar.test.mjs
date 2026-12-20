@@ -6,10 +6,11 @@
 // callout takes the tests' simulated user clicks there. This file turns it
 // on, watches an agent's task on a loopback page, and checks what zenius does
 // and draws there: the agent's click and typing land on a field under the
-// callout, its cursor is drawn at the click, its card and the watch chip sit
-// on the page below the toolbar, and once the user has pressed the callout's
-// Keep It On, their own click reaches the field it covered. On a Zen without
-// the toolbar (1.25) the same checks run on the page alone.
+// callout, its cursor is drawn at the click, its hand-off pill and the watch
+// chip sit below the toolbar, on the page's part of the stack (the pill in
+// its band, under the page's end), and once the user has pressed the
+// callout's Keep It On, their own click reaches the field it covered. On a
+// Zen without the toolbar (1.25) the same checks run on the page alone.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
@@ -113,7 +114,7 @@ after(async () => {
   server?.close();
 });
 
-test("on a local page under Zen's developer toolbar and its callout, the agent's click and typing land on the field under the callout, its cursor is drawn at the click, and its card sits on the page", async () => {
+test("on a local page under Zen's developer toolbar and its callout, the agent's click and typing land on the field under the callout, its cursor is drawn at the click, and its hand-off pill sits below the toolbar, in its band under the page's end", async () => {
   const view = await h.chrome(`${P}
     await UI.openSpace(rec);
     await until(() => UI.watching(win) === ${space}, 5000);
@@ -169,14 +170,22 @@ test("on a local page under Zen's developer toolbar and its callout, the agent's
     const layer = () => browser.parentElement.querySelector(":scope > .zenius-card-layer");
     await until(() => layer()?.querySelector(".zenius-card"), 5000);
     await sleep(400);
+    // The hand-off's pill is a hold pill: it keeps a band, so the page ends
+    // above it, and the layer runs on from the page's top, below the
+    // toolbar, to the stack's end (notices.sys.mjs, syncBand).
     const page = box(browser);
+    const stack = box(browser.parentElement);
+    const pill = box(layer().querySelector(":scope > .zenius-card[band]"));
     const cards = [...layer().querySelectorAll(".zenius-card")].map(box).filter(Boolean);
     return {
-      layerIsPage: JSON.stringify(box(layer())) === JSON.stringify(page),
-      cardsOnPage: cards.length > 0 && cards.every(c => c.l >= page.l && c.t >= page.t && c.r <= page.r && c.b <= page.b),
+      layerIsPageAndBand: JSON.stringify(box(layer())) === JSON.stringify({ ...page, b: stack.b }),
+      pillInBand: !!pill && pill.l >= page.l && pill.r <= page.r && pill.t >= page.b && pill.b <= stack.b,
+      cardsBelowToolbar: cards.length > 0 && cards.every(c => c.l >= page.l && c.t >= page.t && c.r <= page.r && c.b <= stack.b),
+      boxes: { page, stack, layer: box(layer()), cards },
     };
   `);
-  assert.deepEqual(card, { layerIsPage: true, cardsOnPage: true }, "the hand-off card sits on the page");
+  const { boxes, ...where } = card;
+  assert.deepEqual(where, { layerIsPageAndBand: true, pillInBand: true, cardsBelowToolbar: true }, `the hand-off's pill sits below the toolbar, in its band under the page's end (${JSON.stringify(boxes)})`);
 });
 
 test("the watch chip sits in the page's corner below the toolbar, clicks go through it to the page, and once the user has pressed the callout's Keep It On, their own click reaches the field it covered", async () => {

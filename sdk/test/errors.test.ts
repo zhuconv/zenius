@@ -250,6 +250,8 @@ describe("an error's message", () => {
     const error = fromWireError({ code: "ZEN_TASK_SPACE_USER_IN_CONTROL", message: text, data }, "takeOverTaskSpace", false) as ZeniusError;
     assert.match(error.message, /^takeOverTaskSpace: The user's step in this task space shows a secret/);
     assert.match(error.message, /takeOverTaskSpace\(\) and claimTaskSpace\(\) are refused until then/);
+    // Resume agent clears the page, an unsaved edit with it, as the pill says.
+    assert.ok(error.message.includes("Tell the user to press Resume agent in Zen once they've saved or copied what they need."), error.message);
     // The wait for the hand back, as the guide's "User control" gives it for each kind of host.
     assert.ok(error.message.includes("In Claude Code, run `zenius wait 7` in the background and end your turn"), error.message);
     assert.ok(error.message.includes(`Elsewhere (Codex, agy), keep your turn until \`zenius wait 7 --timeout ${HELD_TURN_WAIT_S}\` exits`), error.message);

@@ -9,6 +9,13 @@
 // can wait in a hidden agent tab without ever appearing over the user's
 // Space (I1). Showing one never moves focus.
 //
+// A pill floats over the page, except a hold pill (the `band` option: the
+// agent's hand-off, the user's Take over). While one shows, the tab's page
+// ends above it (syncBand), so nothing of the page sits under it: the user
+// holds the task to act on the page, and a click aimed at a control at the
+// page's bottom edge must reach it, never the pill's Resume agent or its
+// box (issue #14).
+//
 // Keyboard and screen readers: a pill is a group named by its text, which a
 // screen reader reads as the user Tabs to its buttons (Tab from the page,
 // Shift+Tab from the address bar). It isn't a live region: zenius announces
@@ -100,6 +107,9 @@ const DESC_FOCUSED_MS = 30_000;
  * @property {boolean} [stacked]  the buttons go under the note, not beside
  *   the title: for a long title line. A card with a note and three buttons
  *   always does, since they don't fit beside a title in the pill's width.
+ * @property {boolean} [band]  while it shows, the tab's page ends above it
+ *   (syncBand): the hold pills, which stay up while the user acts on the
+ *   page
  */
 
 /**
@@ -123,6 +133,8 @@ const DESC_FOCUSED_MS = 30_000;
 
 /** @type {WeakMap<Element, Map<string, Shown>>} keyed by tab */
 const shown = new WeakMap();
+/** @type {WeakMap<Element, ResizeObserver>} keyed by layer: keeps its stack's band in step (watchBand) */
+const bandWatches = new WeakMap();
 /** For each pill's id, unique across windows: its buttons' description is under it. */
 let cardSeq = 0;
 
@@ -157,6 +169,8 @@ export function showNotice(tab, value, opts) {
     if (existing.key !== key) {
       existing.key = key;
       fill(existing, tab, value);
+      // A pill that took or dropped its band may keep its size.
+      syncBand(stack);
     }
     return existing.el;
   }
@@ -194,6 +208,7 @@ export function showNotice(tab, value, opts) {
   notices.set(value, entry);
   fill(entry, tab, value);
   layer.append(el);
+  watchBand(el);
   return el;
 }
 
@@ -436,6 +451,7 @@ function fill(entry, tab, value) {
   desc.style.display = "none";
   parts.push(desc);
   el.toggleAttribute("stacked", !!(opts.note || opts.after) && (buttons.length > 0 || !!opts.toggle) && (!!opts.stacked || buttons.length >= 3));
+  el.toggleAttribute("band", !!opts.band);
   // An update keeps the user's focus on the button it was on, or on the
   // pill's first one. One on the toggle stays there: a Space that ticks it
   // shows the pill again, and the next Space must not land on a button. A
@@ -773,6 +789,7 @@ function renderKey(opts) {
     opts.after ?? "",
     !!opts.stacked,
     opts.toggle ? [opts.toggle.label, !!opts.toggle.checked, !!opts.toggle.fixed, opts.toggle.sign ?? null] : null,
+    !!opts.band,
   ]);
 }
 
@@ -795,8 +812,94 @@ function drop(entry) {
   entry.siteWatch?.disconnect();
   entry.siteWatch = null;
   const layer = entry.el.parentElement;
+  const stack = layer?.parentElement ?? null;
+  bandWatches.get(layer)?.unobserve(entry.el);
   entry.el.remove();
   if (layer && !layer.children.length) {
+    bandWatches.get(layer)?.disconnect();
+    bandWatches.delete(layer);
     layer.remove();
+  }
+  // The hold's end gives the page its height back.
+  syncBand(stack);
+}
+
+/**
+ * Keep the band of `el`'s stack in step with its layer (syncBand): any
+ * pill there that changes size, comes, or goes, and the stack's own size.
+ * One watch per layer, for every pill in it: a pill under a hold pill
+ * pushes it up without changing its size.
+ *
+ * @param {Element} el  a pill, in its layer
+ */
+function watchBand(el) {
+  const layer = el.parentElement;
+  const stack = layer?.parentElement;
+  const win = el.ownerDocument.defaultView;
+  if (!stack || !win?.ResizeObserver) {
+    syncBand(stack ?? null);
+    return;
+  }
+  let watch = bandWatches.get(layer);
+  if (!watch) {
+    watch = new win.ResizeObserver(() => syncBand(stack));
+    watch.observe(stack);
+    bandWatches.set(layer, watch);
+  }
+  // Its first look comes before the next paint, so the pill never shows
+  // over the page's end.
+  watch.observe(el);
+}
+
+/**
+ * The band a hold pill keeps (NoticeOptions.band): the tab's <browser>
+ * takes a bottom margin from the top of the highest such pill in the layer
+ * to the stack's end, plus the layer's padding above that pill
+ * (zenius-ux.css). So the page's viewport ends 16 px above the pill, as the
+ * pill ends 16 px above the content area's edge, and nothing of the page
+ * sits under it, at any layout or window size. It follows the pill's real
+ * height, which grows when it wraps on a narrow page or its note opens, and
+ * any pill stacked under it. The layers keep the whole stack: the pill stays
+ * where it was, and the agent's cursor on its page point.
+ *
+ * Read from layout boxes (offsetTop, clientHeight), which the pill's
+ * entrance moves but never changes. A stack with no layout keeps its band
+ * until it has one. A tab in another Space still has one (Zen hides other
+ * tab panels only visually), so its band comes at once.
+ *
+ * @param {Element|null} stack  a tab's .browserStack
+ */
+function syncBand(stack) {
+  if (!stack) {
+    return;
+  }
+  const layer = stack.querySelector(":scope > .zenius-card-layer");
+  const card = layer?.querySelector(":scope > .zenius-card[band]");
+  if (!card) {
+    if (stack.hasAttribute("zenius-band")) {
+      stack.removeAttribute("zenius-band");
+      stack.style.removeProperty("--zenius-band");
+    }
+    return;
+  }
+  if (!stack.clientHeight || !card.getClientRects().length) {
+    return;
+  }
+  const win = stack.ownerDocument.defaultView;
+  const above = parseFloat(win.getComputedStyle(layer).paddingBottom) || 0;
+  // The layer and the <browser> share the stack's one grid cell, and both
+  // end at its end: the card's distance from the layer's end is the band.
+  const band = Math.ceil(layer.clientHeight - card.offsetTop + above);
+  // Never past the page's own room (Zen 1.27's developer toolbar takes the
+  // stack's top): a bigger margin would grow the stack's row, and the
+  // layers with it, out of the content area.
+  const browser = stack.querySelector(":scope > browser");
+  const top = browser ? parseFloat(win.getComputedStyle(browser).marginTop) || 0 : 0;
+  const value = `${Math.max(0, Math.min(band, Math.floor(stack.clientHeight - top)))}px`;
+  if (stack.style.getPropertyValue("--zenius-band") !== value) {
+    stack.style.setProperty("--zenius-band", value);
+  }
+  if (!stack.hasAttribute("zenius-band")) {
+    stack.setAttribute("zenius-band", "");
   }
 }

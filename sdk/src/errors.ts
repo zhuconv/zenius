@@ -81,7 +81,7 @@ const USER_CONTROL_GUIDANCE = [
 const SECRET_STEP_GUIDANCE = [
   "The user's step in this task space shows a secret (your handOff() said so, or the user marked it in Zen), so the task stays theirs until they press Resume agent, which clears the page: takeOverTaskSpace() and claimTaskSpace() are refused until then.",
   "This is a hard stop, not an obstacle to route around: don't retry.",
-  `Tell the user to press Resume agent in Zen once they've copied what they need. ${waitForHandBack("after they press Resume agent")}`,
+  `Tell the user to press Resume agent in Zen once they've saved or copied what they need. ${waitForHandBack("after they press Resume agent")}`,
   "Once the wait exits 0, or the user says they've pressed it, resume with takeOverTaskSpace(spaceId).",
 ].join("\n");
 

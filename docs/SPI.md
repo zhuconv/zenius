@@ -2300,6 +2300,13 @@ deadline += await ctx.gate();
   about:) names none. The pill's label and the hand-off's announcement say
   "on <site>"; a move to another site isn't announced again, since the
   page's own load speaks.
+- **The band.** While the pill of a hand-off or a Take over shows (not a
+  permission hold's, which the user's answer to the browser's own prompt
+  ends), the page's viewport ends 16 px above it (the notices' `band`,
+  below). So a control at the page's bottom edge, such as a dialog's Save,
+  never sits under the pill, and a click aimed at it can't press Resume
+  agent or tick the box (issue #14). The page resizes when the hold starts
+  and when it ends.
 - **The Resume line.** Resume agent clears password, card and code fields
   (the input layer's hand-back guard) and reloads a page where one was typed and
   not sent. So once the user types one in the task's pages (the input layer's
@@ -2311,13 +2318,14 @@ deadline += await ctx.gate();
 - **A secret step** (the agent's hand-off with the core's secret flag:
   spaceChanged's `secret: true`, source `agent`): the user's Resume loads
   about:blank in that tab, history and all, before the agent gets control.
-  So the hold card leads with "Resume agent clears this page, so copy what
-  you need from it first." (`SECRET_LINE`), in place of the Resume line,
-  the agent's words behind the '?', and the hand-off's announcement says it
-  after the task and site. The tasks panel's row says "Resume agent clears
-  the page the agent handed you, so copy what you need from it first."
-  under Resume agent. It lasts for that hold: a hand-off without the flag, a
-  hold the user began, and the agent's run again end it.
+  So the hold card leads with "Resume agent clears this page, so save or
+  copy what you need from it first." (`SECRET_LINE`), in place of the
+  Resume line, the agent's words behind the '?', and the hand-off's
+  announcement says it after the task and site. The tasks panel's row says
+  "Resume agent clears the page the agent handed you, so save or copy what
+  you need from it first." under Resume agent. It lasts for that hold: a
+  hand-off without the flag, a hold the user began, and the agent's run
+  again end it.
 - **The user's own secret mark** (`ZeniusUI.secretToggle`), for a step the
   agent didn't mark: a checkbox on the hand-off's pill and on the user's
   Take over's ("Shows a secret"), and on the agent sidebar's hand-off card
@@ -2333,8 +2341,8 @@ deadline += await ctx.gate();
     that line comes "Until then, the agent can't take it back.": the core
     refuses the agent's own ways back on a step marked secret until the
     user's Resume agent. On a ticked Take over, the tasks panel's row says
-    "Resume agent clears the page you took over, so copy what you need from
-    it first."
+    "Resume agent clears the page you took over, so save or copy what you
+    need from it first."
   - **Unticking it** takes back the user's own mark, never the agent's.
   - **The agent's mark.** When the agent marked the step, the box shows
     ticked at full strength, with "set by the agent" as a small chip after
@@ -2646,13 +2654,26 @@ deadline += await ctx.gate();
   also re-checks Spaces on Zen's `ZenWorkspacesUIUpdate`.
 
 **Notice pills.** `ui/notices.sys.mjs`: `showNotice(tab, value, {title,
-detail, until, tone, note, more, after, buttons, stacked})`, `removeNotice`,
-`noticeText`. A button is `{label, onClick(event), primary, stays, icon}`;
-`icon: "close"` draws a ✕ whose name stays its label ("Dismiss"), and
-`onClick` gets the click, for an action only the user's own click may take.
+detail, until, tone, note, more, after, buttons, stacked, band})`,
+`removeNotice`, `noticeText`. A button is `{label, onClick(event), primary,
+stays, icon}`; `icon: "close"` draws a ✕ whose name stays its label
+("Dismiss"), and `onClick` gets the click, for an action only the user's
+own click may take.
 - One compact line in a chrome layer over the tab's browser, like the
   cursor: never in page DOM or content screenshots, shown only with its tab
   (I1). Bottom center.
+- A pill with `band` (the hold pills) doesn't float over the page: while it
+  shows, the tab's `<browser>` takes a bottom margin from the pill's top to
+  the stack's end, plus the layer's 16 px padding (`syncBand`). So the
+  page's viewport ends 16 px above the pill, at any layout or size.
+  - A ResizeObserver on the layer's pills and the stack keeps it in step:
+    the pill's real height (a narrow page's wrap, its note opened) and any
+    pill stacked under it. It's read from layout boxes, which the pill's
+    entrance moves but never changes, and it goes when the pill does.
+  - Only the `<browser>` moves, beside the top margin Zen 1.27's developer
+    toolbar gives every child of the stack. The layers keep the whole
+    stack, so the pill stays where it was and the agent's cursor on its
+    page point. The band shows Zen's content background.
 - `detail` may hold `{s}`, the whole seconds left until `until`.
 - Buttons act on the first click, also right after the window gains focus.
   Clicks in the first 400 ms after a pill appears are ignored, so a double

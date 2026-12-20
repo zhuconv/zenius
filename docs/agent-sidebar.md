@@ -643,8 +643,9 @@ tests in the same commit.
       of the step as a secret one when the agent didn't mark it, as on
       zenius's pill (`ZeniusUI.secretToggle`; `AgentService.markSecret`
       calls `ZeniusUI.markSecretByUser`). Ticked, what Resume agent clears
-      says "Resume agent clears the page the agent handed you, so copy what
-      you need from it first. Until then, the agent can't take it back."
+      says "Resume agent clears the page the agent handed you, so save or
+      copy what you need from it first. Until then, the agent can't take it
+      back."
       When the agent marked the step, it shows ticked at full strength with
       a "set by the agent" chip, and a click changes nothing; the user's
       own is dimmed from the card's Resume agent on. Only a trusted click or Space

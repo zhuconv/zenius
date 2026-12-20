@@ -45,15 +45,26 @@ before(async () => {
       await sleep(250);
     };
     const inside = (r, w) => r.width > 0 && r.height > 0 && r.left >= -1 && r.top >= -1 && r.right <= w.innerWidth + 1 && r.bottom <= w.innerHeight + 1;
-    /** The pill, on the agent's own page: inside its browser, centered. */
+    /**
+     * Where a card sits on the agent's own page: a pill floats inside its
+     * browser; a hold pill keeps its band, under the page's end, in the
+     * page's own stack. Centered on the page either way.
+     */
+    const placed = (card, t) => {
+      const c = card.getBoundingClientRect();
+      const b = t.linkedBrowser.getBoundingClientRect();
+      const s = t.linkedBrowser.parentElement.getBoundingClientRect();
+      const box = card.hasAttribute("band") ? { left: b.left, right: b.right, top: b.bottom, bottom: s.bottom } : b;
+      const within = c.left >= box.left - 1 && c.right <= box.right + 1 && c.top >= box.top - 1 && c.bottom <= box.bottom + 1;
+      const centered = Math.abs(c.left + c.width / 2 - (b.left + b.width / 2)) <= 1;
+      return { within, centered, c, b };
+    };
+    /** The pill, on the agent's own page: in its band, centered. */
     const pillOn = t => {
       const card = N.noticeElement(t, "zenius-control");
       if (!card) return "no pill";
-      const c = card.getBoundingClientRect();
-      const b = t.linkedBrowser.getBoundingClientRect();
-      const within = c.left >= b.left - 1 && c.right <= b.right + 1 && c.top >= b.top - 1 && c.bottom <= b.bottom + 1;
-      const centered = Math.abs(c.left + c.width / 2 - (b.left + b.width / 2)) <= 1;
-      return within && centered ? "on its page" : JSON.stringify({ card: [c.left, c.top, c.width, c.height], browser: [b.left, b.top, b.width, b.height] });
+      const { within, centered, c, b } = placed(card, t);
+      return within && centered && card.hasAttribute("band") ? "on its page" : JSON.stringify({ card: [c.left, c.top, c.width, c.height], browser: [b.left, b.top, b.width, b.height], band: card.hasAttribute("band") });
     };
     const stripIn = w => {
       const strip = w.document.getElementById("zenius-agents-strip");
@@ -419,10 +430,11 @@ test("in each sidebar layout every card the user can meet sits whole on the agen
       const el = N.noticeElement(tab, id);
       if (!el) return ["no card"];
       const out = [];
-      const c = el.getBoundingClientRect();
-      const b = tab.linkedBrowser.getBoundingClientRect();
-      if (!(c.left >= b.left - 1 && c.right <= b.right + 1 && c.top >= b.top - 1 && c.bottom <= b.bottom + 1)) out.push("off its page");
-      if (Math.abs(c.left + c.width / 2 - (b.left + b.width / 2)) > 1) out.push("off center");
+      const { within: onPage, centered, c } = placed(el, tab);
+      if (!onPage) out.push("off its page");
+      if (!centered) out.push("off center");
+      // Only a hold pill keeps a band.
+      if (el.hasAttribute("band") !== (id === "zenius-control")) out.push(el.hasAttribute("band") ? "a band it shouldn't keep" : "no band");
       const within = r => r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5;
       for (const part of el.querySelectorAll(".zenius-card-title, .zenius-card-detail, .zenius-card-site, .zenius-card-note, .zenius-card-more, .zenius-card-button, .zenius-card-toggle")) {
         if (part.getClientRects().length && !within(part.getBoundingClientRect())) out.push("cut: " + (part.textContent.slice(0, 24) || part.className));

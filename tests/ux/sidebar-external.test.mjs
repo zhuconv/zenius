@@ -1135,7 +1135,7 @@ test("the hand-off card's 'This step shows a secret', as on zenius's pill: with 
       { id }
     );
     const box = { label: "This step shows a secret", checked: false, fixed: false, dimmed: false, sign: null };
-    const secret = "Resume agent clears the page the agent handed you, so copy what you need from it first. Until then, the agent can't take it back.";
+    const secret = "Resume agent clears the page the agent handed you, so save or copy what you need from it first. Until then, the agent can't take it back.";
     assert.deepEqual(out.none, { box: null, clears: null, pill: null }, "no such call in zenius: no box");
     assert.deepEqual(out.off, { box, clears: null, pill: false }, "the box, unticked, on both cards");
     const names = [{ text: "Resume agent", cls: "label-accent", weight: "600", ink: true }];

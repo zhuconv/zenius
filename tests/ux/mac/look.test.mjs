@@ -457,9 +457,10 @@ for (const theme of ["light", "dark"]) {
           {
             const el = N.noticeElement(tab, ${JSON.stringify(value)});
             if (!el) throw new Error("no pill for ${name}");
-            // The pill with some of the page around it, inside the content area.
+            // The pill with some of the page around it, inside the content
+            // area: the page's stack, whose end a hold pill's band takes.
             const r = el.getBoundingClientRect();
-            const b = browser.getBoundingClientRect();
+            const b = browser.parentElement.getBoundingClientRect();
             const x = Math.max(b.left, r.left - 18);
             const y = Math.max(b.top, r.top - 18);
             const right = Math.min(b.right, r.right + 18);

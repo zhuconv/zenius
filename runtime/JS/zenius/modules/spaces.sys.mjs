@@ -1167,9 +1167,9 @@ export class Spaces {
    *     back filled; the UI's card says so
    *   secret: for agentDelegatedToUser, the agent's hand-off said the step
    *     will show a secret, and the hand back blanks the tab; the UI's card
-   *     tells the user to copy what they need first. spaceChanged says
-   *     secretBy "agent" with it; a later mark, the user's own too, comes
-   *     in secretStepChanged's
+   *     tells the user to save or copy what they need first. spaceChanged
+   *     says secretBy "agent" with it; a later mark, the user's own too,
+   *     comes in secretStepChanged's
    *   evidence: for agentDelegatedToUser, label → the evidence each page
    *     the hold loaded afresh had before its load ({reason: detail},
    *     the observe layer's), so the UI's reload card says why

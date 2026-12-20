@@ -41,7 +41,7 @@ const MADE_NOTE = "The agent made this page. It might contain malicious code. Ke
 const RELOADED_NOTE = "A form here may be back to its defaults: check it before you submit.";
 const RELOADED_MORE = "It reloaded without the agent's changes.";
 // A hand-off whose step shows the user a secret (the core's secret flag).
-const SECRET_NOTE = "Resume agent clears this page, so copy what you need from it first.";
+const SECRET_NOTE = "Resume agent clears this page, so save or copy what you need from it first.";
 let h;
 
 /** The site the hold cards name: the fixture's host, isolated as the card's texts are. */
@@ -312,7 +312,7 @@ test("a hand-off whose step shows the user a secret (the core's secret flag, on 
   assert.deepEqual(out.secret, {
     card: { notice: `Agent needs you · ${iso(name)} on ${site()}`, note: `${SECRET_NOTE} ${TELL}`, more: words("Copy the new token"), buttons: ["Resume agent"] },
     heard: [`Agent needs you in ${iso(name)}, on ${site()}. ${SECRET_NOTE} ${words("Copy the new token")}`],
-    row: "Resume agent clears the page the agent handed you, so copy what you need from it first.",
+    row: "Resume agent clears the page the agent handed you, so save or copy what you need from it first.",
   });
   assert.deepEqual(out.updated, { notice: `Agent needs you · ${iso(name)} on ${site()}`, note: `${SECRET_NOTE} ${TELL}`, more: words("Copy the new token, then resume me"), buttons: ["Resume agent"] });
   assert.equal(out.back, null);
@@ -365,8 +365,8 @@ const SECRET_STANDIN = `
   };
 `;
 const HOLD = "Until then, the agent can't take it back.";
-const PANEL_SECRET = "Resume agent clears the page the agent handed you, so copy what you need from it first.";
-const PANEL_TAKEN = "Resume agent clears the page you took over, so copy what you need from it first.";
+const PANEL_SECRET = "Resume agent clears the page the agent handed you, so save or copy what you need from it first.";
+const PANEL_TAKEN = "Resume agent clears the page you took over, so save or copy what you need from it first.";
 const TOGGLE = { label: "Shows a secret", checked: false, fixed: false, sign: null };
 // The agent's own mark: ticked at full strength, with this sign.
 const AGENT_SIGN = "set by the agent";

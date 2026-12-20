@@ -152,12 +152,13 @@ export function clearsLine(label) {
  * The hold card's line after a hand-off with the core's secret flag: the
  * user's step shows them a secret (an API key, a token, a recovery code),
  * and their Resume loads about:blank in that tab, its history gone, before
- * the agent gets control back (the core). So they copy what they need
- * first. It leads the card, before the Resume line it makes moot.
+ * the agent gets control back (the core). So they save or copy what they
+ * need first: an edit they haven't saved there goes with the page (issue
+ * #14). It leads the card, before the Resume line it makes moot.
  */
-export const SECRET_LINE = "Resume agent clears this page, so copy what you need from it first.";
+export const SECRET_LINE = "Resume agent clears this page, so save or copy what you need from it first.";
 /** The same under the tasks panel's Resume agent, away from that page. */
-export const PANEL_SECRET_LINE = "Resume agent clears the page the agent handed you, so copy what you need from it first.";
+export const PANEL_SECRET_LINE = "Resume agent clears the page the agent handed you, so save or copy what you need from it first.";
 /**
  * After a secret step's line, on the pill and the agent sidebar's card:
  * the core refuses the agent's own ways back (takeOver, claim) on a step
@@ -166,7 +167,7 @@ export const PANEL_SECRET_LINE = "Resume agent clears the page the agent handed 
  */
 export const SECRET_HOLD_LINE = "Until then, the agent can't take it back.";
 /** The same there after the user's own Take over, which they ticked as a secret step. */
-export const PANEL_TAKEN_SECRET_LINE = "Resume agent clears the page you took over, so copy what you need from it first.";
+export const PANEL_TAKEN_SECRET_LINE = "Resume agent clears the page you took over, so save or copy what you need from it first.";
 /**
  * The hold pills' checkbox (secretToggle): the user marks the step as one
  * that shows a secret, when the agent didn't. Short, since it shares the
@@ -975,8 +976,8 @@ class UiController {
         secretTyped: false,
         // The agent's hand-off said its step shows the user a secret
         // (spaceChanged's secret), or the user ticked it as one (secretBy
-        // "user"): Resume blanks the page, so the hold's card says to copy
-        // what they need first. The core's marks say so when it can
+        // "user"): Resume blanks the page, so the hold's card says to save
+        // or copy what they need first. The core's marks say so when it can
         // (#secretOf); this is what its events said.
         secretStep: false,
         secretBy: null,
@@ -1826,6 +1827,12 @@ class UiController {
     const named = text => text && labelParts(text, ["Resume agent"]);
     showNotice(tab, CONTROL_NOTICE, {
       ...card,
+      // The page ends above the pill while the user holds the task, so a
+      // control at the page's bottom edge (a dialog's Save) never sits under
+      // it, and a click aimed there can't press Resume agent or tick the box
+      // (issue #14). A permission's pill, which the user's answer to the
+      // browser's own prompt ends, floats as before.
+      band: true,
       ...(after && source === "user" ? { detail: CANT_ACT_DETAIL } : {}),
       note: lead ? namingButtons(named(lead)) : lines.join(" ") || undefined,
       more: (lead && lines.join(" ")) || undefined,
