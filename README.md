@@ -49,14 +49,14 @@ under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 ## Quick Start
 
-zen(ius) runs on macOS and Linux, with Zen 1.24. It's used daily on macOS
-and tested headless on Linux. Windows isn't tested.
+zen(ius) runs on macOS and Linux, with Zen 1.25.1b and 1.27.1b. It's used
+daily on macOS and tested headless on Linux. Windows isn't tested.
 
 ### 0. Get Zen
 
 [Zen](https://zen-browser.app) is a free, open-source browser built on
 Firefox, with vertical tabs and Spaces, close to Arc's look. zen(ius) runs
-inside it. If you already use Zen 1.24, skip to step 1.
+inside it. If you already use one of those Zens, skip to step 1.
 
 - **macOS:** `brew install --cask zen`, or the `.dmg` from
   [zen-browser.app/download](https://zen-browser.app/download).

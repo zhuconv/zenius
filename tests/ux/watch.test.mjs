@@ -280,7 +280,7 @@ test("the panel's tab names and Take over watch too; watching another task keeps
   assert.deepEqual(ended, { watching: null, done: b, hint: "done" }, "the task's end keeps the way back (the tests below)");
 });
 
-test("where the strip can't be read (a collapsed sidebar, compact mode), the chip says the same in the page area's corner and every click goes through it; it goes once the strip can be read", async () => {
+test("where the strip can't be read (a collapsed sidebar, compact mode), the chip says the same in the shown page's corner and every click goes through it; it goes once the strip can be read", async () => {
   const out = await h.chrome(`${P}
     // Where a click at a point lands, by the window's hit test (which skips
     // pointer-events: none): the page (its <browser>) or chrome.
@@ -291,7 +291,8 @@ test("where the strip can't be read (a collapsed sidebar, compact mode), the chi
     const look = () => {
       const c = chip();
       if (!c || c.hidden) return { shown: false };
-      const area = doc.getElementById("tabbrowser-tabpanels").getBoundingClientRect();
+      // The shown page: the selected tab's <browser> (watch.sys.mjs's placeChip).
+      const area = gBrowser.selectedBrowser.getBoundingClientRect();
       const r = c.getBoundingClientRect();
       return {
         shown: true,
@@ -338,6 +339,56 @@ test("where the strip can't be read (a collapsed sidebar, compact mode), the chi
   assert.deepEqual(out.compact, shown, "compact mode keeps the sidebar out of the window");
   assert.equal(out.stopped, true);
   assert.deepEqual(out.back, { shown: false });
+});
+
+test("in a split of the task's pages, the chip sits in the corner of the pane the user picked, and goes with them to the other pane", async () => {
+  const s = await newTask("UI watch split");
+  await h.call("pages.new", { space: s, url: `${h.base}/` });
+  const out = await h.chrome(`${P}
+    const t1 = ctx.resolvePage({ space: ${s}, page: "p1" }).tab;
+    const t2 = ctx.resolvePage({ space: ${s}, page: "p2" }).tab;
+    // Whether the chip is in the top left corner of a tab's page, inside the
+    // 8 px it keeps from the page's edges.
+    const corner = t => {
+      const r = chip().getBoundingClientRect();
+      const a = t.linkedBrowser.getBoundingClientRect();
+      return r.left - a.left >= 0 && r.left - a.left < 20 && r.top - a.top >= 0 && r.top - a.top < 20;
+    };
+    const look = () => ({
+      shown: !!chip() && !chip().hidden,
+      watching: UI.watching(win) === ${s},
+      selected: gBrowser.selectedTab === t1 ? "p1" : gBrowser.selectedTab === t2 ? "p2" : "another tab",
+      inP1: corner(t1),
+      inP2: corner(t2),
+    });
+    const res = {};
+    try {
+      await backToUser();
+      Services.prefs.setBoolPref("zen.view.sidebar-expanded", false);
+      await until(() => doc.documentElement.getAttribute("zen-sidebar-expanded") !== "true");
+      await press(${s}, "open");
+      await until(() => UI.watching(win) === ${s}, 5000);
+      if (panel()?.state === "open") panel().hidePopup();
+      gZenViewSplitter.splitTabs([t1, t2], "vsep", 0);
+      await until(() => doc.querySelectorAll('.browserSidebarContainer[zen-split="true"]').length === 2, 5000);
+      gBrowser.selectedTab = t1;
+      await until(() => gBrowser.selectedTab === t1);
+      await sleep(500);
+      res.p1 = look();
+      gBrowser.selectedTab = t2;
+      await until(() => gBrowser.selectedTab === t2);
+      await sleep(500);
+      res.p2 = look();
+    } finally {
+      try { gZenViewSplitter.unsplitCurrentView(); } catch {}
+      await sleep(300);
+      Services.prefs.setBoolPref("zen.view.sidebar-expanded", true);
+      await backToUser();
+    }
+    return res;
+  `);
+  assert.deepEqual(out.p1, { shown: true, watching: true, selected: "p1", inP1: true, inP2: false }, "in the pane the user picked");
+  assert.deepEqual(out.p2, { shown: true, watching: true, selected: "p2", inP1: false, inP2: true }, "it went with them to the other pane");
 });
 
 test("a watched task's end keeps the way back: the window stays on its page, the strip says 'Task done, [Ctrl+Tab] back to your tabs', a screen reader hears it, and Ctrl+Tab goes back, which closes the page", async () => {

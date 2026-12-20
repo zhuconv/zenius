@@ -6,7 +6,7 @@
 //
 // While a window watches, its strip says so, with the key as a keycap:
 // "Watching <task> [⌃Tab]". Where the strip can't be read (compact mode, a
-// collapsed sidebar), a chip in the page area's top left corner says the
+// collapsed sidebar), a chip in the shown page's top left corner says the
 // same. Both are hints, not controls: the user rejected a Back button left
 // in the session, and one over the page sits where a site's links do, so
 // every click goes through the chip to the page.
@@ -224,6 +224,8 @@ export class Watches {
         chip: null,
         layout: null,
         sizes: null,
+        /** @type {Element|null} the page whose box `sizes` follows */
+        sized: null,
         onKey: null,
         onTabSelect: null,
         recheck: null,
@@ -265,7 +267,11 @@ export class Watches {
       if (w.id !== null) {
         if (!this.hooks.isTaskTab(w.id, win.gBrowser.selectedTab)) {
           this.#end(win, w);
+          return;
         }
+        // Another of the task's tabs, or another pane of a split: the chip
+        // goes to the page shown now.
+        this.#updateChip(win, w);
         return;
       }
       // An ended task's way back lasts until the user goes elsewhere
@@ -279,6 +285,8 @@ export class Watches {
         Promise.resolve().then(() => {
           if (w.done === done && !w.switching && !(previous && (previous.closing || !previous.isConnected))) {
             this.#end(win, w);
+          } else if (w.done === done) {
+            this.#updateChip(win, w);
           }
         });
       }
@@ -311,6 +319,7 @@ export class Watches {
       w.layout = null;
       w.sizes?.disconnect();
       w.sizes = null;
+      w.sized = null;
       clearTimeout(w.settleTimer);
     }
     if (!w.swallowUntil) {
@@ -399,12 +408,16 @@ export class Watches {
     const { name, done } = this.#hint(w);
     setChipText(w.chip, name, done);
     w.chip.hidden = false;
-    if (!w.sizes) {
-      const area = win.document.getElementById("tabbrowser-tabpanels");
-      if (area) {
-        w.sizes = new win.ResizeObserver(() => w.chip && !w.chip.hidden && placeChip(win, w.chip));
-        w.sizes.observe(area);
+    // It follows the shown page's box, which the window's size, a split's
+    // panes and a toolbar Zen puts above the page in its tab all change.
+    const page = win.gBrowser.selectedBrowser;
+    if (page && w.sized !== page) {
+      w.sizes ??= new win.ResizeObserver(() => w.chip && !w.chip.hidden && placeChip(win, w.chip));
+      if (w.sized) {
+        w.sizes.unobserve(w.sized);
       }
+      w.sizes.observe(page);
+      w.sized = page;
     }
     placeChip(win, w.chip);
   }
@@ -481,13 +494,16 @@ function setChipText(chip, name, done) {
 }
 
 /**
- * In the page area's top left corner, small: never over the page's top
+ * In the shown page's top left corner, small: never over the page's top
  * middle, where its search and sign-in fields sit, and at most 280 px or
- * 40 % of the page area wide (a long name is cut).
+ * 40 % of the page wide (a long name is cut). The page is the selected
+ * tab's <browser>, not the tab panels: a toolbar Zen puts above the page in
+ * the tab (Zen 1.27's developer toolbar on a local page) is inside the
+ * panels' box, and in a split the panels hold every pane.
  */
 function placeChip(win, chip) {
   const host = chip.parentNode;
-  const area = win.document.getElementById("tabbrowser-tabpanels") ?? win.gBrowser.selectedBrowser;
+  const area = win.gBrowser.selectedBrowser;
   if (!host || !area) {
     return;
   }

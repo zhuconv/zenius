@@ -89,11 +89,12 @@
     // Zen's little window (1.25), a small window for opening a link or an
     // address quickly, never shows the panel, the user's call: there every
     // way into it does nothing, as Zen's own sidebar commands do nothing
-    // there. Zen marks the window's root before the window loads
-    // (ZenPreloadedScripts.js; ZenLittleWindow.isLittleWindow reads the same
-    // mark), and the mark stays for the window's life: its tab goes to a
-    // regular window as the little window closes. A Zen without little
-    // windows never sets it.
+    // there (from Zen 1.27 the browser keeps no sidebar state there either:
+    // SidebarController.inSingleTabWindow). Zen marks the window's root
+    // before the window loads (ZenPreloadedScripts.js;
+    // ZenLittleWindow.isLittleWindow reads the same mark), and the mark stays
+    // for the window's life: its tab goes to a regular window as the little
+    // window closes. A Zen without little windows never sets it.
     const LITTLE_WINDOW = document.documentElement.hasAttribute("zen-little-window");
 
     const PANEL = "viewAgentSidebar";
@@ -125,17 +126,26 @@
         // splitter leave 4 px plus the splitter's width there, whatever the
         // separation, and Firefox pads the box's start (var(--space-small),
         // inline). So the splitter takes back the tabbox's gap on one side and
-        // its own width, and the panel fills the box. In a split with the box
-        // on the right ([sidebar-positionend]), the splitter takes back the
-        // last pane's right margin too (on the left, the first pane has none).
+        // its own width, and the panel fills the box.
         "#sidebar-box[agent-sidebar] ~ #sidebar-splitter { margin-inline: calc((var(--splitter-width, 2px) + var(--zen-element-separation)) / -2) !important; }",
-        "#tabbrowser-tabbox[zen-split-view='true'] > #sidebar-box[agent-sidebar][sidebar-positionend] ~ #sidebar-splitter { margin-inline: calc((var(--splitter-width, 2px) + var(--zen-element-separation) + var(--zen-split-row-gap, 0px)) / -2) !important; }",
-        // In a split, Zen pulls the tabbox's right edge out by
-        // --zen-split-column-gap (its margin-right), meant for the last pane's
-        // margin. With the box on the right, that put the box past the window's
-        // edge, so the box takes it back: its right edge stays where it is
-        // outside a split.
-        "#tabbrowser-tabbox[zen-split-view='true'] > #sidebar-box[agent-sidebar][sidebar-positionend] { margin-right: var(--zen-split-column-gap) !important; }",
+        // In a split, each pane keeps a margin of --zen-split-row-gap on the
+        // window's outer side, and Zen pulls the panes out by
+        // --zen-split-column-gap to take back the last pane's. Zen 1.25 pulls
+        // the whole tabbox (its margin-right), which took a box on the right
+        // past the window's edge; Zen 1.27 pulls only the tab panels, which
+        // put the last pane under the box. With the box on the right
+        // ([sidebar-positionend]), cancel the tabbox's pull and pull the
+        // panels by exactly the panes' margin: the last pane then ends where
+        // the page does outside a split, the splitter's rule above holds, and
+        // the box stays where it is outside a split.
+        "#tabbrowser-tabbox[zen-split-view='true']:has(> #sidebar-box[agent-sidebar][sidebar-positionend]) { margin-right: 0 !important; }",
+        // Its weight (1,2,0, the attribute named twice) puts it above Zen
+        // 1.27's pull (1,1,0) and below Zen 1.27's rule for its tabs on the
+        // right (1,3,0): that rule moves the panes' margin to the window's
+        // left and leaves the panels' right edge alone, so there the last pane
+        // has no margin to take back. Zen 1.25 keeps the margin on the right
+        // in either case.
+        ":where(#tabbrowser-tabbox:has(> #sidebar-box[agent-sidebar][sidebar-positionend])) > #tabbrowser-tabpanels[zen-split-view][zen-split-view='true'] { margin-right: calc(-1 * var(--zen-split-row-gap)); }",
         "#sidebar-box[agent-sidebar] { padding: 0 !important; }",
         // One area, like the page's box beside it: the panel's background
         // (panel.css's --bg) edge to edge, with the page's corner and shadow
@@ -1000,10 +1010,15 @@
               // sidebar state a new window copies from the one that opened
               // it, or the last window's when none did, nor from
               // Ctrl+Alt+Z's toggle or another window's show. It's
-              // registered there all the same, so that state keeps naming
-              // the panel and the window passes it on as it came: to a
-              // window opened from it, and as the last window to close, to
-              // the next one. Without the panel the browser would drop it.
+              // registered there all the same: on Zen 1.25 that state keeps
+              // naming the panel and the window passes it on as it came, to
+              // a window opened from it and, as the last window to close, to
+              // the next one; without the panel the browser would drop it.
+              // Zen 1.27 keeps no sidebar state in a little window
+              // (SidebarController.inSingleTabWindow): a window opened from
+              // it starts without the panel, as the last window it leaves
+              // the saved state as it was, and the next regular window gets
+              // the panel from Zen's session.
               visible: !LITTLE_WINDOW,
             },
             PANEL

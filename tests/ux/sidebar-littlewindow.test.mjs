@@ -5,7 +5,9 @@
 // (SidebarController.startDelayedLoad), or, opened from none, the state the
 // last window to close left, and to the sidebar a little window was a
 // browser window like any other. Now every way in does nothing there,
-// the user's call, as Zen's own sidebar commands do nothing there; the
+// the user's call, as Zen's own sidebar commands do nothing there (and from
+// Zen 1.27 the browser keeps no sidebar state in a little window, a
+// single-tab window to it, so there's none to copy or check there); the
 // window it came from keeps its panel as it was; its tab, moved into a
 // regular window, has the panel there as any tab does; and a remote task's
 // arrival card, which a little window doesn't show, shows in the window
@@ -63,11 +65,20 @@ const LITTLE = `
     command: !!w.document.getElementById("cmd_agentSidebarToggle"),
     panel: w.SidebarController.sidebars.has(PANEL) ? { visible: w.SidebarController.sidebars.get(PANEL).visible ?? true } : null,
   });
-  /** The panel and its state as the browser keeps them for the window: what a new window copies. */
+  /**
+   * The panel and its state as the browser keeps them for the window: what a
+   * new window copies. Null where it keeps none.
+   */
   const stateIn = w => {
-    const { command, panelOpen } = w.SidebarController.getUIState() ?? {};
-    return { command, panelOpen };
+    const state = w.SidebarController.getUIState();
+    return state ? { command: state.command, panelOpen: state.panelOpen } : null;
   };
+  /**
+   * Whether the browser keeps a sidebar state in \`w\` at all: not in what the
+   * sidebar takes for a single-tab window, which from Zen 1.27 a little
+   * window is (SidebarController.inSingleTabWindow).
+   */
+  const keepsState = w => !w.SidebarController.inSingleTabWindow;
   /**
    * A little window from \`opener\` as Zen opens one, on \`url\`, or, with
    * none, as its address bar alone: once its sidebar has started, the
@@ -166,7 +177,25 @@ const LITTLE = `
   };
 `;
 
-test("a little window opened from a window with the panel open shows no panel, though it copies that window's sidebar state; nothing brings it up there: ⌘⇧A (its command, and the real keys, with Zen's own keys on them still off), Ctrl+Alt+Z's toggle, another window's show and openChat, the address bar's '>' (no row) or startWorkChat (no sidebar there); it gets no window.ucAgentSidebar and no AgentService listener, and doctor counts its start; the regular window's panel stays as it was", async t => {
+/**
+ * The little window's own sidebar state as the tests expect it: a copy that
+ * names the panel, open, where Zen keeps a sidebar state in a little window
+ * (Zen 1.25), and none where it keeps none (Zen 1.27 on, to which a little
+ * window is a single-tab window). It checks first that this Zen does the one
+ * or the other as its version says, so a check that has nothing to look at
+ * says so.
+ */
+function littleState(out, all) {
+  // parseInt: a version such as 1.28b has no patch number.
+  const [major, minor] = out.zen.split(".").map(n => parseInt(n, 10));
+  assert.equal(out.keepsState, major === 1 && minor < 27, `Zen ${out.zen} ${out.keepsState ? "keeps" : "keeps no"} sidebar state in a little window: ${all}`);
+  if (!out.keepsState) {
+    console.log(`# Zen ${out.zen} keeps no sidebar state in a little window: there is none to check there`);
+  }
+  return out.keepsState ? { command: "viewAgentSidebar", panelOpen: true } : null;
+}
+
+test("a little window opened from a window with the panel open shows no panel, though it copies that window's sidebar state where Zen keeps one there; nothing brings it up there: ⌘⇧A (its command, and the real keys, with Zen's own keys on them still off), Ctrl+Alt+Z's toggle, another window's show and openChat, the address bar's '>' (no row) or startWorkChat (no sidebar there); it gets no window.ucAgentSidebar and no AgentService listener, and doctor counts its start; the regular window's panel stays as it was", async t => {
   if (noLittleWindow) {
     t.skip(noLittleWindow);
     return;
@@ -185,6 +214,8 @@ test("a little window opened from a window with the panel open shows no panel, t
       res.regularBefore = { ...panelIn(R), state: stateIn(R) };
       const lw = await openLittle(R, arg.url);
       res.little = lw.document.documentElement.hasAttribute("zen-little-window") && ZenLittleWindow.isLittleWindow(lw);
+      res.keepsState = keepsState(lw);
+      res.zen = Services.appinfo.version;
       await S.until(() => lw.gBrowser.selectedBrowser.currentURI.spec === arg.url, 15000);
       res.opened = { ...panelIn(lw), state: stateIn(lw), ...startIn(lw), listeners: { tasks: A.taskListeners.size - base.tasks, chats: (A.chatListeners?.size ?? 0) - base.chats } };
       const doctor = await sidebarStatus();
@@ -265,13 +296,14 @@ test("a little window opened from a window with the panel open shows no panel, t
   const all = JSON.stringify(out);
   const open = { open: true, box: true };
   const none = { open: false, box: false };
+  const copied = littleState(out, all);
   assert.deepEqual(out.regularBefore, { ...open, state: { command: "viewAgentSidebar", panelOpen: true } }, `the regular window shows the panel: ${all}`);
   assert.equal(out.little, true, `Zen opened a little window: ${all}`);
   assert.deepEqual(
     out.opened,
     {
       ...none,
-      state: { command: "viewAgentSidebar", panelOpen: true },
+      state: copied,
       start: { error: null },
       glue: false,
       key: true,
@@ -279,7 +311,7 @@ test("a little window opened from a window with the panel open shows no panel, t
       panel: { visible: false },
       listeners: { tasks: 0, chats: 0 },
     },
-    `the little window copied the state that shows the panel, and shows none: its sidebar started with the panel registered hidden and the key, and nothing else: ${all}`
+    `the little window shows no panel, and copied the state that shows it where Zen keeps one: its sidebar started with the panel registered hidden and the key, and nothing else: ${all}`
   );
   assert.deepEqual(out.doctor, { windows: 1, open: 1, failed: 0 }, `doctor counts the little window's start: ${all}`);
   assert.ok(out.zenKeys.little.length > 0, `Zen has keys of its own on the sidebar's: ${all}`);
@@ -300,7 +332,7 @@ test("a little window opened from a window with the panel open shows no panel, t
   assert.deepEqual({ ours: out.urlbar.little.ours, dynamic: out.urlbar.little.dynamic }, { ours: 0, dynamic: 0 }, `and no '>' row: ${all}`);
   assert.equal(out.startWorkChat, "This window has no agent sidebar", `startWorkChat finds no sidebar in the little window: ${all}`);
   assert.equal(out.tasks, 0, `no task was made: ${all}`);
-  assert.deepEqual(out.end, { ...none, state: { command: "viewAgentSidebar", panelOpen: true } }, `the little window still shows no panel, and keeps the state it copied: ${all}`);
+  assert.deepEqual(out.end, { ...none, state: copied }, `the little window still shows no panel, and keeps the state it copied, if any: ${all}`);
   assert.deepEqual(out.closed, { tasks: 0, chats: 0 }, `closed, nothing of it is left in AgentService: ${all}`);
   assert.deepEqual(
     out.regularAfter,
@@ -326,6 +358,8 @@ test("a little window that is only its address bar, opened from a window with th
     try {
       const lw = await openLittle(R);
       res.urlbarOnly = lw.document.documentElement.hasAttribute("zen-little-window-urlbar-only");
+      res.keepsState = keepsState(lw);
+      res.zen = Services.appinfo.version;
       res.opened = { ...panelIn(lw), state: stateIn(lw), glue: "ucAgentSidebar" in lw };
       lw.document.getElementById("cmd_agentSidebarToggle").doCommand();
       await S.sleep(500);
@@ -347,12 +381,12 @@ test("a little window that is only its address bar, opened from a window with th
   const all = JSON.stringify(out);
   const none = { open: false, box: false };
   assert.equal(out.urlbarOnly, true, `the little window is only its address bar: ${all}`);
-  assert.deepEqual(out.opened, { ...none, state: { command: "viewAgentSidebar", panelOpen: true }, glue: false }, `it copied the state that shows the panel, and shows none: ${all}`);
+  assert.deepEqual(out.opened, { ...none, state: littleState(out, all), glue: false }, `it shows no panel, and copied the state that shows it where Zen keeps one: ${all}`);
   assert.deepEqual(out.command, { ...none, closed: false }, `⌘⇧A's command does nothing there, and doesn't close it either: ${all}`);
   assert.deepEqual(out.regular, { open: true, box: true }, `the regular window's panel stays open: ${all}`);
 });
 
-test("a little window opened from no window (as a link from another app opens one when no browser window is open) shows no panel, though it takes the sidebar state the last window to close left with the panel open", async t => {
+test("a little window opened from no window (as a link from another app opens one when no browser window is open) shows no panel, though, where Zen keeps a sidebar state there, it takes the one the last window to close left with the panel open", async t => {
   if (noLittleWindow) {
     t.skip(noLittleWindow);
     return;
@@ -373,6 +407,8 @@ test("a little window opened from no window (as a link from another app opens on
       res.backup = { command, panelOpen };
       const lw = await openLittle(null, arg.url);
       res.opener = lw.opener ? (lw.opener === R ? "the regular window" : "another window") : null;
+      res.keepsState = keepsState(lw);
+      res.zen = Services.appinfo.version;
       res.opened = { ...panelIn(lw), state: stateIn(lw), glue: "ucAgentSidebar" in lw, panel: startIn(lw).panel };
       await lw.SidebarController.toggle();
       res.toggle = panelIn(lw);
@@ -398,8 +434,8 @@ test("a little window opened from no window (as a link from another app opens on
   assert.equal(out.opener, null, `the little window has no opener: ${all}`);
   assert.deepEqual(
     out.opened,
-    { ...none, state: { command: "viewAgentSidebar", panelOpen: true }, glue: false, panel: { visible: false } },
-    `it took the state that shows the panel, and shows none: ${all}`
+    { ...none, state: littleState(out, all), glue: false, panel: { visible: false } },
+    `it shows no panel, and took the state that shows it where Zen keeps one: ${all}`
   );
   assert.deepEqual(out.toggle, none, `Ctrl+Alt+Z's toggle shows nothing there: ${all}`);
   assert.deepEqual(out.regular, { open: true, box: true }, `the regular window's panel stays open: ${all}`);

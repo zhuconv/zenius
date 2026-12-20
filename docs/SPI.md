@@ -2509,11 +2509,15 @@ deadline += await ctx.gate();
     back to your tabs" and the strip's own news.
   - Where the strip can't be read (`stripSeen`: a collapsed sidebar, which
     shows only its dot, or compact mode while the sidebar is away), a chip
-    in the page area's top left corner (`#zenius-watch-pill`) says the
-    same. It's at most 280 px or 40 % of the page area wide, never over the
-    page's top middle, and every click goes through it to the page. It
-    follows compact mode, the sidebar's hover and width, and the window's
-    size, 300 ms after each change (Zen's slide).
+    in the shown page's top left corner (`#zenius-watch-pill`) says the
+    same. The page is the selected tab's `<browser>`: in a split, the
+    selected pane; below a toolbar Zen puts above the page in its tab (Zen
+    1.27's developer toolbar on a local page). It's at most 280 px or 40 %
+    of the page wide, never over the page's top middle, and every click
+    goes through it to the page. It follows compact mode, the sidebar's
+    hover and width, and the window's size, 300 ms after each change (Zen's
+    slide), and the shown page: another of the task's tabs or panes, and
+    that page's size.
   - ⌃Tab goes back: the user's own key only (trusted), caught in the
     system group at the window before Zen's tab box and ctrlTab see it, and
     the rest of that press is swallowed. Whenever the window doesn't watch,
@@ -5214,7 +5218,7 @@ Provided by the user's Zen (fx-autoconfig 0.10.16). zenius never edits the
 app bundle, and writes the loader only with `--loader`:
 - `<app>/config.js` and `<app>/defaults/pref/config-prefs.js`. `<app>` is
   `/Applications/Zen.app/Contents/Resources` on the Mac, and the directory
-  of the `zen` binary on Linux (`~/opt/zen-1.25b` on the Linux server). A Zen update
+  of the `zen` binary on Linux (`~/opt/zen-1.27.1b` on the Linux server). A Zen update
   deletes `config.js`; putting it back needs the user's OK. `install.sh`
   warns when it's missing.
 - `<profile>/chrome/utils/boot.sys.mjs` and

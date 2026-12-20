@@ -106,7 +106,7 @@ test("the drawer hides the page under it: over about:config's Delete button, a p
 // The gap between the sidebar and the page beside it was too wide. Two
 // panes of a Zen split sit --zen-split-row-gap apart, the user's
 // --zen-element-separation.
-test("the sidebar sits one --zen-element-separation from the page, as a Zen split's two panes do, with its top and bottom on the page's and its outer edge as far from the window's as the page's: at Zen's 8 px, at a separation of 12 px, on the left, and beside a split's panes on either side", async () => {
+test("the sidebar sits one --zen-element-separation from the page, as a Zen split's two panes do, with its top and bottom on the page's and its outer edge as far from the window's as the page's: at Zen's 8 px, at a separation of 12 px, on the left, beside a split's panes on either side, and with Zen's tabs on the right", async () => {
   await useMock();
   const out = await chrome(`
     const doc = win.document;
@@ -142,6 +142,14 @@ test("the sidebar sits one --zen-element-separation from the page, as a Zen spli
       await S.until(() => doc.getElementById("sidebar-box").hasAttribute("sidebar-positionend") === !left, 3000);
       await S.sleep(500);
     };
+    // Zen's tabs on the right: Zen 1.27 then moves its split's pull and the
+    // panes' margin to the window's left (zen-split-view.css).
+    const RIGHT_SIDE = "zen.tabs.vertical.right-side";
+    const tabsRight = async right => {
+      Services.prefs.setBoolPref(RIGHT_SIDE, right);
+      await S.until(() => (doc.documentElement.getAttribute("zen-right-side") === "true") === right, 3000);
+      await S.sleep(800);
+    };
     const a = await S.openTab(${JSON.stringify(`${www()}/article.html`)});
     let b = null;
     const res = {};
@@ -159,6 +167,9 @@ test("the sidebar sits one --zen-element-separation from the page, as a Zen spli
       await place(true);
       res.left = measure();
       await place(false);
+      await tabsRight(true);
+      res.tabsRight = measure();
+      await tabsRight(false);
       b = await S.openTab(${JSON.stringify(`${www()}/flights.html`)});
       win.gZenViewSplitter.splitTabs([a, b]);
       await S.until(() => doc.querySelectorAll('.browserSidebarContainer[zen-split="true"]').length === 2, 5000);
@@ -166,8 +177,12 @@ test("the sidebar sits one --zen-element-separation from the page, as a Zen spli
       res.split = measure();
       await place(true);
       res.splitLeft = measure();
+      await place(false);
+      await tabsRight(true);
+      res.splitTabsRight = measure();
     } finally {
       Services.prefs.clearUserPref("zen.theme.content-element-separation");
+      Services.prefs.clearUserPref(RIGHT_SIDE);
       if (hadPosition) {
         Services.prefs.setBoolPref(POSITION, position);
       } else {
@@ -191,6 +206,10 @@ test("the sidebar sits one --zen-element-separation from the page, as a Zen spli
   assert.deepEqual(out.left, { ...pane, edge: null }, "on the left of the page");
   assert.deepEqual(out.split, { ...pane, paneGap: 8 }, "beside a split's last pane, as far as the panes are apart, and as far from the window's edge as outside a split");
   assert.deepEqual(out.splitLeft, { ...pane, paneGap: 8, edge: null }, "on the left of a split's first pane");
+  // With Zen's tabs on the right, the box's outer edge is beside them, not the
+  // window's edge: there it stays where it is outside a split.
+  assert.deepEqual({ ...out.tabsRight, edge: null }, { ...pane, edge: null }, "beside the page, with Zen's tabs on the right");
+  assert.deepEqual(out.splitTabsRight, { ...pane, paneGap: 8, edge: out.tabsRight.edge }, "beside a split's last pane with Zen's tabs on the right, as far from them as outside a split");
 });
 
 // The sidebar looked like two layers, a box inside a box: however it's

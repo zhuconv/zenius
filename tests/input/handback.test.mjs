@@ -335,6 +335,11 @@ test("typedSecrets names each page whose current document holds a password fille
       await chrome(`${SERVICE} ${UI} UI.resumeByUser(ZeniusService.spaces.peek(arg)); return true;`, page.spaceId);
       assert.equal(await other.evaluate(() => pass.value), "", "the clear ran as before");
     } finally {
+      // Resume first, as the user: closing the other page is the agent's
+      // call on the Space, which waits while the user holds it paused (I3),
+      // so a check that failed above would hang the file here until the
+      // harness's watchdog.
+      await chrome(`${SERVICE} ${UI} const rec = ZeniusService.spaces.peek(arg); if (rec.paused) UI.resumeByUser(rec); return true;`, page.spaceId).catch(() => {});
       await other.close().catch(() => {});
     }
   }));

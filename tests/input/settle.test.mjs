@@ -120,8 +120,13 @@ before(async () => {
 });
 
 after(async () => {
-  await h?.finish();
-  await new Promise(resolve => (server ? server.close(resolve) : resolve()));
+  try {
+    await h?.finish();
+  } finally {
+    // Closed even when finish()'s checks throw: a server left listening
+    // keeps the file's process alive, and the lane then hangs.
+    await new Promise(resolve => (server ? server.close(resolve) : resolve()));
+  }
 });
 
 // Pages each test opened, closed after it: a Space holds at most 8.

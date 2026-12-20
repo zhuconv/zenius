@@ -51,11 +51,11 @@ function install(platform: Platform = "linux"): Fixture {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "zenius-doctor-")));
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
 
-  const app = platform === "darwin" ? join(home, "Applications", "Zen.app") : join(home, "opt", "zen-1.24.2b");
+  const app = platform === "darwin" ? join(home, "Applications", "Zen.app") : join(home, "opt", "zen-1.27.1b");
   const resources = platform === "darwin" ? join(app, "Contents", "Resources") : app;
   mkdirSync(join(resources, "defaults", "pref"), { recursive: true });
-  writeFileSync(join(resources, "application.ini"), "[App]\nVendor=Mozilla\nName=Zen\nVersion=1.24.2b\nBuildID=20261111122308\n");
-  writeFileSync(join(resources, "platform.ini"), "[Build]\nBuildID=20261111122308\nMilestone=160.0\n");
+  writeFileSync(join(resources, "application.ini"), "[App]\nVendor=Mozilla\nName=Zen\nVersion=1.27.1b\nBuildID=20261111122308\n");
+  writeFileSync(join(resources, "platform.ini"), "[Build]\nBuildID=20261111122308\nMilestone=162.0.1\n");
   cpSync(join(VENDOR, "program", "config.js"), join(resources, "config.js"));
   cpSync(join(VENDOR, "program", "defaults", "pref", "config-prefs.js"), join(resources, "defaults", "pref", "config-prefs.js"));
   if (platform === "darwin") {
@@ -155,7 +155,7 @@ async function run(fixture: Fixture, answers: Answers = {}, instance = "default"
   const mock = await new MockRuntime().start();
   cleanups.push(() => mock.stop());
   fixture.mock = mock;
-  mock.hello = { protocol: 1, instance, runtimeVersion: VERSION, zenVersion: "1.24.2b", ...answers.hello };
+  mock.hello = { protocol: 1, instance, runtimeVersion: VERSION, zenVersion: "1.27.1b", ...answers.hello };
   const loaded = "install" in answers ? answers.install : installRecordOf(profile);
   mock.handle("browser.version", () => ({ zenVersion: mock.hello.zenVersion, runtimeVersion: mock.hello.runtimeVersion, updateAvailable: false, install: loaded }));
   mock.handle("browser.health", () => ({ ok: true, windows: 1, spaces: 2, pid: process.pid, webdriver: false, i5: I5_OK, dnsDisableIPv6: true, ...answers.health }));
@@ -167,7 +167,7 @@ async function run(fixture: Fixture, answers: Answers = {}, instance = "default"
   mkdirSync(join(fixture.zhome, "instances"), { recursive: true });
   writeFileSync(
     join(fixture.zhome, "instances", `${instance}.json`),
-    JSON.stringify({ instance, pid: process.pid, socket: mock.socketPath, profileDir: profile, zenVersion: "1.24.2b", runtimeVersion: VERSION }),
+    JSON.stringify({ instance, pid: process.pid, socket: mock.socketPath, profileDir: profile, zenVersion: "1.27.1b", runtimeVersion: VERSION }),
   );
   return mock;
 }
@@ -218,10 +218,10 @@ describe("zenius doctor", () => {
     assert.deepEqual(statuses(report), ALL_OK, formatReport(report, fixture.home));
     assert.equal(report.ok, true);
     const checks = byId(report);
-    assert.match(checks.zen.summary, /^1\.24\.2b, Gecko 160\.0, .*opt\/zen-1\.24\.2b \(from the running instance, pid \d+\)$/);
+    assert.match(checks.zen.summary, /^1\.27\.1b, Gecko 162\.0\.1, .*opt\/zen-1\.27\.1b \(from the running instance, pid \d+\)$/);
     assert.equal(checks.profile.summary, `${fixture.profile} (from the running instance)`);
     assert.match(checks.runtime.summary, new RegExp(`^${VERSION.replace(/\./g, "\\.")}, protocol 1, commit 0123456, installed 2026-11-20T10:00:00Z$`));
-    assert.match(checks.instance.summary, /^running, pid \d+, Zen 1\.24\.2b, runtime .+, protocol 1, 4 methods, 2 Spaces besides the Agents Space$/);
+    assert.match(checks.instance.summary, /^running, pid \d+, Zen 1\.27\.1b, runtime .+, protocol 1, 4 methods, 2 Spaces besides the Agents Space$/);
     assert.equal(checks.daily.summary, "no zenius.dev pref, no links into a checkout, no dev.* methods, navigator.webdriver false");
     assert.deepEqual(checks.daily.details, []);
     assert.equal(checks.boundary.title, "agent boundary (I5)");
@@ -241,7 +241,7 @@ describe("zenius doctor", () => {
     assert.deepEqual(statuses(report), { ...ALL_OK, instance: "warn", boundary: "skip" });
     assert.equal(report.ok, true);
     const checks = byId(report);
-    assert.equal(checks.zen.summary, `1.24.2b, Gecko 160.0, ${fixture.app} (found in ~/opt)`);
+    assert.equal(checks.zen.summary, `1.27.1b, Gecko 162.0.1, ${fixture.app} (found in ~/opt)`);
     assert.equal(checks.profile.summary, `${fixture.profile} (the default profile in ~/.config/zen/profiles.ini)`);
     assert.equal(checks.instance.summary, "not running");
     assert.deepEqual(checks.instance.details, ["Zen is closed. Ask the user to open it."]);
@@ -249,20 +249,20 @@ describe("zenius doctor", () => {
     assert.deepEqual(checks.daily.details, ["Not checked: dev.* methods (Zen isn't answering); navigator.webdriver (Zen isn't answering)."]);
   });
 
-  it("warns on a Gecko neither tested Zen has: 160 and 161 pass, 159 and 162 warn, naming both builds", async () => {
+  it("warns on a Gecko neither tested Zen has: 161 and 162 pass, 160 and 163 warn, naming both builds", async () => {
     const fixture = install();
     for (const [milestone, status] of [
-      ["159.0", "warn"],
-      ["160.0.1", "ok"],
-      ["161.0", "ok"],
-      ["162.0", "warn"],
+      ["160.0.1", "warn"],
+      ["161.0.1", "ok"],
+      ["162.0.1", "ok"],
+      ["163.0", "warn"],
     ] as const) {
       writeFileSync(join(fixture.app, "platform.ini"), `[Build]\nBuildID=20261111122308\nMilestone=${milestone}\n`);
       const zen = byId(await doctor(fixture.options())).zen;
       assert.equal(zen.status, status, `Gecko ${milestone}`);
       assert.deepEqual(
         zen.details,
-        status === "warn" ? ["zenius is tested with Zen 1.24.3b and 1.25b (Gecko 160 and 161); this Gecko may break it."] : [],
+        status === "warn" ? ["zenius is tested with Zen 1.25.1b and 1.27.1b (Gecko 161 and 162); this Gecko may break it."] : [],
         `Gecko ${milestone}`
       );
     }
@@ -341,7 +341,7 @@ describe("zenius doctor", () => {
     const fixture = install("darwin");
     rmSync(join(fixture.resources, "defaults"), { recursive: true });
     const checks = byId(await doctor(fixture.options()));
-    assert.equal(checks.zen.summary, `1.24.2b, Gecko 160.0, ${fixture.app} (the default location)`);
+    assert.equal(checks.zen.summary, `1.27.1b, Gecko 162.0.1, ${fixture.app} (the default location)`);
     assert.equal(checks.profile.summary, `${fixture.profile} (from ~/.zenius/install.json)`);
     const target = join(fixture.resources, "defaults", "pref");
     assert.deepEqual(checks.autoconfig.details.slice(1), [
@@ -379,12 +379,12 @@ describe("zenius doctor", () => {
 
   it("flags a Zen still running an older install, or a newer Zen on disk", async () => {
     const fixture = install();
-    await run(fixture, { hello: { runtimeVersion: "0.0.9", zenVersion: "1.24.1b" } });
+    await run(fixture, { hello: { runtimeVersion: "0.0.9", zenVersion: "1.25.1b" } });
     const instance = byId(await doctor(fixture.options())).instance;
     assert.equal(instance.status, "warn");
     assert.deepEqual(instance.details, [
       `Zen runs runtime 0.0.9, but ${VERSION} is installed: quit and reopen Zen to load it.`,
-      "Zen 1.24.1b is running, but 1.24.2b is on disk: Zen updated itself, and a Zen update deletes config.js. Run zenius doctor again after Zen restarts.",
+      "Zen 1.25.1b is running, but 1.27.1b is on disk: Zen updated itself, and a Zen update deletes config.js. Run zenius doctor again after Zen restarts.",
     ]);
   });
 
@@ -846,7 +846,7 @@ describe("zenius doctor in the sandbox", () => {
     const checks = byId(report);
     assert.equal(checks.zen.summary, "not checked: the sandbox can't read Zen's files");
     assert.deepEqual(checks.zen.details, [`The user can check them with \`node ${join(ROOT, "sdk", "bin", "zenius")} doctor\`, which runs outside the sandbox.`]);
-    assert.match(checks.instance.summary, /^running, pid \d+, Zen 1\.24\.2b, runtime .+, protocol 1, 4 methods, 2 Spaces besides the Agents Space$/);
+    assert.match(checks.instance.summary, /^running, pid \d+, Zen 1\.27\.1b, runtime .+, protocol 1, 4 methods, 2 Spaces besides the Agents Space$/);
     assert.equal(checks.daily.summary, "no dev.* methods, navigator.webdriver false");
     assert.deepEqual(checks.daily.details, ["Not checked: prefs and links (the sandbox can't read the profile)."]);
     // The sandbox can't read user.js, so it doesn't say who set it.
@@ -934,7 +934,7 @@ describe("zenius doctor (CLI)", () => {
     const report = JSON.parse(healthy.stdout) as DoctorReport;
     assert.equal(report.instance, "default");
     assert.deepEqual(statuses(report), { ...ALL_OK, instance: "warn", boundary: "skip" });
-    assert.equal(byId(report).zen.summary, `1.24.2b, Gecko 160.0, ${fixture.app} (from --app)`);
+    assert.equal(byId(report).zen.summary, `1.27.1b, Gecko 162.0.1, ${fixture.app} (from --app)`);
 
     rmSync(join(fixture.resources, "config.js"));
     const broken = await runCli(["doctor", "--app", fixture.app, "--profile", fixture.profile], { env });

@@ -858,6 +858,15 @@ user_pref("userChromeJS.firstRunShown", true);
 // sweep (ZenUpdates.mjs). Dev profiles only.
 user_pref("zen.updates.show-update-notification", false);
 user_pref("zen.updates.last-build-id", "$build_id");
+// Zen 1.27's developer toolbar, on a local page (localhost, 127.0.0.1, ::1:
+// every test page), puts a 40 px bar above the page in its tab and, the first
+// time, a callout over the page's top left. The callout takes the tests'
+// simulated user clicks there (a popup, which their elementFromPoint check
+// can't see), and a click on its buttons turns it off for the rest of the
+// profile, so failures came and went with the order of the files. Off in dev
+// profiles; the daily Zen keeps it, and tests/ux/devtoolbar.test.mjs turns it
+// on to check zenius under it.
+user_pref("zen.browser-toolbar.enabled", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.page", 0);
 user_pref("browser.startup.homepage_override.mstone", "ignore");

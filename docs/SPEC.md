@@ -1,7 +1,7 @@
 # Zenius: Agentic Zen
 
 Zenius brings agent browsing on Ego Lite's level to the user's existing Zen
-Browser (Zen 1.24.3b and 1.25b, Gecko 160 and 161), without forking Zen. Agents such as Claude
+Browser (Zen 1.25.1b and 1.27.1b, Gecko 161 and 162), without forking Zen. Agents such as Claude
 Code and Codex drive it with zenius's JavaScript API, each task in its own Zen
 Space, while the user keeps browsing in theirs.
 
@@ -563,10 +563,11 @@ runs none of them. Every area has headless Linux tests, and Mac tests
     `PROTOCOL.md`.
   - `docs/native-*-requirement.md`.
   - `package/ego-browser/scripts/real-browser-e2e/`: rubric A.
-- Zen internals: unzip the installed 1.25b `omni.ja` (Mac:
+- Zen internals: unzip the installed Zen's `omni.ja`, one of the tested
+  builds, 1.25.1b and 1.27.1b (Mac:
   `/Applications/Zen.app/Contents/Resources/omni.ja`; Linux:
-  `~/opt/zen-1.25b/omni.ja` and `browser/omni.ja`) for the exact
-  `gZenWorkspaces` code, or read zen-browser/desktop at tag `1.25b`.
+  `~/opt/zen-1.27.1b/omni.ja` and `browser/omni.ja`) for the exact
+  `gZenWorkspaces` code, or read zen-browser/desktop at that version's tag.
 - Prior art:
   - spaxe-dev/zen-mcp (MIT): Marionette chrome-scope injection, Space API
     calls, background tabs.

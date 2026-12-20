@@ -61,8 +61,8 @@ export type DoctorOptions = {
  * doctor warns on any other Gecko. A release that stops testing a build
  * drops its Gecko from the set.
  */
-const TESTED_ZEN = ["1.24.3b", "1.25b"];
-const TESTED_GECKO = [160, 161];
+const TESTED_ZEN = ["1.25.1b", "1.27.1b"];
+const TESTED_GECKO = [161, 162];
 const FX_AUTOCONFIG = "fx-autoconfig 0.10.16";
 const CALL_TIMEOUT_MS = 3000;
 /** How long the sidebar's `zenius mcp` gets to answer initialize and tools/list. */

@@ -1181,11 +1181,12 @@ zen-workspace > .zenius-space-status {
 
 /* ---- The watch chip (ui/watch.sys.mjs) ---------------------------------
  * Where the strip can't be read (compact mode, a collapsed sidebar), the
- * page area's top left corner says what the window shows: "Watching <task>
+ * shown page's top left corner says what the window shows: "Watching <task>
  * [⌃Tab]", or "Task done, [⌃Tab] back to your tabs" once the task ended
- * there. The script places it, at most 280 px or 40 % of the page area
- * wide: never over the page's top middle, where its search and sign-in
- * fields sit. A hint, not a control: every click goes through it to the
+ * there. The script places it on the selected tab's page (in a split, its
+ * pane; below a toolbar Zen puts above the page), at most 280 px or 40 % of
+ * the page wide: never over the page's top middle, where its search and
+ * sign-in fields sit. A hint, not a control: every click goes through it to the
  * page. */
 
 #zenius-watch-pill {

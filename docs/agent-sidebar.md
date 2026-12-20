@@ -782,9 +782,14 @@ commands do nothing there:
   it by no way (`SidebarController._canShow`): not from the sidebar state a
   new window copies from the window that opened it (or, opened from none,
   the last window's), nor from Ctrl+Alt+Z's toggle or another window's
-  `SidebarController.show`. That state keeps naming the panel, so the window
-  passes it on as it came: to a window opened from it, and as the last window
-  to close, to the next one.
+  `SidebarController.show`. On Zen 1.25 that state keeps naming the panel,
+  so the window passes it on as it came: to a window opened from it, and as
+  the last window to close, to the next one. Zen 1.27 keeps no sidebar state
+  in a little window (to the sidebar it's a single-tab window,
+  `SidebarController.inSingleTabWindow`), so it passes nothing on: a window
+  opened from it starts without the panel, as the last window to close it
+  leaves the saved state as it was, and the next regular window gets the
+  panel from Zen's session, which reopens the last regular window closed.
 - ⌘⇧A does nothing, "select, press, ask" included. Zen's own keys on the same
   keys stay off there, as in any window.
 - The window has no `window.ucAgentSidebar` and isn't registered with
@@ -1037,7 +1042,7 @@ The window while watching (browser.xhtml):
 | `#zenius-agents-strip[watching]` | zenius's strip while the window watches: "Watching <task> [⌃Tab]", the key a keycap (`<kbd>`), the name in `.zenius-strip-name`. Once the watched task ended there, `[watching="done"]`: "Task done, [⌃Tab] back to your tabs", with "back to your tabs" in `.zenius-strip-rest`, until the user presses ⌃Tab or picks another tab or Space. A hint: a click opens the tasks panel |
 | `#zenius-agents-strip[named]` | zenius's strip while one task waits: "<task> needs a sign-in", the name in `.zenius-strip-who`, then what it waits for in `.zenius-strip-what`, whole or `hidden`: where the line doesn't fit, "needs you", then the name alone |
 | `#zenius-strip-all` | All agent tasks, at the strip's end in `#zenius-strip-row`, shown while the strip's click goes to the one waiting task |
-| `#zenius-watch-pill` | zenius's chip, in the page area's top left corner, only while the window watches and the strip can't be read (a collapsed sidebar, compact mode): "Watching <task> [⌃Tab]", or once the task ended there, `[done]`: "Task done, [⌃Tab] back to your tabs", with "back to your tabs" in `.zenius-watch-rest`. Every click passes through it to the page |
+| `#zenius-watch-pill` | zenius's chip, in the shown page's top left corner (the selected tab's `<browser>`: in a split its pane, below any toolbar Zen puts above the page), only while the window watches and the strip can't be read (a collapsed sidebar, compact mode): "Watching <task> [⌃Tab]", or once the task ended there, `[done]`: "Task done, [⌃Tab] back to your tabs", with "back to your tabs" in `.zenius-watch-rest`. Every click passes through it to the page |
 | ⌃Tab | Goes back while watching (stopped before Zen's tab box and ctrlTab see it); Zen's otherwise. Only trusted key events count. Tests send it through nsITextInputProcessor |
 
 The address bar: the '>' row is `.urlbarView-row[dynamicType="zeniusAskAgent"]`,

@@ -80,7 +80,13 @@ else
   "$DEV" "$NAME" start
 fi
 status=0
-ZENIUS_INSTANCE=$NAME node --test $(node_test_flags ${opts[@]+"${opts[@]}"}) ${REPORTERS[@]+"${REPORTERS[@]}"} --test-concurrency=1 ${opts[@]+"${opts[@]}"} "${files[@]}" || status=$?
+# A hung test fails after 3 min, by name, and its file goes on. The slowest
+# input test that passes takes about 40 s (zenius-shared-input's click right
+# after the agent's click navigated, on a loaded machine), and without this
+# a hang waited for the harness's watchdog (10 min, ZENIUS_INPUT_WATCHDOG_MS),
+# which closes the whole file up and fails every test after the hung one.
+# The same bound as tests/core/run.sh's.
+ZENIUS_INSTANCE=$NAME node --test $(node_test_flags ${opts[@]+"${opts[@]}"}) ${REPORTERS[@]+"${REPORTERS[@]}"} --test-concurrency=1 --test-timeout=180000 ${opts[@]+"${opts[@]}"} "${files[@]}" || status=$?
 if ((!$#)) && shard_first && [[ ${ZENIUS_INPUT_HEADED:-} != 1 ]]; then
   "$DEV" "$NAME" stop >/dev/null || true
   "$ROOT/tests/input/keyring.sh" || status=$?
