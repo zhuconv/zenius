@@ -569,9 +569,10 @@ tests in the same commit.
   zenius's watch (`ZeniusUI.watch`, as its tasks panel's Open is): the
   window shows the task's Space and tab and keeps the panel on the task.
   zenius's strip reads "Watching <task> [⌃Tab]", or, where the strip can't
-  be read (a collapsed sidebar, compact mode), a small chip in the page
-  area's top left corner says the same, never over the page's top middle
-  and cut past 280 px or 40 % of the page area. Every click on it reaches
+  be read (a collapsed sidebar, compact mode), a small chip in the shown
+  page's top left corner (in a split, the selected pane's; below any toolbar
+  Zen puts above the page) says the same, never over the page's top middle
+  and cut past 280 px or 40 % of that page's width. Every click on it reaches
   the page under it. ⌃Tab returns to the Space and tab the user watched
   from: while watching, the card shows "⌃Tab back to your tabs" where Watch was,
   since ⌃Tab is the way back, and keeps Take over.

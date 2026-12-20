@@ -863,9 +863,12 @@ user_pref("zen.updates.last-build-id", "$build_id");
 // time, a callout over the page's top left. The callout takes the tests'
 // simulated user clicks there (a popup, which their elementFromPoint check
 // can't see), and a click on its buttons turns it off for the rest of the
-// profile, so failures came and went with the order of the files. Off in dev
-// profiles; the daily Zen keeps it, and tests/ux/devtoolbar.test.mjs turns it
-// on to check zenius under it.
+// profile, so failures came and went with the order of the files. The pref
+// also gates Zen's split toolbar: a 34 px bar above each pane of a split, on
+// any page, whenever Zen's single toolbar shows (the sidebar expanded,
+// compact mode included). Off in dev profiles, so the other tests run under
+// neither; the daily Zen keeps both, and tests/ux/devtoolbar.test.mjs turns
+// the pref on to check zenius under each.
 user_pref("zen.browser-toolbar.enabled", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.page", 0);

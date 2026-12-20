@@ -344,7 +344,7 @@ test("the card shows only its own task's page: from a working task's card to a f
   assert.equal(out.back, true, "back on the working task, its own picture comes again");
 });
 
-test("the sidebar's ways in are zenius's watch: a directory tab and the card's Watch, with Ctrl+Tab back from each. Where the strip can't be read, the chip says 'Watching <task> [Ctrl+Tab]' in the page area's corner, capped, and every click on it reaches the page, while watching and after Take over", async () => {
+test("the sidebar's ways in are zenius's watch: a directory tab and the card's Watch, with Ctrl+Tab back from each. Where the strip can't be read, the chip says 'Watching <task> [Ctrl+Tab]' in the shown page's corner, capped, and every click on it reaches the page, while watching and after Take over", async () => {
   await useMock();
   const out = await chrome(`
     const g = win.ucAgentSidebar;
@@ -377,7 +377,8 @@ test("the sidebar's ways in are zenius's watch: a directory tab and the card's W
     const look = () => {
       const pill = win.document.getElementById("zenius-watch-pill");
       if (!pill || pill.hidden) return { shown: false };
-      const a = win.document.getElementById("tabbrowser-tabpanels").getBoundingClientRect();
+      // The shown page: the selected tab's <browser> (watch.sys.mjs's placeChip).
+      const a = win.gBrowser.selectedBrowser.getBoundingClientRect();
       const p = pill.getBoundingClientRect();
       const name = pill.querySelector(".zenius-watch-name");
       const n = name.getBoundingClientRect();
@@ -429,7 +430,7 @@ test("the sidebar's ways in are zenius's watch: a directory tab and the card's W
       await S.until(() => AS.isHeld(conv) === "takeover" && g.watching === uid, 10000);
       await S.sleep(400);
       res.takeover = look();
-      const a = win.document.getElementById("tabbrowser-tabpanels").getBoundingClientRect();
+      const a = win.gBrowser.selectedBrowser.getBoundingClientRect();
       const hits = [];
       const onDown = e => hits.push(e.originalTarget?.localName ?? null);
       win.addEventListener("mousedown", onDown, true);
