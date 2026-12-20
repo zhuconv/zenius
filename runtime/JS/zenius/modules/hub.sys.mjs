@@ -963,6 +963,9 @@ function hubMessage(S, m, chat = false) {
   if (m.hidden) {
     return null;
   }
+  if (m.role === "upload") {
+    return uploadRow(S, m);
+  }
   const saved = chat ? S.chatMessage(m) : S.serializeMessage(m);
   if (!saved) {
     return null;
@@ -1005,6 +1008,33 @@ function hubMessage(S, m, chat = false) {
       break;
   }
   return out;
+}
+
+/**
+ * An upload card (the sidebar's AgentService.askUpload) as the phone gets it:
+ * a permission row, which today's app shows and answers with hub.permission,
+ * its two options Upload and Don't upload (the maintainer's answer 4 on
+ * issue #13). `answer` is null while it's open, "upload" or "skip" once the
+ * user answered, else "cancelled". It adds the card's files (name, kind,
+ * size, thumbnail), the receiving page's host, the tab's when that page is a
+ * frame of another site (frameOf), and the card's own line once it's
+ * settled (result). Never the files' bytes or where they're kept. Its title
+ * has the words of the task's Needs you line, host first, with the whole
+ * name: the app cuts it at its end, which takes the name, never the host
+ * (uploadLine).
+ */
+function uploadRow(S, m) {
+  return {
+    id: messageId(m),
+    role: "permission",
+    title: S.uploadLine(m, { clean: value => S.oneLine(value, Infinity) }),
+    options: S.UPLOAD_OPTIONS.map(option => ({ ...option })),
+    answer: m.answer ?? null,
+    files: (m.files ?? []).map(({ name, kind, size, thumb }) => ({ name, kind, size, thumb: thumb ?? null })),
+    host: m.host,
+    frameOf: m.frameOf ?? null,
+    result: S.uploadResult(m) || null,
+  };
 }
 
 /** The zenius tasks a chat has opened: the one it follows, and the live ones that name it as their source. */
@@ -1979,6 +2009,17 @@ async function readImages(win, images) {
 }
 
 /**
+ * The phone's images for a Work task's question: each one's bytes kept as
+ * they came (AgentService.keepPhoneImage), for a script's upload. `read`
+ * is readImages', in the same order as `images`.
+ */
+async function keepImages(A, conv, read, images) {
+  for (const [i, file] of read.entries()) {
+    await A.keepPhoneImage(conv, file, images[i].bytes, images[i].mimeType);
+  }
+}
+
+/**
  * hub.answer's answers against the ask, as its card takes them: each key a
  * question's, each pick one of its options' values, one pick for a
  * question that isn't multi, words only where the card has a field for them
@@ -2190,9 +2231,15 @@ const handlers = {
     };
     checked();
     const read = images.length ? await readImages(sidebarWindow(), images).catch(e => e) : [];
-    const conv = checked();
+    let conv = checked();
     if (read instanceof Error) {
       throw read;
+    }
+    // A Work task keeps each image's bytes as they came, for a script's
+    // upload (issue #13's C), as the panel keeps a file the user attaches.
+    if (read.length) {
+      await keepImages(A, conv, read, images);
+      conv = checked();
     }
     // As the composer's Enter: at once when the agent is idle, else queued
     // for the turn's end. The user's own words, so a task that had ended
@@ -2325,6 +2372,11 @@ const handlers = {
     if (read instanceof Error) {
       throw read;
     }
+    // A Work task's images are kept for its uploads, as hub.reply's.
+    if (read.length && !target.place) {
+      await keepImages(A, target.conv, read, images);
+      target = editTarget(ctx.service, A, which, id);
+    }
     const { conv, message, place } = target;
     // The panel's sendEdit, with the passage, the files and the carried chat
     // the question had, and the phone's images after its files. It stays
@@ -2391,6 +2443,19 @@ const handlers = {
     const S = await sidebar();
     const A = S.AgentService;
     const { conv, message } = messageOf(ctx.service, A, { taskId }, id);
+    // An upload card, which the phone has as a permission row (uploadRow):
+    // its Upload or Don't upload, as the card's buttons give them. Upload
+    // puts the files in from here; the call doesn't wait for it.
+    if (message.role === "upload") {
+      if (message.answer !== null) {
+        throw cannot("answered", "that upload card isn't open now: it was answered, or it ended");
+      }
+      if (!S.UPLOAD_OPTIONS.some(option => option.id === optionId)) {
+        throw cannot("no_option", "optionId isn't one of the upload card's options' ids");
+      }
+      A.answerUpload(conv, message, optionId === "upload").catch(e => console.error("[zenius] hub:", e));
+      return { taskId };
+    }
     if (message.role !== "permission") {
       throw cannot("not_a_permission", "that message isn't a permission the agent asks for");
     }

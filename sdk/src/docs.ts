@@ -238,6 +238,15 @@ function filesBody(): string {
     "- In Zen's agent sidebar (zenius mcp --sidebar): the working folder, to read, write and delete, and the script's own temporary folder, its TMPDIR, which goes when its call ends. No other folder: a script starts in the working folder, and keeps a screenshot by saving it there.",
     "- In a terminal: the folders its zenius nodejs gets from the same folder.",
     "- Its result lists the files it read, wrote, deleted and uploaded, as far as the server saw.",
+    "",
+    "## Attachments in Zen's agent sidebar",
+    "",
+    "The files the user attaches to a Work task's questions come to the agent as content, each with its name: an image to see, or a PDF's or text file's text. They aren't files a script reads, and no folder of the script's holds them.",
+    "",
+    '- A script uploads one by its name, as the question gives it: page.setInputFiles(selector, { attachment: "cv.pdf" }), or a list of names; fileChooser.setFiles({ attachment: "cv.pdf" }) for a file chooser. The sidebar asks the user with a card that names the files and the page\'s site, and the original files go into the page only after the user\'s click on Upload. Nothing else uploads them, and one click allows one upload.',
+    "- The call waits for the click for at most its timeout, 30 s by default, and never past the script's limit less 5 s. Then it returns { uploaded }, or fails with ZEN_UPLOAD_REFUSED (error.reason: declined when the user said Don't upload), or with ZEN_UPLOAD_PENDING while the card stays open: end the script and call wait with upload: true, or in a script task.waitForUpload(), for the user's answer. At their click zenius puts the files in itself, whether or not a call waits.",
+    "- A page where your own code ran (page.evaluate, page.waitForFunction) takes no attachment until it loads again: ZEN_UPLOAD_REFUSED, reason page_code. Upload before you run code there.",
+    "- Only this task's attachments upload, while it runs: they go when the task ends. ZEN_ATTACHMENT_NOT_FOUND lists the names the task has. Any other file goes through the working folder: ask the user to save it there.",
   ].join("\n");
 }
 
@@ -283,6 +292,7 @@ function scriptBody(): string {
     "",
     "- In Zen's agent sidebar a script starts in the working folder, where relative paths and downloads land, and it may read, write and delete there. Its own temporary folder, TMPDIR, goes when its call ends. No other folder is open to it. In a terminal it has the folders zenius nodejs has there.",
     "- The result lists the files it read, wrote, deleted and uploaded, as far as the server saw.",
+    '- In Zen\'s agent sidebar, a file the user attached to the task\'s questions uploads by its name, only after the user\'s click on the card the sidebar shows: page.setInputFiles(selector, { attachment: "<name>" }). If the call says the card is still open, end the script and call wait with upload: true.',
     "- The files topic has the rules for paths and uploads.",
     "",
     "## The API",

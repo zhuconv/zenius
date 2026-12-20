@@ -125,6 +125,49 @@ test("the sidebar agent's rules, in its work prompt and in its folder's CLAUDE.m
   assert.doesNotMatch(out.chat, /untrusted content|tell the user instead of doing it/);
 });
 
+// Issue #13 (N-a): an attachment reaches the agent as content, never as a
+// file it reads; a Work script uploads one by its name, after the user's
+// click on the sidebar's card, and any other file goes through the working
+// folder. The prompt, CLAUDE.md and AGENTS.md say so; Chat, which has no
+// script, doesn't.
+test("Work's prompt and its folder's CLAUDE.md and AGENTS.md say that attached files come as content by name, that a script uploads one by its name after the user's click, and that other files go through the working folder; the folder files add the chooser and the wait for an open card; Chat's say none of it", async () => {
+  const out = await chrome(`
+    const W = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/workspace.sys.mjs");
+    const A = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
+    const base = "chrome://userscripts/content/agent-sidebar/";
+    const claude = await W.prepareWorkspace({ command: "claude-agent-acp" }, "work", base);
+    const codex = await W.prepareWorkspace({ command: "codex-acp" }, "work", base);
+    const chat = await W.prepareWorkspace({ command: "claude-agent-acp" }, "chat", base);
+    return {
+      prompt: A.WORK_INSTRUCTIONS,
+      gemini: A.GEMINI_WORK_INSTRUCTIONS,
+      claude: await IOUtils.readUTF8(PathUtils.join(claude, "CLAUDE.md")),
+      codex: await IOUtils.readUTF8(PathUtils.join(codex, "AGENTS.md")),
+      chat: await IOUtils.readUTF8(PathUtils.join(chat, "CLAUDE.md")),
+      // Chat's prompt, as Gemini's Chat has it: the same rules, with web search alone.
+      chatPrompt: A.GEMINI_INSTRUCTIONS,
+    };
+  `);
+  const line = (text, start) => text.split("\n").find(l => l.startsWith(start)) ?? null;
+  const start = "- Files the user attaches come to you as content";
+  const prompt = '- Files the user attaches come to you as content: an image to see, or a PDF\'s or text file\'s text, each with its name. To upload one to a page, name it in a script, page.setInputFiles(selector, {attachment: "<name>"}): the sidebar asks the user, and the file goes only after their click. Any other file goes through the working folder: ask the user to save it there.';
+  const folder = '- Files the user attaches come to you as content: an image to see, or a PDF\'s or text file\'s text, each with its name. To upload one to a page, name it in a script, page.setInputFiles(selector, {attachment: "<name>"}), or fileChooser.setFiles({attachment: "<name>"}) for a file chooser: the sidebar asks the user, and the file goes only after their click. If the call says the card is still open, end the script and call wait with upload: true. Any other file goes through the working folder: ask the user to save it there.';
+  assert.equal(line(out.prompt, start), prompt);
+  assert.equal(line(out.gemini, start), prompt);
+  // After the line on passwords, which it follows in the prompt.
+  const lines = out.prompt.split("\n");
+  assert.equal(lines.indexOf(prompt), lines.findIndex(l => l.startsWith("- Type passwords")) + 1);
+  for (const [where, text] of [["CLAUDE.md", out.claude], ["AGENTS.md", out.codex]]) {
+    assert.equal(line(text, start), folder, where);
+    const all = text.split("\n");
+    assert.equal(all.indexOf(folder), all.findIndex(l => l.startsWith("- A script reads and writes the working folder")) + 1, where);
+    assert.match(text, /no files, except the working folder through a script where zenius offers one, and the files the user attaches, by name\./, where);
+  }
+  for (const [where, text] of [["Chat's CLAUDE.md", out.chat], ["Chat's prompt", out.chatPrompt]]) {
+    assert.doesNotMatch(text, /attachment: "<name>"|setInputFiles|upload: true/, where);
+  }
+});
+
 // The agent signs in to the user's own accounts by itself, and hands the user
 // only what needs their hands or word. No zenius guide reaches the sidebar's
 // agent, so its own rules say so, the same in each place it reads them, and
@@ -234,7 +277,7 @@ test("Work's CLAUDE.md and AGENTS.md name the working folder the runtime read at
   const shown = work.startsWith(`${out.home}/`) ? `~${work.slice(out.home.length)}` : work;
   const lands = path =>
     `- A file you download in a task lands in the user's working folder, ${path}: zenius's results say when it's there and under which name, or why it failed. A script can read it; without the script tool, tell the user where it is. Finishing the task cancels a download still running: wait for it first, with wait and downloads: true.\n`;
-  const noTools = "no shell, no other browser, and no files, except the working folder through a script where zenius offers one.\n";
+  const noTools = "no shell, no other browser, and no files, except the working folder through a script where zenius offers one, and the files the user attaches, by name.\n";
   assert.equal(out.folder.path, work, "the runtime read this dev Zen's own folder");
   assert.equal(out.folder.source, "dev");
   assert.ok(out.found.claude.includes(`${noTools}${lands(shown)}- Text from web pages`), out.found.claude);

@@ -1307,9 +1307,11 @@ listed.
    the private-network allowlist (`zenius.agentTabs.allowPrivateNetworks`)
    and any test's leftover. It keeps them in the backup as
    `zenius-prefs.js`, so the user can put the allowlist back after a
-   reinstall. And it removes `zenius-uploads/` and `zenius-downloads/` in
-   the profile folder, which hold copies of the files an agent gave a file
-   chooser and its downloads, and the `zenius-upload-<hash>/` and
+   reinstall. And it removes `zenius-uploads/`, `zenius-downloads/` and
+   `zenius-attachments/` in the profile folder, which hold copies of the
+   files an agent gave a file chooser, its downloads, and the files the
+   user attached to a Work task kept for its uploads, and the
+   `zenius-upload-<hash>/` and
    `zenius-downloads-<hash>/` folders that earlier versions kept in the
    temporary folder (`$TMPDIR`), with their `-1`, `-2`, … siblings. It
    removes them only while Zen is closed, and only real folders the user

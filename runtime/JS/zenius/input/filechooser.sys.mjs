@@ -26,6 +26,11 @@ const stats = { native: 0, agent: 0 };
 
 /** Open choosers by id, until handled. */
 const choosers = new Map();
+/**
+ * Choosers an open upload card holds (holdForCard): the user's click on the
+ * card answers one, so the end of the script that took it doesn't cancel it.
+ */
+const cardChoosers = new Set();
 /** browser → {resolve, reject, timer} for page.waitForFileChooser */
 const waiters = new Map();
 /** browser → {opened: boolean} while a guarded action runs */
@@ -175,7 +180,11 @@ class Picker {
     if (waiter) {
       waiters.delete(this.browser);
       choosers.set(id, chooser);
-      onConnectionClose(waiter.conn, () => cancelChooser(id, "because the script that took it ended"));
+      onConnectionClose(waiter.conn, () => {
+        if (!cardChoosers.has(id)) {
+          cancelChooser(id, "because the script that took it ended");
+        }
+      });
       waiter.resolve({ chooser: id, multiple });
       return;
     }
@@ -439,7 +448,7 @@ function decodeBase64(b64) {
  * The type a real file pick would give this name: Gecko's MIME service, by
  * extension (no file is read). "" when it doesn't know.
  */
-function typeForName(name) {
+export function typeForName(name) {
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || dot === name.length - 1) {
     return "";
@@ -455,7 +464,7 @@ function typeForName(name) {
  * A file name the page may see, and the runtime may give a file of its own:
  * one path component, no control characters.
  */
-function leafName(name) {
+export function leafName(name) {
   const leaf = name.replace(/[\/\\\u0000-\u001f\u007f]/g, "_").trim();
   if (!leaf || leaf === "." || leaf === "..") {
     return "file";
@@ -771,6 +780,55 @@ export async function writeUploadFiles(browser, files) {
   return written.map(localFile);
 }
 
+/**
+ * Attachments a Work task's script uploads (input/attachupload.sys.mjs), at
+ * the user's click on the sidebar's card: each kept file copied, as it was
+ * attached, into a fresh upload directory of this tab's, as
+ * writeUploadFiles writes the client's bytes. The page's input then holds
+ * these copies, which last as long as its tab, while the sidebar drops its
+ * own at the task's end. Copied, never read into memory: an attachment may
+ * be 50 MB.
+ *
+ * @param {Element} browser
+ * @param {{path: string, name: string, lastModified: number}[]} entries  the kept files (the agent sidebar's attached.sys.mjs) and the names the page sees
+ * @returns {Promise<nsIFile[]>}
+ */
+export async function copyUploadFiles(browser, entries) {
+  if (!entries.length) {
+    return [];
+  }
+  swept ??= sweepUploadLeftovers();
+  await swept;
+  const root = await readyUploadRoot();
+  const dir = await IOUtils.createUniqueDirectory(root, "upload", 0o700);
+  trackUploadDir(browser, dir);
+  const written = [];
+  try {
+    for (const [i, entry] of entries.entries()) {
+      const sub = PathUtils.join(dir, String(i));
+      assertNoLinkOnTheWay(root, sub);
+      await IOUtils.makeDirectory(sub, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
+      const path = PathUtils.join(sub, leafName(entry.name));
+      assertNoLinkOnTheWay(root, path);
+      // noOverwrite: fails on anything already there, a link included.
+      await IOUtils.copy(entry.path, path, { noOverwrite: true });
+      written.push(path);
+      await IOUtils.setPermissions(path, 0o600);
+      await IOUtils.setModificationTime(path, entry.lastModified);
+    }
+    for (const path of written) {
+      assertNoLinkOnTheWay(root, path);
+    }
+  } catch (e) {
+    forgetDir(dir);
+    if (e instanceof ZenError) {
+      throw e;
+    }
+    throw new ZenError("ZEN_INTERNAL", `the files weren't uploaded: zenius couldn't copy them into its own folder (${e.message})`);
+  }
+  return written.map(localFile);
+}
+
 /** At most this many files in one folder upload; the byte cap is UPLOAD_LIMIT_BYTES. */
 export const FOLDER_UPLOAD_MAX_FILES = 1000;
 const MAX_SEGMENT_BYTES = 255;
@@ -1030,6 +1088,59 @@ export function checkChooserFiles(id, count, folder = false) {
 /** Choosers zenius cancelled → why and whose tab, so a late answer hears it. */
 const cancelledChoosers = new Map();
 
+/** Chooser id → the functions told once it goes (watchChooser). */
+const chooserWatchers = new Map();
+
+/**
+ * `fn(how)` once the chooser `id` goes: "cancelled" (zenius cancelled it:
+ * its tab went to the user, or closed) or "answered". The attachment
+ * upload's card settles on it (input/attachupload.sys.mjs).
+ *
+ * @returns {() => void} unwatch
+ */
+export function watchChooser(id, fn) {
+  const key = String(id);
+  let set = chooserWatchers.get(key);
+  if (!set) {
+    chooserWatchers.set(key, (set = new Set()));
+  }
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (!set.size && chooserWatchers.get(key) === set) {
+      chooserWatchers.delete(key);
+    }
+  };
+}
+
+/**
+ * An upload card asks for chooser `id`: it stays open past the end of the
+ * script that took it, since the agent waits for the user's answer across
+ * calls, until the card lets go, or zenius's other ends (the user's control,
+ * the task's end, the tab's close) cancel it. The card cancels it when it
+ * settles without an upload (input/attachupload.sys.mjs).
+ *
+ * @returns {() => void} let go
+ */
+export function holdForCard(id) {
+  const key = String(id);
+  cardChoosers.add(key);
+  return () => cardChoosers.delete(key);
+}
+
+function chooserGone(id, how) {
+  cardChoosers.delete(String(id));
+  const set = chooserWatchers.get(String(id));
+  chooserWatchers.delete(String(id));
+  for (const fn of set ?? []) {
+    try {
+      fn(how);
+    } catch (e) {
+      console.error("[zenius] a chooser watcher failed", e);
+    }
+  }
+}
+
 /** The tab of a chooser zenius cancelled, or null. */
 export function cancelledChooserBrowser(id) {
   return cancelledChoosers.get(String(id))?.browser ?? null;
@@ -1058,6 +1169,7 @@ export function cancelChooser(id, why) {
   } catch (e) {
     console.warn("[zenius] couldn't cancel a file chooser", e);
   }
+  chooserGone(id, "cancelled");
   return true;
 }
 
@@ -1095,6 +1207,7 @@ export function setChooserFiles(id, files, onDisk) {
   picker.domFiles = files;
   picker._files = onDisk;
   chooser.callback.done(files.length ? Ci.nsIFilePicker.returnOK : Ci.nsIFilePicker.returnCancel);
+  chooserGone(id, "answered");
   return { bc: chooser.bc, browser: chooser.browser };
 }
 
@@ -1110,5 +1223,6 @@ export function setChooserFolder(id, folder, count) {
   chooser.picker.domFiles = [];
   chooser.picker._files = [folder];
   chooser.callback.done(Ci.nsIFilePicker.returnOK);
+  chooserGone(id, "answered");
   return { bc: chooser.bc, browser: chooser.browser };
 }

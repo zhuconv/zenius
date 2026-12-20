@@ -50,7 +50,7 @@ import { Round, setRound } from "./round.ts";
 import { RpcClient, withSignal } from "./rpc.ts";
 import { formatScriptError, scriptFrames } from "./script-errors.ts";
 import { formatValue, takeNotices } from "./output.ts";
-import { notedAccounts, notedAccountsText, quotedAccount, type NotedAccount, type TaskSpace } from "./task-space.ts";
+import { notedAccounts, notedAccountsText, quotedAccount, type NotedAccount, type TaskSpace, type UploadAnswer } from "./task-space.ts";
 import { VERSION } from "./version.ts";
 import { clean, cut, quoted, quotedName } from "./step-text.ts";
 
@@ -829,6 +829,37 @@ async function act(session: Session, page: Page, run: () => Promise<PageActionRe
   return lines.join("\n");
 }
 
+/**
+ * The agent's words for the user's answer to an upload card (task.waitForUpload).
+ * The files' names are the user's own, quoted; the host is the page's.
+ */
+export function uploadAnswerText(answer: UploadAnswer): string {
+  const names = answer.files.map((name) => quotedName(name)).join(", ");
+  const where = answer.host ? ` on ${answer.host}` : "";
+  switch (answer.outcome) {
+    case "none":
+      return "No upload card is open in this task.";
+    case "uploaded":
+      return `The user clicked Upload: zenius put ${names} in the file input${where}. Read the page again and go on.`;
+    case "declined":
+      return "The user said Don't upload, so nothing was uploaded. Go on without it, or ask them; don't ask to upload it again unless they say so.";
+    default:
+      return `Nothing was uploaded: ${UPLOAD_OUTCOMES[answer.outcome] ?? "the upload failed"}${answer.detail ? ` (${answer.detail})` : ""}.`;
+  }
+}
+
+/** Why nothing was uploaded, as ZEN_UPLOAD_REFUSED's data.reason and task.waitForUpload's outcome give it. */
+const UPLOAD_OUTCOMES: Record<string, string> = {
+  stopped: "the user stopped the task first",
+  ended: "the task ended first",
+  quit: "Zen quit first",
+  page_changed: "the page changed before the user's click took effect; read it again and ask again",
+  closed: "the tab closed first",
+  chooser_gone: "the page's file chooser closed first; open it again and ask again",
+  page_code: "your own code ran in that page; reload it, then upload before you run code there",
+  failed: "the upload failed",
+};
+
 /** The script tool's description: a summary, since clients keep 4,096 characters of it; help() in a script has the API. */
 const SCRIPT_DESCRIPTION = [
   "Run a zenius nodejs script in your task: JavaScript with zenius's Page and TaskSpace API, for work of many steps in one call, such as a loop over pages or files.",
@@ -1093,7 +1124,8 @@ const TOOLS: Tool[] = [
   {
     name: "wait",
     title: "Wait",
-    description: "Wait for text, an element, a URL, the page's load or the task's downloads, for some seconds, or for the user to hand the task back.",
+    description:
+      "Wait for text, an element, a URL, the page's load or the task's downloads, for some seconds, for the user to hand the task back, or for their answer to an upload card.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1104,6 +1136,10 @@ const TOOLS: Tool[] = [
         downloads: { type: "boolean", description: "Wait until the task's downloads that are still running finish or fail." },
         seconds: { type: "number", description: `Wait this long, at most ${WAIT_MAX_S} s; or, with the others, the most to wait (${WAIT_DEFAULT_S} s if left out).` },
         user: { type: "boolean", description: `Wait until the user hands the task back after hand_off: ${WAIT_USER_DEFAULT_S} s, or seconds (at most ${WAIT_USER_MAX_S}, and never past your client's tool timeout less ${CALL_MARGIN_S} s); wait again if they need longer.` },
+        upload: {
+          type: "boolean",
+          description: `Wait for the user's answer to the task's upload card, after a script's attachment upload said ZEN_UPLOAD_PENDING: ${WAIT_USER_DEFAULT_S} s, or seconds, as for user; wait again if they need longer.`,
+        },
         page: PAGE_PARAM,
       },
     },
@@ -1111,7 +1147,9 @@ const TOOLS: Tool[] = [
     step: (args) =>
       args.user
         ? "Wait for the user to resume the agent"
-        : args.downloads
+        : args.upload
+          ? "Wait for the user's answer to the upload"
+          : args.downloads
           ? "Wait for the downloads to finish"
           : args.text
           ? `Wait for ${quoted(args.text)}`
@@ -1123,8 +1161,20 @@ const TOOLS: Tool[] = [
                 ? "Wait for the page to load"
                 : `Wait ${plural(typeof args.seconds === "number" && args.seconds > 0 ? Math.min(args.seconds, WAIT_MAX_S) : WAIT_DEFAULT_S, "second")}`,
     run: async (args, session) => {
-      const conditions = ["text", "target", "url", "load", "user", "downloads"].filter((name) => args[name] !== undefined && args[name] !== false);
+      const conditions = ["text", "target", "url", "load", "user", "upload", "downloads"].filter((name) => args[name] !== undefined && args[name] !== false);
       if (conditions.length > 1) throw new CallError(`wait for one thing at a time, not ${conditions.join(" and ")}`);
+      if (args.upload) {
+        const limit = seconds(args, "seconds", capped(session, WAIT_USER_DEFAULT_S), capped(session, WAIT_USER_MAX_S));
+        try {
+          return uploadAnswerText(await session.task.waitForUpload({ timeout: limit * 1000 }));
+        } catch (error) {
+          // Still open: not a failure, the agent waits again.
+          if (error instanceof ZeniusError && error.code === "ZEN_TIMEOUT") {
+            return `Not yet: the user hasn't answered the upload card in ${plural(limit, "second")}. Call wait with upload: true again to go on waiting.`;
+          }
+          throw error;
+        }
+      }
       if (args.user) {
         const limit = seconds(args, "seconds", capped(session, WAIT_USER_DEFAULT_S), capped(session, WAIT_USER_MAX_S));
         try {

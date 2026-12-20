@@ -19,4 +19,5 @@ export const methodModules = [
   "calls", // zen-runtime: calls.cancel, a client's request it gave up on
   "script", // zen-runtime: script.begin and script.end, a script tool call's step
   "update", // the UI: update.offer and update.withdraw, the installer's update prompt
+  "uploads", // the input layer: uploads.wait, the answer to a Work task's upload card
 ];

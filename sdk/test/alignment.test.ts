@@ -26,6 +26,9 @@ const GUIDE = renderGuide(readFileSync(join(SDK, "../skill/guide.md"), "utf8"), 
 const HELP_ONLY = new Set([
   "Download.page", // the Page that started the download
   "FileChooser.isMultiple", // whether the input takes several files
+  // Only a script in Zen's agent sidebar meets an upload card: the script
+  // and files topics teach it there.
+  "TaskSpace.waitForUpload",
 ]);
 
 /** TaskSpace fields that mirror listTaskSpaces() entries rather than API. */

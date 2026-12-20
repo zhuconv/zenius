@@ -166,6 +166,16 @@ export const API_SCHEMA: readonly ApiEntry[] = [
     },
   },
   {
+    name: "TaskSpace.waitForUpload",
+    signature: "await task.waitForUpload({ upload?, timeout? })",
+    summary:
+      "Wait for the user's answer to this task's upload card, after page.setInputFiles or fileChooser.setFiles with { attachment } gave ZEN_UPLOAD_PENDING: returns { upload, outcome, files, host? }, outcome \"uploaded\" (zenius put the files in at the user's click), \"declined\", or why nothing was uploaded; \"none\" when there's no card. Throws ZEN_TIMEOUT while the card is still open: wait again. 50 s by default.",
+    options: {
+      upload: option("nonEmptyString", "The card's id, ZEN_UPLOAD_PENDING's data.upload; the task's latest card when left out."),
+      timeout,
+    },
+  },
+  {
     name: "TaskSpace.handOff",
     signature: "await task.handOff({ message?, secret?, reason? })",
     summary:
@@ -529,9 +539,9 @@ export const API_SCHEMA: readonly ApiEntry[] = [
   },
   {
     name: "Page.setInputFiles",
-    signature: "await page.setInputFiles(selector, pathOrPaths)",
+    signature: "await page.setInputFiles(selector, pathOrPaths | { attachment, timeout? })",
     summary:
-      "Set files on a file input resolved from the input, its label, or a unique descendant. The CLI reads the files and sends their contents, at most 50 MB per call. A folder's path, alone, uploads the folder to an input with webkitdirectory: the CLI walks it without following links and sends each file with its path in the folder, at most 1000 files; a link, socket or FIFO inside fails the call. In the sandboxed CLI a file or folder outside the working folder, the folder the command started in, the temporary folder and the folder the install lets scripts read, or a link to one, fails with ZEN_PATH_NOT_ALLOWED.",
+      "Set files on a file input resolved from the input, its label, or a unique descendant. { attachment: \"<name>\" } (or a list of names) uploads files the user attached to this Work task's questions in zenius's agent sidebar, by the names the questions give them: the sidebar asks the user, and the files go only after their click, in at most timeout ms (30 s by default, never past the script's limit); then the call returns { uploaded }, or throws ZEN_UPLOAD_REFUSED, or ZEN_UPLOAD_PENDING with the card still open (wait for it with task.waitForUpload(), or the MCP wait with upload: true). With paths, the CLI reads the files and sends their contents, at most 50 MB per call. A folder's path, alone, uploads the folder to an input with webkitdirectory: the CLI walks it without following links and sends each file with its path in the folder, at most 1000 files; a link, socket or FIFO inside fails the call. In the sandboxed CLI a file or folder outside the working folder, the folder the command started in, the temporary folder and the folder the install lets scripts read, or a link to one, fails with ZEN_PATH_NOT_ALLOWED.",
   },
   {
     name: "Page.waitForFileChooser",
@@ -546,9 +556,9 @@ export const API_SCHEMA: readonly ApiEntry[] = [
   },
   {
     name: "FileChooser.setFiles",
-    signature: "await fileChooser.setFiles(pathOrPaths)",
+    signature: "await fileChooser.setFiles(pathOrPaths | { attachment, timeout? })",
     summary:
-      "Set files on an intercepted chooser and return any JavaScript dialog opened by the upload. The CLI reads the files and sends their contents, at most 50 MB per call. A folder's path, alone, answers a folder chooser, as for page.setInputFiles.",
+      "Set files on an intercepted chooser and return any JavaScript dialog opened by the upload. The CLI reads the files and sends their contents, at most 50 MB per call. A folder's path, alone, answers a folder chooser, as for page.setInputFiles. { attachment } uploads the task's attachments after the user's click, as for page.setInputFiles: the chooser stays open until the user answers the sidebar's card.",
   },
   {
     name: "Page.close",

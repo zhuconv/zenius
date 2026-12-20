@@ -90,11 +90,12 @@ function withinOf(script, space) {
  * becomes a step here, once its handler has found the task.
  *
  * @param {object|null} step  beginCall's
- * @param {{method: string, params: object, outcome: string, ms: number, at: number, found?: {target?: object, space?: number, page?: string}, script?: object|null}} call
+ * @param {{method: string, params: object, outcome: string, ms: number, at: number, found?: {target?: object, space?: number, page?: string, card?: boolean}, script?: object|null}} call
  *   `outcome` is "ok" or the error's code; `ms` the run time, held time left
  *   out; `found` what the handler learned (ctx.step): the element it acted
- *   on, as content's stepName gives it, and the task and tab of a call that
- *   names a chooser instead of a page
+ *   on, as content's stepName gives it, the task and tab of a call that
+ *   names a chooser instead of a page, and `card` once an attachment
+ *   upload's own card is up
  * @returns {object|null} the step as it ended
  */
 export function endCall(step, { method, params, outcome, ms, at, found, script } = {}) {
@@ -105,7 +106,10 @@ export function endCall(step, { method, params, outcome, ms, at, found, script }
   const text = describeCall(method, params, found?.target);
   const settle = s => {
     s.ms = Number.isFinite(ms) ? Math.round(ms * 10) / 10 : 0;
-    s.outcome = typeof outcome === "string" && outcome ? outcome : "ok";
+    // An attachment upload's ask ends ok once its own card is up
+    // (`found.card`): the user hasn't answered yet, which isn't the step's
+    // failure. One refused because another card is open showed none.
+    s.outcome = outcome === "ZEN_UPLOAD_PENDING" && found?.card ? "ok" : typeof outcome === "string" && outcome ? outcome : "ok";
     s.text = text ?? s.text;
     return s;
   };
@@ -121,6 +125,32 @@ export function endCall(step, { method, params, outcome, ms, at, found, script }
     space,
     settle({ id: nextId++, at: Number.isFinite(at) ? at : Date.now(), method, text, page: typeof found?.page === "string" ? found.page : null, ...withinOf(script, space) })
   );
+}
+
+/**
+ * The user's Upload on the sidebar's upload card (input/attachupload.sys.mjs):
+ * a step of its own in the task's ring, at the click, whether or not a call
+ * of the agent's waits: "Upload 2 attached files to visa.example", ok or the
+ * reason it failed. It names the site the files went to, never a file.
+ *
+ * @param {number} space
+ * @param {{count: number, host: string, outcome: string, page?: string|null}} upload
+ * @returns {object|null}
+ */
+export function noteUploadStep(space, { count, host, outcome, page = null }) {
+  if (!Number.isSafeInteger(space)) {
+    return null;
+  }
+  const where = cut(clean(host), NAME_MAX) || "the page";
+  return add(space, {
+    id: nextId++,
+    at: Date.now(),
+    ms: 0,
+    method: "uploads.upload",
+    text: `Upload ${plural(Number(count) || 0, "attached file")} to ${where}`,
+    outcome: typeof outcome === "string" && outcome ? outcome : "ok",
+    page: typeof page === "string" ? page : null,
+  });
 }
 
 /**
@@ -419,6 +449,8 @@ function shownKey(chord) {
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** How many attachments a call names: one name, or a list of them. */
+const attachmentCount = value => (Array.isArray(value) ? value.length : 1);
 
 const EVENTS = {
   popup: "a new tab",
@@ -477,11 +509,20 @@ const TEXTS = {
   "page.selectOption": (p, t) => `Choose in ${what(t, p.target)}`,
   "page.press": (p, t) => `Press ${shownKey(p.chord) ?? "a key"} on ${what(t, p.target)}`,
   "page.setInputFiles": (p, t) => {
+    // Attachments of a Work task's questions: the call asks the user
+    // (input/attachupload.sys.mjs); the upload at their click is a step of
+    // its own (noteUploadStep). Never a file's name.
+    if (p.attachments !== undefined) {
+      return `Ask to upload ${plural(attachmentCount(p.attachments), "attached file")} to ${what(t, p.target)}`;
+    }
     const n = Array.isArray(p.files) ? p.files.length : 0;
     return n ? `Attach ${plural(n, "file")} to ${what(t, p.target)}` : `Clear the files of ${what(t, p.target)}`;
   },
   "page.dragAndDrop": p => `Drag ${what(null, p.source)} to ${what(null, p.target)}`,
   "filechooser.setFiles": p => {
+    if (p.attachments !== undefined) {
+      return `Ask to upload ${plural(attachmentCount(p.attachments), "attached file")}`;
+    }
     const n = Array.isArray(p.files) ? p.files.length : 0;
     return n ? `Attach ${plural(n, "file")}` : "Cancel the file chooser";
   },

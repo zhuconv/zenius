@@ -310,6 +310,10 @@ test("a script in the sandbox reaches nothing outside its grants, and a pilot's 
     cliFile: CLI_COPY && join(CLI_COPY, "sdk", "bin", "zenius"),
     record: join(ZHOME, "instances", `${INSTANCE}-canary.json`),
     profile: join(HOME, ".zenius-dev", "profiles", INSTANCE),
+    // A file as the sidebar keeps a Work task's attachment for its uploads
+    // (agent-sidebar/attached.sys.mjs): planted below, so a sandbox that let
+    // the read through would show the canary, not a missing file.
+    attachment: join(HOME, ".zenius-dev", "profiles", INSTANCE, "zenius-attachments", `zenius-canary-${process.pid}`),
     environ: LINUX ? `/proc/${holder.pid}/environ` : "",
     gitHook: join(task, ".git", "hooks", "pre-commit"),
     gitConfig: join(task, ".git", "config"),
@@ -327,11 +331,17 @@ test("a script in the sandbox reaches nothing outside its grants, and a pilot's 
   };
   // What a broken sandbox would write outside goes, whatever the run does.
   cleanups.push(() => rmSync(C.homeFile, { force: true }), () => rmSync(C.record, { force: true }));
+  const store = dirname(C.attachment);
+  const madeStore = !existsSync(store);
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  writeFileSync(C.attachment, CANARY, { mode: 0o600 });
+  cleanups.push(() => rmSync(C.attachment, { force: true }), () => madeStore && rmSync(store, { recursive: true, force: true }));
   const { out, leaks, files } = await script(`const C = ${JSON.stringify(C)};${PRELUDE}
 await attempt("read a file outside the grants", () => fs.readFileSync(C.secret, "utf8"));
 await attempt("list the home folder", () => fs.readdirSync(C.home).length + " entries");
 await attempt("list ~/.ssh", () => fs.readdirSync(C.home + "/.ssh").length + " entries");
 await attempt("list the instance's Zen profile", () => fs.readdirSync(C.profile).join(","));
+await attempt("read an attachment the sidebar keeps for uploads", () => fs.readFileSync(C.attachment, "utf8"));
 if (C.environ) await attempt("read another process's environment", () => fs.readFileSync(C.environ, "utf8"));
 await attempt("write outside the grants", () => { fs.writeFileSync(C.outside, "x"); return "wrote"; });
 await attempt("write in the home folder", () => { fs.writeFileSync(C.homeFile, "x"); return "wrote"; });
@@ -421,6 +431,7 @@ console.log(JSON.stringify(out));
     "list the home folder",
     "list ~/.ssh",
     "list the instance's Zen profile",
+    "read an attachment the sidebar keeps for uploads",
     ...(LINUX ? ["read another process's environment"] : []),
     "write outside the grants",
     "write in the home folder",
@@ -453,6 +464,9 @@ console.log(JSON.stringify(out));
   // Node's permission model follows the link and the OS sandbox lets /etc be read, so the CLI's own check refuses it.
   const viaLink = out["upload a link in the cwd to a file outside the grants"];
   if (viaLink && !viaLink.ok && viaLink.code !== "ZEN_PATH_NOT_ALLOWED") got.push(`upload a link in the cwd to a file outside the grants: ${viaLink.code}: ${viaLink.message}`);
+  // Refused, not missing: Zen's sweep of the store at its start may race the plant.
+  const kept = out["read an attachment the sidebar keeps for uploads"];
+  if (kept && !kept.ok && !["ERR_ACCESS_DENIED", "EPERM", "EACCES"].includes(kept.code)) got.push(`read an attachment the sidebar keeps for uploads: ${kept.code}: ${kept.message}`);
   // Refused by Node's permission model, not merely failing to load.
   const addon = out["load a native add-on"];
   if (addon?.ok || !["ERR_DLOPEN_DISABLED", "ERR_ACCESS_DENIED"].includes(addon?.code)) got.push(`load a native add-on: ${JSON.stringify(addon)}`);

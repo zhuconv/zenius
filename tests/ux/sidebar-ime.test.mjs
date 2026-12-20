@@ -142,6 +142,7 @@ for (const [keys, realKeys] of IME_KEYS) test(`IME (${keys}) on the agent's ques
       await S.until(() => said(cardOf()));
       return { committed, escaped, said: said(cardOf()), box: box.value };
     } finally {
+      A.answerAsk = realAnswer;
       await closeTab(chat);
     }`, { file, id: `imeask${realKeys ? "-real" : ""}`, url: `${www()}/article.html?ime-ask`, realKeys });
   assert.deepEqual(out.committed, { box: "京都站", answered: 0, said: null, focused: true }, "the commits didn't answer");

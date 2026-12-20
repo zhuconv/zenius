@@ -70,6 +70,7 @@ describe("zenius mcp steps", () => {
     assert.equal(stepFor("wait", {}), "Wait 10 seconds");
     assert.equal(stepFor("wait", { user: true }), "Wait for the user to resume the agent");
     assert.equal(stepFor("wait", { downloads: true }), "Wait for the downloads to finish");
+    assert.equal(stepFor("wait", { upload: true }), "Wait for the user's answer to the upload");
     assert.equal(stepFor("read_page", { root: "ref=12" }), "Read part of the page");
     assert.equal(stepFor("read_page", {}), "Read the page");
     assert.equal(stepFor("read_page", { full: true }), "Read the whole page");
@@ -564,6 +565,32 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+// A Work script's attachment upload that said ZEN_UPLOAD_PENDING: the wait
+// tool hears the user's answer to the sidebar's card (issue #13).
+describe("zenius mcp upload answers", () => {
+  it("wait with upload: true gives the user's answer, says not yet while the card stays open, and waits for one thing at a time", async () => {
+    await withSession(async ({ mock, call }) => {
+      let state: Record<string, unknown> = { upload: "u1", state: "open", files: ["cv.pdf"], host: "jobs.example" };
+      mock.handle("uploads.wait", () => state);
+      assert.equal(
+        (await call("wait", { upload: true, seconds: 1 })).text,
+        "Wait for the user's answer to the upload\nNot yet: the user hasn't answered the upload card in 1 second. Call wait with upload: true again to go on waiting.",
+      );
+      assert.equal(mock.requests.at(-1)!.params.timeout, 1000);
+      state = { upload: "u1", state: "settled", outcome: "uploaded", files: ["cv.pdf"], host: "jobs.example" };
+      assert.equal(
+        (await call("wait", { upload: true })).text,
+        'Wait for the user\'s answer to the upload\nThe user clicked Upload: zenius put "cv.pdf" in the file input on jobs.example. Read the page again and go on.',
+      );
+      state = { upload: null, state: "none" };
+      assert.equal((await call("wait", { upload: true })).text.split("\n").at(-1), "No upload card is open in this task.");
+      const both = await call("wait", { upload: true, user: true });
+      assert.equal(both.isError, true);
+      assert.match(both.text, /wait for one thing at a time, not user and upload/);
+    });
+  });
+});
 
 describe("zenius mcp pages that load afresh", () => {
   it("evaluate's result says what its code left that loads the page afresh, a failed call's too, and the next tool's result doesn't say it again", async () => {

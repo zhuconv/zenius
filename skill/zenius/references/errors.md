@@ -277,6 +277,24 @@ No file chooser opened before page.waitForFileChooser() timed out.
 
 Next: Check that the action opens one; for an <input type=file> in the page, use page.setInputFiles().
 
+### ZEN_ATTACHMENT_NOT_FOUND
+
+This task has no attachment by that name: only files the user attached to this Work task's questions in zenius's agent sidebar upload by name, and they go when the task ends. error.attachments lists the names it has.
+
+Next: Use a name from error.attachments, as the question names the file. For another file, or one from an earlier task, ask the user to attach it again, or to save it in the working folder.
+
+### ZEN_UPLOAD_PENDING
+
+The user hasn't answered the upload card in the sidebar yet, or another card of this task is open: it stays open, with no time limit, and the files go in at the user's click.
+
+Next: End the script, then wait for the answer: the MCP wait with upload: true, or task.waitForUpload() (error.upload names the card). Don't ask again meanwhile.
+
+### ZEN_UPLOAD_REFUSED
+
+Nothing was uploaded: error.reason says why: declined (the user said Don't upload), stopped, ended, quit, page_changed, closed, chooser_gone, page_code (your own code ran in that page), or failed.
+
+Next: For declined, go on without the file or ask the user; don't ask for it again unless they say so. For page_changed or chooser_gone, read the page and ask again; for page_code, reload the page and upload before running code there.
+
 ### ZEN_REMOTE_OFF
 
 The user turned remote tasks off (zenius.agentSidebar.allowRemoteTasks is false), so the sidebar takes none.

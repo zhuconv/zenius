@@ -397,8 +397,10 @@ drop_zenius_prefs() {
 }
 
 # zenius's staging folders: zenius-uploads in the profile holds copies of
-# the files the agent attached, zenius-downloads the agent's downloads, each
-# 0700 (input/filechooser.sys.mjs, observe/downloads.sys.mjs). Until
+# the files the agent attached, zenius-downloads the agent's downloads, and
+# zenius-attachments the files the user attached to a Work task's questions,
+# kept for its uploads, each 0700 (input/filechooser.sys.mjs,
+# observe/downloads.sys.mjs, agent-sidebar/attached.sys.mjs). Until
 # 2026-11-21 they lived in the temp folder, one set per run named for the
 # profile's path: zenius-upload-<hash> and zenius-downloads-<hash>. Since
 # then zenius leaves those old ones alone, so only drop_staging and the system's temp cleanup remove them. The
@@ -420,7 +422,7 @@ drop_staging() {
   [[ -z $OWNER ]] || return 0
   local had=$(shopt -p nullglob)
   shopt -s nullglob
-  local dirs=("$PROFILE"/zenius-uploads "$PROFILE"/zenius-downloads)
+  local dirs=("$PROFILE"/zenius-uploads "$PROFILE"/zenius-downloads "$PROFILE"/zenius-attachments)
   hash=$(profile_hash)
   if [[ -d $tmp && $hash =~ ^[0-9a-f]{8}$ ]]; then
     short=$(printf '%x' $((16#$hash)))

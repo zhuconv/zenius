@@ -77,6 +77,24 @@ export async function clearHandOffMessage(space: number, op: string): Promise<vo
  */
 export type HandBack = { openerCut?: true; reloaded?: readonly string[]; blanked?: readonly string[]; focusEmulationOff?: true };
 
+/**
+ * task.waitForUpload's answer: what the user's answer to an upload card did.
+ * `outcome` is "uploaded", "declined" (Don't upload), or why nothing was
+ * uploaded (ZEN_UPLOAD_REFUSED's reasons); "none" when no card was there to
+ * report.
+ */
+export type UploadAnswer = {
+  upload: string | null;
+  outcome: "uploaded" | "declined" | "stopped" | "ended" | "quit" | "page_changed" | "closed" | "chooser_gone" | "page_code" | "failed" | "none";
+  files: string[];
+  host?: string;
+  frameOf?: string;
+  detail?: string;
+};
+
+/** How long task.waitForUpload waits for the user's answer, unless it says. */
+const UPLOAD_ANSWER_WAIT_MS = 50_000;
+
 export type TabInventoryItem = {
   targetId: string;
   label?: string;
@@ -208,6 +226,38 @@ export class TaskSpace {
     }
     this.#noteHandBack(result);
     await clearHandOffMessage(this.id, "task.waitForControl");
+  }
+
+  /**
+   * The user's answer to this task's upload card (an attachment upload that
+   * returned ZEN_UPLOAD_PENDING): waits for at most `timeout` ms (50 s by
+   * default; in the script tool never past its limit less 5 s), then throws
+   * ZEN_TIMEOUT with the card still open. A card that settled meanwhile
+   * answers at once; `{ upload: null, outcome: "none" }` when the task has
+   * no card to report. `upload`: the card's id (ZEN_UPLOAD_PENDING's
+   * data.upload), else the task's latest.
+   */
+  async waitForUpload(options: { upload?: string; timeout?: number } = {}): Promise<UploadAnswer> {
+    validateOptions("TaskSpace.waitForUpload", options);
+    const timeout = round().uploadWaitMs(typeof options.timeout === "number" ? options.timeout : UPLOAD_ANSWER_WAIT_MS);
+    const params: Record<string, unknown> = { timeout };
+    if (options.upload !== undefined) params.upload = options.upload;
+    const result = await this.#call<Record<string, unknown> | null>("uploads.wait", "task.waitForUpload", params, timeout + GRACE_MS);
+    const files = Array.isArray(result?.files) ? (result.files as unknown[]).filter((name): name is string => typeof name === "string") : [];
+    const host = typeof result?.host === "string" ? result.host : undefined;
+    const upload = typeof result?.upload === "string" ? result.upload : null;
+    if (result?.state === "open") {
+      throw new ZeniusError("ZEN_TIMEOUT", `task.waitForUpload: the user hasn't answered the upload card in ${Math.round(timeout / 1000)} s`, { upload });
+    }
+    if (result?.state !== "settled") return { upload: null, outcome: "none", files: [] };
+    return {
+      upload,
+      outcome: typeof result.outcome === "string" ? (result.outcome as UploadAnswer["outcome"]) : "failed",
+      files,
+      ...(host ? { host } : {}),
+      ...(typeof result.frameOf === "string" ? { frameOf: result.frameOf } : {}),
+      ...(typeof result.detail === "string" && result.detail ? { detail: result.detail } : {}),
+    };
   }
 
   async handOff(options: { message?: string; secret?: boolean; reason?: HandOffReason } = {}): Promise<void> {

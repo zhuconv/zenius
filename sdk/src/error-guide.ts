@@ -263,6 +263,23 @@ export const CODE_GUIDE: Record<string, CodeGuide> = {
     what: "No file chooser opened before page.waitForFileChooser() timed out.",
     next: "Check that the action opens one; for an <input type=file> in the page, use page.setInputFiles().",
   },
+  // A Work task's attachments, uploaded by name after the user's click on
+  // the agent sidebar's card (page.setInputFiles and fileChooser.setFiles
+  // with { attachment }).
+  ZEN_ATTACHMENT_NOT_FOUND: {
+    what: "This task has no attachment by that name: only files the user attached to this Work task's questions in zenius's agent sidebar upload by name, and they go when the task ends. error.attachments lists the names it has.",
+    next: "Use a name from error.attachments, as the question names the file. For another file, or one from an earlier task, ask the user to attach it again, or to save it in the working folder.",
+  },
+  ZEN_UPLOAD_PENDING: {
+    what: "The user hasn't answered the upload card in the sidebar yet, or another card of this task is open: it stays open, with no time limit, and the files go in at the user's click.",
+    next: "End the script, then wait for the answer: the MCP wait with upload: true, or task.waitForUpload() (error.upload names the card). Don't ask again meanwhile.",
+    said: /wait with upload: true/,
+  },
+  ZEN_UPLOAD_REFUSED: {
+    what: "Nothing was uploaded: error.reason says why: declined (the user said Don't upload), stopped, ended, quit, page_changed, closed, chooser_gone, page_code (your own code ran in that page), or failed.",
+    next: "For declined, go on without the file or ask the user; don't ask for it again unless they say so. For page_changed or chooser_gone, read the page and ask again; for page_code, reload the page and upload before running code there.",
+    said: /Not uploaded: /,
+  },
   ZEN_REMOTE_OFF: {
     what: "The user turned remote tasks off (zenius.agentSidebar.allowRemoteTasks is false), so the sidebar takes none.",
     next: "Don't retry. Tell whoever asked that the user's browser isn't taking remote tasks now.",
@@ -424,6 +441,9 @@ const NO_POINTER_EVENTS_NEXT =
 /** waitForControl ran out while the user still has control (its data names the ownership). */
 const STILL_THE_USERS =
   "The user still has control: end the round, tell them what you need, and resume with takeOverTaskSpace(id) once they say so.";
+
+// task.waitForUpload() ran out of time with the card still open (data.upload).
+const UPLOAD_OPEN_NEXT = "The card stays open: call task.waitForUpload() again, or end the script and call wait with upload: true.";
 
 // What counts as evidence of danger in a page (SPI, "The evidence flag"):
 // hooked, made, listed and flagged.
@@ -605,6 +625,8 @@ export function nextStep(code: string, fullMessage: string, data?: Record<string
         ? PAGE_GLOBAL_MARKUP_NEXT
         : code === "ZEN_TIMEOUT" && typeof data?.ownership === "string" && data.ownership !== "agent"
         ? STILL_THE_USERS
+        : code === "ZEN_TIMEOUT" && typeof data?.upload === "string"
+        ? UPLOAD_OPEN_NEXT
         : code === "ZEN_TIMEOUT" && data?.reason === "no_response"
           ? NO_RESPONSE_NEXT
           : code === "ZEN_NOT_ACTIONABLE" && data?.reason === "covered"

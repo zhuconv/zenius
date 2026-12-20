@@ -586,3 +586,87 @@ test("hub.permission is the press of a permission card's option in a Work chat: 
     await cleanup(uids);
   }
 });
+
+// Issue #13: a Work script's upload card reaches the phone as a permission
+// row with two options and the card's files, and hub.permission answers it
+// as the card's buttons do (AgentService.answerUpload). The card here is
+// made as the core's ask makes it (AgentService.askUpload), on a task of no
+// agent's: the runtime's side is in tests/ux/uploads-flow.test.mjs.
+test("a Work script's upload card is a permission row on the phone: its question, exactly Upload and Don't upload, each file's name, kind, size and thumbnail, the page's host and a frame's tab; hub.permission answers it as the card's buttons do, once, refusing another option; then the row carries the card's line, and Don't upload's", async () => {
+  const c = await hub();
+  const uids = [];
+  try {
+    const uid = await chrome(
+      `
+      await S.openPanel();
+      const conv = A.createTask({ source: "new" });
+      conv.push({ role: "user", text: "Upload " + arg.run, selection: "", files: [], attachments: [], page: null, source: null, attached: null, after: null });
+      conv.push({ role: "assistant", text: "Seeded.", state: "done" });
+      A.addTask(conv, "Upload " + arg.run);
+      win.__zeniusTestUploads = [];
+      const files = [
+        { name: "passport.jpg", kind: "image", info: "1200×800", thumb: "data:image/png;base64,iVBORw0KGgo=", size: 345678 },
+        { name: "cv.pdf", kind: "pdf", info: "2 pages", thumb: null, size: 2621440 },
+      ];
+      A.askUpload(conv, { files, host: "upload.example", frameOf: "travel.example", perform: async () => win.__zeniusTestUploads.push("upload"), onSettle: () => true });
+      return conv.uid;
+    `,
+      { run }
+    );
+    uids.push(uid);
+    // Watched, as the phone keeps its copy of the chat.
+    const snap = await c.call("hub.chat", { taskId: uid, watch: true });
+    const from = c.frames.length;
+    const [row] = snap.messages.filter(m => m.role === "permission");
+    assert.deepEqual(Object.keys(row).sort(), ["answer", "files", "frameOf", "host", "id", "options", "result", "role", "title"]);
+    // The words of the task's Needs you line, host first (uploadLine): the app's own cut takes the name, never the host.
+    assert.equal(row.title, "Upload to \u2068upload.example\u2069: 2 files");
+    assert.deepEqual(row.options, [
+      { id: "upload", name: "Upload", kind: "allow_once" },
+      { id: "skip", name: "Don't upload", kind: "reject_once" },
+    ]);
+    assert.deepEqual(row.files, [
+      { name: "passport.jpg", kind: "image", size: 345678, thumb: "data:image/png;base64,iVBORw0KGgo=" },
+      { name: "cv.pdf", kind: "pdf", size: 2621440, thumb: null },
+    ]);
+    assert.deepEqual([row.host, row.frameOf, row.answer, row.result], ["upload.example", "travel.example", null, null]);
+    assert.deepEqual(await refusal(c.call("hub.permission", { taskId: uid, id: row.id, optionId: "allow" })), cannot("no_option"));
+    assert.equal((await hubMessages(c, { taskId: uid }, "permission"))[0].answer, null, "a refusal pressed nothing");
+    assert.deepEqual(await c.call("hub.permission", { taskId: uid, id: row.id, optionId: "upload" }), { taskId: uid });
+    assert.deepEqual(await refusal(c.call("hub.permission", { taskId: uid, id: row.id, optionId: "skip" })), cannot("answered"));
+    let done = null;
+    for (let i = 0; i < 50 && !done?.result; i++) {
+      [done] = await hubMessages(c, { taskId: uid }, "permission");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual([done.answer, done.result], ["upload", "Uploaded to upload.example."]);
+    const second = await chrome(
+      `
+      const conv = A.tasks.get(arg);
+      const files = [{ name: "notes.txt", kind: "text", info: "", thumb: null, size: 120 }];
+      A.askUpload(conv, { files, host: "http://127.0.0.1:8080", frameOf: null, perform: async () => win.__zeniusTestUploads.push("again"), onSettle: () => true });
+      return true;
+    `,
+      uid
+    );
+    assert.equal(second, true);
+    const skip = (await hubMessages(c, { taskId: uid }, "permission"))[1];
+    assert.deepEqual([skip.title, skip.frameOf], ["Upload to \u2068http://127.0.0.1:8080\u2069: \u2068notes.txt\u2069", null]);
+    assert.deepEqual(await c.call("hub.permission", { taskId: uid, id: skip.id, optionId: "skip" }), { taskId: uid });
+    const skipped = (await hubMessages(c, { taskId: uid }, "permission"))[1];
+    assert.deepEqual([skipped.answer, skipped.result], ["skip", "Not uploaded: you said Don't upload."]);
+    const runs = await chrome(`const out = win.__zeniusTestUploads; delete win.__zeniusTestUploads; return out;`);
+    assert.deepEqual(runs, ["upload"], "Upload put the files in once; Don't upload put nothing in");
+    // The watch had each change as it came: the first card's answer and
+    // line as updates of its row, and the second card as an add.
+    const events = () => c.frames.slice(from).filter(f => f.event === "hub.chat").map(f => f.params);
+    await c.next((f, i) => i >= from && f.event === "hub.chat" && f.params.change === "update" && f.params.message?.id === skip.id && f.params.message.result, 10000);
+    const firstUpdates = events().filter(e => e.change === "update" && e.message?.id === row.id).map(e => [e.message.answer, e.message.result]);
+    assert.deepEqual(firstUpdates.at(-1), ["upload", "Uploaded to upload.example."]);
+    assert.ok(events().some(e => e.change === "add" && e.message?.id === skip.id && e.message.role === "permission" && e.message.answer === null), "the second card came as an add");
+    assert.deepEqual(events().filter(e => e.change === "update" && e.message?.id === skip.id).at(-1).message.result, "Not uploaded: you said Don't upload.");
+  } finally {
+    c.close();
+    await cleanup(uids);
+  }
+});

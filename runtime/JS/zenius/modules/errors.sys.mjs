@@ -97,6 +97,14 @@ export const ErrorCodes = Object.freeze(
       // a sign-in result or a device-login page is the user's (data.reason
       // authorization_response or device_login, and data.page).
       "ZEN_SIGN_IN_PAGE",
+      // Attachments a Work task's script uploads (input/attachupload.sys.mjs),
+      // which Ego doesn't have: no attachment of the task's by that name
+      // (data.attachments, the names it has); the user hasn't answered the
+      // sidebar's card yet, or another card is open (data.upload); nothing
+      // was uploaded (data.reason).
+      "ZEN_ATTACHMENT_NOT_FOUND",
+      "ZEN_UPLOAD_PENDING",
+      "ZEN_UPLOAD_REFUSED",
     ].map(c => [c, c])
   )
 );

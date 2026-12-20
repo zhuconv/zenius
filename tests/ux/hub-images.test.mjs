@@ -112,6 +112,20 @@ function prompts() {
 /** The prompts whose question (their text's last line) is `question`. */
 const promptFor = question => prompts().filter(p => p.text.trim().split("\n").at(-1) === question);
 
+/** The text that comes just before each image of the latest prompt whose last text block is `question`. */
+function imageLeads(question) {
+  let lines = [];
+  try {
+    lines = readFileSync(join(dir, "logs", "mock.log"), "utf8").split("\n").filter(Boolean);
+  } catch {}
+  const prompt = lines
+    .map(line => JSON.parse(line))
+    .filter(m => m.method === "session/prompt")
+    .map(m => m.params.prompt)
+    .findLast(blocks => blocks.filter(b => b.type === "text").at(-1)?.text.trim().split("\n").at(-1) === question);
+  return (prompt ?? []).flatMap((b, i) => (b.type === "image" ? [prompt[i - 1]?.type === "text" ? prompt[i - 1].text : null] : []));
+}
+
 /** A PNG's width and height, from its header. */
 const pngSize = bytes => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
 
@@ -280,9 +294,37 @@ test("hub.reply's images in a Work chat, with words and with none: each is read 
     assert.equal(sent.images[0].data, made.png);
     assert.deepEqual(jpegSize(Buffer.from(sent.images[1].data, "base64")), { width: 1568, height: 523 });
     assert.deepEqual([sent.images[2].data, sent.images[3].data], [WEBP, GIF]);
+    // Issue #13: each image comes after a line naming it, as a PDF's or a
+    // text file's text does, so the agent can name it in an upload; and a
+    // Work task keeps each as it came, the big one unscaled, for that.
+    assert.deepEqual(imageLeads(text), ["File: photo.png", "File: wide view.jpg", "File: photo.webp", "File: photo.gif"]);
+    const kept = await chrome(
+      `
+      const conv = A.tasks.get(arg);
+      const files = conv.messages.filter(m => m.role === "user").at(-1).attachments;
+      const root = PathUtils.join(PathUtils.profileDir, "zenius-attachments");
+      const out = [];
+      for (const f of files) {
+        const bytes = await IOUtils.read(PathUtils.join(root, f.kept));
+        let bin = "";
+        for (const b of bytes) bin += String.fromCharCode(b);
+        out.push([f.upload, btoa(bin)]);
+      }
+      return out;
+    `,
+      uid
+    );
+    assert.deepEqual(kept, [
+      ["photo.png", made.png],
+      ["wide view.jpg", made.wide],
+      ["photo.webp", WEBP],
+      ["photo.gif", GIF],
+    ]);
 
     // No words: the composer's default question; and queued while a turn runs.
-    assert.deepEqual(await c.call("hub.reply", { taskId: uid, images: [{ mimeType: "image/gif", base64: GIF, name: "dot.gif" }] }), { taskId: uid, queued: false });
+    // Its name is the task's second photo.gif: the agent gets it as
+    // photo (2).gif, so an upload names one file; the chat shows the user's.
+    assert.deepEqual(await c.call("hub.reply", { taskId: uid, images: [{ mimeType: "image/gif", base64: GIF, name: "photo.gif" }] }), { taskId: uid, queued: false });
     await chrome(`await answered(A.tasks.get(arg), "Echo: Explain this."); return true;`, uid);
     await chrome(
       `
@@ -309,13 +351,14 @@ test("hub.reply's images in a Work chat, with words and with none: each is read 
     assert.deepEqual(
       questions.slice(-3).map(q => [q.text, q.source, q.files.map(f => f.name)]),
       [
-        ["Explain this.", "phone", ["dot.gif"]],
+        ["Explain this.", "phone", ["photo.gif"]],
         [`SLOW images ${run}`, null, []],
         [later, "phone", ["later.png"]],
       ]
     );
     assert.equal(promptFor(later)[0].images.length, 1);
     assert.equal(promptFor("Explain this.").at(-1).images[0].data, GIF);
+    assert.deepEqual(imageLeads("Explain this."), ["File: photo (2).gif"]);
   } finally {
     c.close();
     await cleanup(uid ? [uid] : []);

@@ -170,7 +170,7 @@ const PAGES = {
 };
 
 /** A one-page PDF with `line` on it. */
-const onePagePdf = line => pdfOf([line]);
+export const onePagePdf = line => pdfOf([line]);
 
 /** A PDF with a page for each of `pages`: its line of text, or for null a
  * grey box and no text, as a scanned page has. */
@@ -283,8 +283,9 @@ export async function stopSidebar() {
   // gone after a failed test): an open server would keep this file's
   // process alive until the runner's limit stops it, and a stopped process
   // runs no hook.
+  let left = null;
   try {
-    await h
+    left = await h
       ?.chrome(`
         Services.prefs.setStringPref(${JSON.stringify(PREF)}, "none");
         Services.prefs.clearUserPref(${JSON.stringify(PREF_UNKNOWN)});
@@ -294,10 +295,18 @@ export async function stopSidebar() {
         // line. So they end here, as continuework.test.mjs's do.
         const A = win.ucAgentSidebar.AgentService;
         for (const conn of [...A.conns.values()]) A.stop(conn);
+        // An ask stub a test left (ASK_STUB) would answer the next file's
+        // asks in this Zen, never telling their agent: the real answerAsk
+        // goes back here, whichever file comes next.
+        let stubbed = false;
+        while (A.answerAsk.real) {
+          A.answerAsk = A.answerAsk.real;
+          stubbed = true;
+        }
         if (win.SidebarController.isOpen && win.SidebarController.currentID === "viewAgentSidebar") win.SidebarController.hide();
-        return true;
+        return { stubbed };
       `)
-      .catch(() => {});
+      .catch(() => null);
     await h?.close();
   } finally {
     for (const res of slow) {
@@ -308,6 +317,10 @@ export async function stopSidebar() {
     if (dir) {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+  // The file that left it fails, not whichever file a shard puts after it.
+  if (left?.stubbed) {
+    throw new Error("a test left answerAsk stubbed: a test with ASK_STUB puts realAnswer back in its finally");
   }
 }
 
@@ -675,14 +688,17 @@ export const ASK_LOOK = `
 `;
 export const ASK_STUB = `${ASK_LOOK}
   const answered = [];
+  // The test puts realAnswer back in its finally. The stub keeps it as well,
+  // for stopSidebar to put back should a test not: a stub left in this Zen
+  // answers every later file's asks without telling their agent.
   const realAnswer = A.answerAsk;
-  A.answerAsk = (c, message, answers) => {
+  A.answerAsk = Object.assign((c, message, answers) => {
     answered.push(answers);
     message.answer = answers
       ? { action: "accept", content: answers, summary: message.questions.filter(q => answers[q.key]).map(q => (q.secret ? "••••" : [...answers[q.key].picks, answers[q.key].text].filter(Boolean).join(", "))).join(", ") }
       : { action: "decline", content: null, summary: "" };
     c.touch(message);
-  };
+  }, { real: realAnswer });
   const ask = (conv, questions, title = null) => conv.push({ role: "ask", title, toolCallId: null, answer: null, questions });
   const q = (key, text, options = [], more = {}) => ({ key, text, header: null, multi: false, other: null, secret: false, ...more, options: options.map(o => (Array.isArray(o) ? { value: o[0], label: o[0], description: o[1] } : { value: o, label: o, description: "" })) });
 `;

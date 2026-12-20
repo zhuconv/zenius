@@ -28,12 +28,20 @@ export type RoundOptions = {
   client: RpcClient;
   /** Report per-request timings on stderr. */
   timing?: boolean;
+  /** When the script's own limit ends (epoch ms): the script tool's. A call that waits for the user waits no longer. */
+  deadline?: number;
 };
+
+/** How long an attachment upload waits for the user's click, unless the script says (the runtime's own default). */
+export const UPLOAD_WAIT_MS = 30_000;
+/** What a wait for the user leaves of the script's limit: time for the script to see the answer and end. */
+export const UPLOAD_WAIT_MARGIN_MS = 5_000;
 
 export type TimingRecord = { method: string; ms: number; ok: boolean };
 
 /** Files a script uploaded through one call: the paths it named, each file's name as the page got it, and the Page. */
-export type UploadNote = { space: number; label: string; paths: string[]; names: string[] };
+/** `host`: where an attachment upload went, as the runtime named it (its card's host). */
+export type UploadNote = { space: number; label: string; paths: string[]; names: string[]; host?: string };
 
 export class Round {
   readonly client: RpcClient;
@@ -47,8 +55,24 @@ export class Round {
   /** The last hard stop a call of this round met (the user has the task, or it ended). */
   lastHardStop: ZeniusError | undefined;
 
+  /** The script's limit's end (RoundOptions.deadline), or undefined outside the script tool. */
+  readonly deadline: number | undefined;
+
   constructor(options: RoundOptions) {
     this.client = options.client;
+    this.deadline = options.deadline;
+  }
+
+  /**
+   * How long a call may wait for the user's answer to an upload card:
+   * `timeout`, else UPLOAD_WAIT_MS, and in the script tool never past the
+   * script's limit less UPLOAD_WAIT_MARGIN_MS, so the script still sees the
+   * answer (or ZEN_UPLOAD_PENDING) and ends before its limit does.
+   */
+  uploadWaitMs(timeout?: number): number {
+    const wanted = typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 0 ? timeout : UPLOAD_WAIT_MS;
+    if (this.deadline === undefined) return wanted;
+    return Math.max(0, Math.min(wanted, this.deadline - Date.now() - UPLOAD_WAIT_MARGIN_MS));
   }
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}, options: CallOptions = {}): Promise<T> {

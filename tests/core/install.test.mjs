@@ -483,8 +483,9 @@ test("uninstall removes this profile's upload and download folders, in the profi
     fs.writeFileSync(path.join(tmpdir, d, "file"), "x");
   }
   s.install(p);
-  // Since 2026-11-21 they live in the profile.
-  const inProfile = ["zenius-uploads", "zenius-downloads"];
+  // Since 2026-11-21 they live in the profile, and since 0.2.12 a Work
+  // task's attachments kept for its uploads too.
+  const inProfile = ["zenius-uploads", "zenius-downloads", "zenius-attachments"];
   for (const d of inProfile) {
     fs.mkdirSync(path.join(p, d, "d1"), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(p, d, "d1", "file"), "x");

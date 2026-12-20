@@ -4567,6 +4567,70 @@ writes nothing.
   `uploadTestHooks` (`making`, `made`), at the moments a racing agent would
   act.
 
+### Attachment uploads
+
+A Work task's script uploads the files the user attached to the task's
+questions by their names (`input/attachupload.sys.mjs`; PROTOCOL
+"Attachments a Work task uploads"). The bytes never cross the socket,
+never sit where a sandboxed CLI reaches, and go into a page only at the
+user's click on the sidebar's card.
+
+- **The store** is the sidebar's (`agent-sidebar/attached.sys.mjs`):
+  `<profile>/zenius-attachments`, 0700, each file 0600 under a random
+  name, made with `mode: "create"` and written in 4 MB pieces. At most
+  50 MB a file, the panel's own limit for an attachment. It keeps a file's
+  owner (the chat's uid), name, type and time, in memory. Removal touches
+  only files directly in the root, and only while the root is a folder
+  of zenius's own, not a link (`rootState`): a task's end
+  (`dropOwner`), Zen's quit (`quit-application`), and the start-up sweep
+  (`sweepKept`), which every keep waits for.
+- **The seam.** The input layer asks the sidebar only through
+  `AgentService`'s methods, for the Work chat that drives the task
+  (`chatOfSpace`; not a remote task's, or another program's):
+  `uploadableFiles(conv, names)` (the task's own kept files by name, or
+  `ZEN_ATTACHMENT_NOT_FOUND`), `openUpload(conv)`, `askUpload(conv,
+  {files, host, frameOf, perform, onSettle})` (the card), `settleUpload`,
+  `uploadHeard` and `keptFileExists`. The card calls `perform()` at the
+  user's Upload and `onSettle(result)` once it's answered or settled; the
+  input layer never answers a card, and the sidebar never touches a page.
+- **The ask.** The call resolves its target once (the content's
+  `askFiles`: the input, kept in that window by a one-time token; or the
+  chooser) and records its document (`innerWindowId`) and frame. It
+  watches until the card settles: `window-global-created` for another
+  document in that frame or the tab's top (a navigation may keep the old
+  one alive in the back-forward cache, in a BrowsingContext of its own),
+  `window-global-destroyed` for its own, the core's `pageClosed` and
+  `pageMoved`, and the chooser's end (`watchChooser`). The card holds its
+  chooser (`holdForCard`), so the end of the script that took it doesn't
+  cancel it, and a card that settles with nothing uploaded cancels it, so
+  the page hears `cancel` rather than keep a chooser nobody answers. Each
+  call that waits for the answer (the ask's own, `uploads.wait`) holds a
+  waiter on it (`waitFor`) until the card settles, its time runs out, or
+  the call stops: its `unlessStopped` cleanup takes the waiter away. The
+  waiters tell whether the agent heard the answer (`settled`), and an
+  answer nobody heard gives the chat its turn.
+- **The click** (`perform`, `putIn`) checks again that the tab shows that
+  document (`shows`: the frame's BrowsingContext is under the browser's
+  current top and still holds it), that the page is still the task's,
+  that the agent's code hasn't run there (`agentCodeTop`), and that the
+  chooser is still open. It copies the kept files into a fresh staging
+  folder (`copyUploadFiles`, under `zenius-uploads`, with Upload
+  staging's rules), makes DOM files of them (`File.createFromNsIFile`, the
+  name and type the user's file had), checks the document once more, and
+  hands them over: the content's `setAskedFiles` by the token, which
+  checks the input is still connected, enabled and in that window, or the
+  chooser's own answer (`setChooserFiles`).
+- **Steps.** The ask is the call's own step ("Ask to upload 1 attached
+  file to <field>", ok while its card waits: `ctx.step.card`; an ask
+  refused because another card is open showed none, and its step ends
+  with `ZEN_UPLOAD_PENDING`); the click adds one
+  (`noteUploadStep`, method `uploads.upload`: "Upload 1 attached file to
+  <host>", ok or the reason).
+- **Tests.** `tests/ux/uploads.test.mjs` (the card),
+  `tests/ux/uploads-flow.test.mjs` (the calls, bytes checked in the page
+  by SHA-256) and `tests/ux/uploads-mcp.test.mjs` (a script's upload
+  through Work's own zenius server, and the wait for it).
+
 ### Folder uploads
 
 A payload's `relativePath` makes a folder upload.

@@ -141,7 +141,10 @@ that tab the current one. `wait` gives a page condition 10 s, at most 50.
 With `user: true` it waits 50 s unless given `seconds` (at most 600, and
 never past the client's tool timeout less 10 s, as for `script`). If the user
 hasn't pressed Resume agent by then, it says so, not as a failure, and the
-agent calls it again.
+agent calls it again. With `upload: true` it waits as long for the user's
+answer to the task's upload card (Scripts, "Attachments"), and says what
+the answer did: the files went in, the user said Don't upload, or why
+nothing went; or, still open, says so, and the agent calls it again.
 
 ## Downloads
 
@@ -231,6 +234,20 @@ launcher's grants (below). A plain install's server leaves it out.
   A script that never yields, a loop with no `await`, holds the server
   until its client gives up: wait with `page.waitFor*` or `wait`, never
   with a busy loop.
+- **Attachments** (the sidebar's Work only, issue #13): the files the user
+  attached to the task's questions upload by their names,
+  `page.setInputFiles(selector, { attachment: "cv.pdf" })` or a file
+  chooser's `setFiles({ attachment })`, and only at the user's click on
+  the card the sidebar shows: the agent can't press it. The call waits for
+  the click for at most its `timeout`, 30 s by default, and never past the
+  script's limit less 5 s. Then it returns, or fails with
+  `ZEN_UPLOAD_REFUSED` (`declined` for Don't upload), or with
+  `ZEN_UPLOAD_PENDING` while the card stays open: the agent ends the
+  script and calls `wait` with `upload: true`, or a script calls
+  `task.waitForUpload()`. At the user's later click zenius puts the files
+  in itself, and a chat whose turn has ended gets a turn to go on, as
+  after Resume agent. The result lists `Uploaded "cv.pdf" to <host>`.
+  PROTOCOL.md, "Attachments a Work task uploads", has the rules.
 - **In the sidebar,** the task shows the script as one step,
   `Run a script: "<purpose>"` in the agent's own quoted words, with the
   steps of its calls under it as they happen (SPI, "Each task's steps").

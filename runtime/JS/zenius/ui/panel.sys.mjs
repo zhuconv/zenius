@@ -405,13 +405,16 @@ export function stripText(total, attention, working, paused = 0) {
  * hand-off reason (sign_in, irreversible, human_check, other), a page's
  * permission prompt, a choice (the takeover prompt's pause, or a Take over
  * that couldn't begin), or why an agent sidebar's chat waits (its task's
- * `why`).
+ * `why`, an upload card's included).
  */
 const WAITS = new Map([
   ["sign_in", "needs a sign-in"],
   ["irreversible", "needs your OK"],
   ["human_check", "needs a human check"],
   ["permission", "needs your permission"],
+  // A Work task's script asks to upload attachments: the sidebar's card
+  // waits for Upload or Don't upload (the agent sidebar's uploadcard.sys.mjs).
+  ["upload", "needs your OK to upload"],
   ["choice", "needs a choice"],
   ["zenius", "needs a choice"],
   ["question", "needs an answer"],

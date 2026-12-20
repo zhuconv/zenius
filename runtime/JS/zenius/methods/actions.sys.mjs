@@ -62,6 +62,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   settleCodeRefusal: "chrome://userscripts/content/zenius/input/codes.sys.mjs",
   stepsLeft: "chrome://userscripts/content/zenius/input/codes.sys.mjs",
   networkQuietMs: "chrome://userscripts/content/zenius/observe/network.sys.mjs",
+  askUpload: "chrome://userscripts/content/zenius/input/attachupload.sys.mjs",
   noteAgentCode: "chrome://userscripts/content/zenius/observe/agentcode.sys.mjs",
   noteWritten: "chrome://userscripts/content/zenius/observe/agentworld.sys.mjs",
   noteWrittenDocument: "chrome://userscripts/content/zenius/observe/agentworld.sys.mjs",
@@ -1445,6 +1446,15 @@ export const methods = {
   },
 
   "page.setInputFiles": async (ctx, params) => {
+    // Attachments of a Work task's questions, by name: the sidebar asks the
+    // user, and only their click puts the files in (input/attachupload.sys.mjs).
+    // This call resolves the input once, and sets nothing.
+    if (params.attachments !== undefined) {
+      return lazy.askUpload(ctx, params, {
+        method: "page.setInputFiles",
+        find: extra => runElementAction(ctx, { ...params, options: {} }, "page.setInputFiles", extra),
+      });
+    }
     // Bytes from the client, never a path (SPEC I5). A folder's paths are
     // checked before anything is decoded or written.
     const plan = folderPlan(params.files, "page.setInputFiles");
@@ -1680,6 +1690,21 @@ export const methods = {
   "page.mouse": mouse,
 
   "filechooser.setFiles": async (ctx, params) => {
+    // Attachments, by name: the chooser stays held until the user's click on
+    // the sidebar's card answers it (input/attachupload.sys.mjs).
+    if (params.attachments !== undefined) {
+      try {
+        chooserInfo(params.chooser);
+      } catch (e) {
+        const tab = cancelledChooserBrowser(params.chooser);
+        const was = tab && ctx.pages.forBrowser(tab);
+        if (was) {
+          await ctx.gate(was.spaceId);
+        }
+        throw e;
+      }
+      return lazy.askUpload(ctx, params, { method: "filechooser.setFiles" });
+    }
     let browser;
     try {
       ({ browser } = chooserInfo(params.chooser));

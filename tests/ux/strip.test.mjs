@@ -295,6 +295,68 @@ test("a chat that needs the user before its agent opened a zenius task: the stri
   assert.deepEqual(out.row, { label: name, name, detail: "Needs an answer in the agent sidebar", buttons: ["Open"] });
 });
 
+test("a chat waiting on two cards, its agent's tool permission and the upload of an attachment, with no zenius task of its own: when the user answers one, the strip's tooltip and the chat's row in the panel say why it still waits, the other card's reason", async () => {
+  const name = `Two cards ${run}`;
+  const said = why => ({ title: `${iso(name)} needs your ${why}`, row: `Needs your ${why} in the agent sidebar` });
+  const out = await chrome(
+    `${STRIP}
+    // The strip's tooltip once it reads the text expected, or what it still
+    // reads after 10 s.
+    const titleSays = async text => {
+      const end = Date.now() + 10000;
+      while (strip.getAttribute("title") !== text && Date.now() < end) await sleep(25);
+      return strip.getAttribute("title");
+    };
+    // The chat's row in the tasks panel, as the panel draws it on opening.
+    const rowSays = async () => {
+      UI.openTasksPanel(win);
+      await until(() => tasksPanel()?.state === "open", "the tasks panel");
+      const row = await until(() => tasksPanel().querySelector(".zenius-tasks-waiting"), "the chat's row");
+      const detail = row.querySelector(".zenius-task-detail").textContent;
+      await closePanel();
+      return detail;
+    };
+    const conv = A.createTask();
+    try {
+      A.addTask(conv, arg.name);
+      conv.push({ role: "user", text: arg.name });
+      // The permission card first, then the upload card, as in the Visa
+      // form of the upload card's scene: the chat waits on the first.
+      const permission = {
+        role: "permission",
+        rpcId: -1,
+        conn: { respond() {} },
+        title: "Run zenius's script tool on visa.example",
+        options: [
+          { id: "allow", name: "Allow", kind: "allow_once" },
+          { id: "reject", name: "Reject", kind: "reject_once" },
+        ],
+        answer: null,
+      };
+      conv.push(permission);
+      A.refreshTask(conv);
+      A.askUpload(conv, {
+        files: [{ name: "passport-photo.jpg", kind: "image", info: "", thumb: null, size: 412345 }],
+        host: "visa.example",
+        perform: async () => {},
+        onSettle: () => false,
+      });
+      const before = { why: conv.task.why, title: await titleSays(arg.before.title), row: await rowSays() };
+      // The user's Allow: what the card's button calls.
+      A.answerPermission(conv, permission, "allow");
+      const after = { why: conv.task.why, title: await titleSays(arg.after.title), row: await rowSays() };
+      return { before, after };
+    } finally {
+      await closePanel().catch(() => {});
+      A.removeTask(conv);
+    }
+  `,
+    { name, before: said("permission"), after: said("OK to upload") }
+  );
+  assert.deepEqual(out.before, { why: "permission", ...said("permission") }, "the first card's reason");
+  assert.deepEqual(out.after, { why: "upload", ...said("OK to upload") }, "the permission answered, zenius follows the upload card");
+});
+
 test("one waiting task at any sidebar width: the name comes first, and what it waits for shows whole or not at all; a name too long alone is cut with an ellipsis; the tooltip and the strip's name say it all", async t => {
   const name = `Trip ${run}`;
   const long = `Trip ${run} for the whole family, a summer in Kyoto, Osaka and Nara with the grandparents`;

@@ -15,6 +15,7 @@ steps go through this checkout's own `zenius mcp` to the test's instance.
 | `scene.js` | The helpers, `S`: `until` (throws at its timeout, naming what it waited for; `{ soft: true }` gives the last value instead), `openTab`, `openPanel`, `ask`, `state` |
 | `scene-build.js`, `scene-ready.js` | A live scene with every state, Working included |
 | `shots.mjs` | Window shots drawn by Zen (drawSnapshot), Chat, Work and the directory in light and dark |
+| `scene-upload.js` | Work tasks with upload cards (an attachment a script asks to upload): open beside a permission card, in a frame of another site, and each settled line; no agent needed. Run it with `chrome.mjs` before `shots.mjs`; its Work shots show the Visa form task |
 
 The mock's keywords that matter here:
 

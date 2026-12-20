@@ -486,7 +486,9 @@ export async function runScriptCall(host: ScriptHost, call: ScriptCall): Promise
 
   const instance = instanceName(undefined);
   const client = new RpcClient({ socketPath: socketPath(instance), instance });
-  const round = new Round({ client });
+  // The script's limit: a wait for the user's answer to an upload card
+  // ends before it (round.uploadWaitMs).
+  const round = new Round({ client, deadline: Date.now() + call.limitMs });
   // The script's step in its task, with the steps of this connection's
   // calls under it (the runtime's script.begin): as the script starts, or
   // as it starts the server's task. A runtime that has none (an older one)
@@ -507,6 +509,12 @@ export async function runScriptCall(host: ScriptHost, call: ScriptCall): Promise
     // The server's own question: under the tool call's signal, not the
     // script's, which aborts as the call ends, before the answer is read.
     const own = host.ownTask;
+    // An attachment upload's card named where the files went: a frame's
+    // own host, which the tab's address wouldn't say.
+    if (note.host) {
+      uploads.push({ ...note, origin: Promise.resolve(note.host) });
+      return;
+    }
     const origin = (own && note.space === own.id ? withSignal(call.signal, () => own.page(note.label).url()) : Promise.resolve(undefined))
       .then((address) => {
         const origin = address ? new URL(address).origin : undefined;

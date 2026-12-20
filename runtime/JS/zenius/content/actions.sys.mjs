@@ -1240,6 +1240,93 @@ export async function act(actor, args) {
   });
 }
 
+// ---------------------------------------------------------------- attachment uploads
+
+/**
+ * The file inputs an attachment upload asked for (the parent's
+ * input/attachupload.sys.mjs), by window: token → the input, from the ask
+ * until the user's click on the sidebar's card (setAskedFiles). The click
+ * resolves nothing again: the token finds this input or nothing, and a new
+ * document has none.
+ */
+const askedInputs = new WeakMap();
+
+/**
+ * An attachment upload's ask (page.setInputFiles with `attachments`): the
+ * input `target` names, found as page.setInputFiles finds it, checked for
+ * `count` files and kept behind `askToken`. Nothing is set. Returns the
+ * element's name for the step, and the document the click must find again.
+ */
+export async function askFiles(actor, args) {
+  const win = actor.contentWindow;
+  return inputCall(win, async () => {
+    const r = resolveTarget(actor, { ...args, spot: { position: args.options?.position } });
+    if (r.frames) {
+      return { frames: r.frames };
+    }
+    let input;
+    try {
+      input = A.fileInputTarget(r.el);
+    } catch (e) {
+      throw new ZenError("ZEN_INVALID_ARGUMENT", e.message);
+    }
+    if (input.hasAttribute("webkitdirectory")) {
+      throw new ZenError("ZEN_INVALID_ARGUMENT", "page.setInputFiles: this input takes a folder; attachments upload as files, into an input without webkitdirectory");
+    }
+    if (args.count > 1 && !input.multiple) {
+      throw new ZenError("ZEN_INVALID_ARGUMENT", `page.setInputFiles: this input takes one file, and ${args.count} attachments were named`);
+    }
+    let kept = askedInputs.get(win);
+    if (!kept) {
+      askedInputs.set(win, (kept = new Map()));
+    }
+    kept.set(String(args.askToken), input);
+    return { step: stepName(r.el), innerWindowId: win.windowGlobalChild?.innerWindowId ?? null };
+  });
+}
+
+/**
+ * The user's Upload on the card: `files` go into the input the ask kept, as
+ * page.setInputFiles puts them, while it's still that input: in this
+ * document, connected, a file input, enabled, and multiple for more than
+ * one file. Anything else sets nothing (data.reason page_changed). The
+ * input's events fire once the reply is on its way, so a page that
+ * navigates at its change can't cut the reply short.
+ */
+export async function setAskedFiles(actor, args) {
+  const win = actor.contentWindow;
+  const kept = askedInputs.get(win);
+  const input = kept?.get(String(args.token));
+  kept?.delete(String(args.token));
+  const files = Array.isArray(args.files) ? args.files : [];
+  const same =
+    !!input &&
+    input.isConnected &&
+    input.ownerDocument?.defaultView === win &&
+    input.localName === "input" &&
+    String(input.type || "").toLowerCase() === "file" &&
+    !input.disabled &&
+    !input.hasAttribute("webkitdirectory") &&
+    (files.length <= 1 || input.multiple);
+  if (!same) {
+    throw new ZenError("ZEN_UPLOAD_REFUSED", "the file input the card was for isn't there as it was", { reason: "page_changed" });
+  }
+  input.mozSetFileArray(files);
+  Services.tm.dispatchToMainThread(() => {
+    try {
+      I.dispatchTrusted(input, new win.Event("input", { bubbles: true, composed: true }));
+      I.dispatchTrusted(input, new win.Event("change", { bubbles: true }));
+    } catch {}
+  });
+  return { set: files.length };
+}
+
+/** An ask's input the card won't upload to after all: it settled without an upload. */
+export function forgetAskedFiles(actor, args) {
+  askedInputs.get(actor.contentWindow)?.delete(String(args?.token));
+  return {};
+}
+
 /** Elements whose text is a value, which a label's text leaves out. */
 const VALUE_TEXT = new Set(["input", "select", "textarea", "option", "datalist"]);
 

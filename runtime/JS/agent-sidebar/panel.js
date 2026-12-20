@@ -22,6 +22,8 @@ const { ENDED_TEXT, replyLine, sourceParts } = ChromeUtils.importESModule(new UR
 const { CLI_NAMES } = ChromeUtils.importESModule(new URL("builtin.sys.mjs", import.meta.url).href);
 // What a task's menus offer and say, shared with All tasks' right-click menu.
 const TaskMenu = ChromeUtils.importESModule(new URL("taskmenu.sys.mjs", import.meta.url).href);
+// The upload card's words, all in one module (issue #13's C).
+const { UPLOAD_NAMES, UPLOAD_TEXT, resultOf, sizeText, textParts, titleOf } = ChromeUtils.importESModule(new URL("uploadcard.sys.mjs", import.meta.url).href);
 const glue = window.browsingContext.topChromeWindow.ucAgentSidebar;
 // A window that let its glue go (unload, or the self-check window's cleanup)
 // gets no panel: without glue.scope, the panel would list and subscribe to
@@ -908,6 +910,142 @@ function fillAsk(el, message) {
   el.replaceChildren(...parts);
 }
 
+// --- The upload card (AgentService.askUpload; issue #13's C) ----------------------
+//
+// A Work task's script asks to upload attachments of the task's questions
+// into one of its pages: the card names the files and the page's host, and
+// waits for Upload or Don't upload. Only a trusted click answers it, and
+// only once its buttons are armed: UPLOAD_ARM_MS after the card shows, the
+// window comes to the front or the panel shows again, as the problem
+// report card's (feedback.mjs). The words are uploadcard.sys.mjs's.
+
+const UPLOAD_ARM_MS = 400;
+/** An open card's button row → {armed, timer}. */
+const uploadArms = new WeakMap();
+
+/** Disable the row's buttons, then enable them UPLOAD_ARM_MS later, while the panel shows. */
+function armUpload(actions) {
+  let state = uploadArms.get(actions);
+  if (!state) {
+    state = { armed: false, timer: null };
+    uploadArms.set(actions, state);
+  }
+  state.armed = false;
+  clearTimeout(state.timer);
+  for (const button of actions.querySelectorAll("button")) {
+    button.disabled = true;
+  }
+  if (!actions.isConnected || document.visibilityState !== "visible") {
+    return;
+  }
+  state.timer = setTimeout(() => {
+    if (!actions.isConnected) {
+      return;
+    }
+    state.armed = true;
+    for (const button of actions.querySelectorAll("button")) {
+      button.disabled = false;
+    }
+  }, UPLOAD_ARM_MS);
+}
+
+/** Arm every open card's buttons again: the panel or its window just came back into view, or another chat's list did. */
+function rearmUploads() {
+  for (const actions of document.querySelectorAll(".msg.upload[data-state=open] .upload-actions")) {
+    armUpload(actions);
+  }
+}
+document.addEventListener("visibilitychange", rearmUploads);
+window.browsingContext.topChromeWindow.addEventListener("activate", rearmUploads);
+window.addEventListener("unload", () => window.browsingContext.topChromeWindow?.removeEventListener("activate", rearmUploads), { once: true });
+
+/**
+ * A template of uploadcard.sys.mjs's in `el`: its words as text, each value
+ * in an isolate of its own, so a file's name or a host can't move the words
+ * around it. With `names`, a button's name in the words is set like that
+ * button (labels.mjs).
+ */
+function fillTemplate(el, template, values, names = null) {
+  const parts = textParts(template, values);
+  if (names) {
+    setLabelled(el, parts.map(part => (typeof part === "string" ? part : isolated(part.value))).join(""), names);
+    return el;
+  }
+  el.replaceChildren(
+    ...parts.map(part => {
+      if (typeof part === "string") {
+        return part;
+      }
+      // A class of the values' own: the file rows' .upload-name cuts only
+      // as a flex item, and the title cuts its name itself (panel.css).
+      const value = document.createElement("bdi");
+      value.className = "upload-value";
+      value.dataset.key = part.key;
+      value.textContent = part.value;
+      return value;
+    })
+  );
+  return el;
+}
+
+function fillUpload(el, message) {
+  const target = conv;
+  const { template, values } = titleOf(message);
+  const open = message.answer === null && message.state !== "uploading";
+  el.dataset.state = open ? "open" : message.state === "uploading" ? "uploading" : "done";
+  el.classList.toggle("answered", el.dataset.state === "done");
+  el.setAttribute("role", "group");
+  const title = fillTemplate(div("upload-title"), template, values);
+  el.setAttribute("aria-label", title.textContent);
+  const parts = [title];
+  if (message.frameOf) {
+    parts.push(fillTemplate(div("upload-frame"), UPLOAD_TEXT.frame, { tabHost: message.frameOf }));
+  }
+  const files = div("upload-files");
+  for (const file of message.files) {
+    const row = fileBadge(file, `upload-file ${file.kind || "text"}`);
+    const name = document.createElement("bdi");
+    name.className = "upload-name";
+    name.textContent = file.name;
+    row.title = file.name;
+    row.append(name, span("upload-size", sizeText(file.size)));
+    files.append(row);
+  }
+  parts.push(files);
+  const result = resultOf(message);
+  if (open) {
+    const actions = div("upload-actions");
+    const skip = document.createElement("button");
+    skip.className = "upload-skip";
+    skip.dataset.action = "skip";
+    skip.textContent = UPLOAD_TEXT.skip;
+    const upload = document.createElement("button");
+    upload.className = "upload-go";
+    upload.dataset.action = "upload";
+    upload.textContent = UPLOAD_TEXT.upload;
+    actions.append(skip, upload);
+    actions.addEventListener("click", event => {
+      const button = event.target?.closest?.("button[data-action]");
+      const state = uploadArms.get(actions);
+      if (!event.isTrusted || event.type !== "click" || !button || !actions.contains(button) || !state?.armed || button.disabled) {
+        return;
+      }
+      // One answer: the row takes no other click.
+      state.armed = false;
+      for (const b of actions.querySelectorAll("button")) {
+        b.disabled = true;
+      }
+      AgentService.answerUpload(target, message, button.dataset.action === "upload").catch(e => console.error("[agent-sidebar] the upload card's answer failed", e));
+    });
+    parts.push(actions);
+    el.replaceChildren(...parts);
+    armUpload(actions);
+    return;
+  }
+  parts.push(fillTemplate(div("upload-result"), result.template, result.values, UPLOAD_NAMES));
+  el.replaceChildren(...parts);
+}
+
 /** How a step's mark shows: done ✓, running, failed, or waiting for the user. */
 function stepStatus(message) {
   if (message.moved) {
@@ -1205,6 +1343,9 @@ function renderMessage(message, index) {
       break;
     case "ask":
       fillAsk(el, message);
+      break;
+    case "upload":
+      fillUpload(el, message);
       break;
     case "thought":
       fillThought(el, message);
@@ -2580,6 +2721,8 @@ function renderAttachments() {
 
 function renderAll() {
   els.messages.replaceChildren(listFor(conv), els.handoff, els.accountsLeft, els.live);
+  // An upload card back in view arms again before it takes a click.
+  rearmUploads();
   pruneList();
   renderExternal();
   renderBinding();
@@ -2693,9 +2836,11 @@ function addFiles(files) {
   for (const file of files) {
     const item = AgentService.newDraftFile({ name: file.name || "file", kind: kindOf(file) });
     reading.add(item);
-    readAttachment(file, { maxChars })
+    // A Work task keeps the file as attached too, for a script's upload
+    // (issue #13's C): the file is ready once both are done.
+    Promise.all([readAttachment(file, { maxChars }), AgentService.keepDraftFile(target, item, file)])
       .then(
-        read => AgentService.fileRead(item, read),
+        ([read]) => AgentService.fileRead(item, read),
         e => {
           if (!(e instanceof Refused)) {
             console.error("[agent-sidebar] could not read", item.name, e);
@@ -2946,7 +3091,8 @@ function renderQueue() {
       remove.textContent = "✕";
       remove.title = "Don't send it";
       remove.setAttribute("aria-label", "Don't send it");
-      remove.addEventListener("click", () => AgentService.dequeue(conv, item.id));
+      // Never sent: the bytes its files kept for uploads go with it.
+      remove.addEventListener("click", () => AgentService.dequeue(conv, item.id, { discard: true }));
       row.append(steer, remove);
       return row;
     })

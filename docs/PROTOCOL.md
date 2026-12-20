@@ -815,6 +815,7 @@ controls get no description.
 | `page.mouse` | `{space, page, action: "move"\|"down"\|"up"\|"click"\|"wheel", x?, y?, dx?, dy?, options}` | receipt for `click`, else `{}` |
 | `page.keyboard` | `{space, page, action: "down"\|"up"\|"press"\|"type"\|"insertText"\|"paste", key?, text?, html?, options}` | receipt for `press` and `paste`, else `{}` |
 | `filechooser.setFiles` | `{chooser, files}` | `{}`, or `{dialog}` if the page opened one; `files` are file payloads, `[]` cancels |
+| `page.setInputFiles`, `filechooser.setFiles` with `attachments` | `{space, page, target, attachments, timeout?}`, `{chooser, attachments, timeout?}` | `{upload, uploaded, host}` after the user's Upload; else `ZEN_UPLOAD_PENDING` or `ZEN_UPLOAD_REFUSED` ("Attachments a Work task uploads", below) |
 
 A receipt is `{}` when nothing extra happened. Otherwise, as in Ego, it has
 `popups: [{label, targetId}]` for pages the action opened (`targetId` is
@@ -1010,6 +1011,55 @@ events go to what's behind it, as a user's click would.
   Firefox asks the user before any folder pick reaches a page. For the
   agent's own folder, zenius answers yes itself, once, for that folder in
   that frame. The page keeps no user activation from it.
+- **Attachments a Work task uploads** (issue #13). In a task a Work chat
+  of Zen's agent sidebar drives, `page.setInputFiles` and
+  `filechooser.setFiles` take `attachments`, 1 to 20 names, in place of
+  `files`: the files the user attached to that chat's questions, from the
+  panel or the phone, by the names the questions give them (a second
+  `photo.jpg` in the task is `photo (2).jpg`, which the page still gets as
+  `photo.jpg`). The runtime keeps their
+  original bytes, at most 50 MB a file, for that task alone; no byte goes
+  over the wire, and no path names them.
+  - The call resolves its target as with `files` (the input, or the
+    chooser), then shows a card in the task's chat, "Upload <file> to
+    <host>?", and waits for the user's answer for at most `timeout` ms
+    (default 30000, at most 600000). Only the user's click on the card's
+    Upload puts the files in, into that input or chooser in that document.
+    One click, one upload.
+  - After the click it returns `{upload, uploaded: [names], host}`, `host`
+    the receiving document's (its scheme too for `http:`, its port when it
+    has one). Don't upload fails it with `ZEN_UPLOAD_REFUSED`, reason
+    `declined`. With no answer by `timeout`: `ZEN_UPLOAD_PENDING`,
+    `data.upload` the card's id. The card stays open with no time limit,
+    and the user's Upload then still puts the files in: `uploads.wait`
+    (below) gives the answer. A task has one card open at a time: another
+    ask meanwhile fails with `ZEN_UPLOAD_PENDING` and that card's id.
+  - Refused before any card shows: `ZEN_ATTACHMENT_NOT_FOUND` for a name
+    the task's questions don't have, or a task no Work chat of the user's
+    drives, a remote task's included (`data.attachments`, the names it
+    has); `ZEN_INVALID_ARGUMENT` for
+    `files` with `attachments`, a folder input, more names than a one-file
+    input takes, or a page that isn't `http:` or `https:`;
+    `ZEN_UPLOAD_REFUSED`, reason `page_code`, in a page where the agent's
+    own code ran (`page.evaluate`, `page.waitForFunction`, a page it made),
+    until the page loads again: that code could send the file anywhere.
+  - The card settles with nothing uploaded, and the call fails with
+    `ZEN_UPLOAD_REFUSED` and the reason, when the user stops the task
+    (`stopped`), it ends or is archived (`ended`), or Zen quits (`quit`);
+    when the tab shows another document there (`page_changed`), closes
+    (`closed`), or its chooser goes (`chooser_gone`); when the agent's code
+    runs in the page before the click (`page_code`); and `failed` when the
+    files couldn't go in (`data.detail` says why).
+  - A chooser's card holds the chooser: the end of the script that took it
+    doesn't cancel it while the card is open, and the user's Upload still
+    answers it. A card that settles with nothing uploaded cancels it (the
+    page hears `cancel`). A refusal before any card (its `data` has no
+    `upload`) leaves the chooser open for another call.
+  - The page gets the files as from the user's pick: the input's `input`
+    and `change`, or the chooser's answer, from a private copy under
+    `zenius-uploads`, as for `files`. The task's steps show "Ask to upload
+    1 attached file to <field>", then "Upload 1 attached file to <host>"
+    at the click.
 - **Input lands only in web content (SPEC I5).** Raw `page.mouse` (a
   press, release or wheel, and where a move ends), `page.keyboard`, and the
   point of a click, hover or drag, forced or not, are refused with
@@ -1419,6 +1469,12 @@ after every frame sent before it, and then the runtime ends the
 connection: the script's waits and page code stop, and nothing it sends
 later runs or gets an answer. The socket closes once the client closes
 its side, as the SDK does on the event, or 5 s later.
+
+### Uploads
+
+| Method | Params | Result |
+|---|---|---|
+| `uploads.wait` | `{space, upload?, timeout?}` | `{upload, state, outcome?, files?, host?, frameOf?, detail?}`: the answer to the task's upload card `upload` (`ZEN_UPLOAD_PENDING`'s `data.upload`), else to its latest. `state` is `"open"` when `timeout` ms (default 50000, at most 600000) pass with no answer; `"settled"` with `outcome` `"uploaded"`, `"declined"` or one of `ZEN_UPLOAD_REFUSED`'s reasons, each answer reported once, whether by the asking call or here; `"none"`, with `upload` null, when there's none to report. It only waits, and answers while the user holds the task too. |
 
 ### Events
 
@@ -1880,6 +1936,22 @@ panel: the agent gets that option. `optionId` is an option's `id`.
   - `"answered"`: it isn't open now.
   - `"no_option"`: `optionId` isn't one of its options' ids.
 
+A Work task's upload card ("Attachments a Work task uploads" above) is a
+permission row too: `{id, role: "permission", title, options, answer,
+files: [{name, kind, size, thumb}], host, frameOf, result}`. `title` has
+the words of the task's Needs you line, host first, with the whole name:
+"Upload to visa.example: passport.jpg", "Upload to upload.example: 2
+files". The host and the name are each in an isolate (U+2068, U+2069). An
+app that cuts the title at its end cuts the name, never the host.
+`options` are exactly `{id: "upload", name: "Upload", kind: "allow_once"}`
+and `{id: "skip", name: "Don't upload", kind: "reject_once"}`; `frameOf`
+is the tab's host when the input is in another site's frame, else null;
+`result` is the card's line once it's answered ("Uploaded to
+visa.example.", "Not uploaded: the task was stopped."), else null.
+`hub.permission` answers it as the card's buttons do, with the same
+refusals. Upload starts putting the files in; the result comes in
+`hub.chat`'s watch.
+
 `hub.reply` and `hub.edit` take `images`, `[{mimeType, base64, name?}]`:
 the photos that go with the message, after its other files. Chats take them
 too, as their composer does.
@@ -2018,6 +2090,9 @@ ZEN_DIALOG_NOT_FOUND        ZEN_DOWNLOAD_FAILED
 - `ZEN_TASK_SPACE_CLAIM_DENIED` (the core): the user said no to an agent's `spaces.claim` in the browser (`data.verdict: "deny"`), or nobody answered by its deadline (`"timeout"`); `data.space`.
 - `ZEN_FILE_CHOOSER_OPENED` (the input layer): the action opened a file chooser nobody waited for; it was cancelled before any dialog showed.
 - `ZEN_FILE_CHOOSER_TIMEOUT` (the input layer): `page.waitForFileChooser` timed out.
+- `ZEN_ATTACHMENT_NOT_FOUND` (the input layer): an attachment upload names a file the task's questions don't have, or its task isn't a Work chat's; `data.name`, `data.attachments` (the names it has).
+- `ZEN_UPLOAD_PENDING` (the input layer): the task's upload card is still open: the call's `timeout` passed with no answer (`data.timeoutMs`), or another card of the task is open; `data.upload`, the card's id.
+- `ZEN_UPLOAD_REFUSED` (the input layer): nothing was uploaded; `data.reason`: `declined`, `stopped`, `ended`, `quit`, `page_changed`, `closed`, `chooser_gone`, `page_code` or `failed`; `data.upload` once a card showed.
 - `ZEN_NOT_ACTIONABLE` (the input layer) with `data.reason: "covered"`: `data.cover`, `data.position`, and `data.end` for a drag ("Actions" above).
 - `ZEN_NOT_ACTIONABLE` (the input layer) with `data.reason: "no_pointer_events"`: the target computes `pointer-events: none`; `data.noPointerEvents` names the element that set it, the target or an ancestor, and `data.cover`, `data.position` and `data.end` are as for `"covered"` ("Actions" above).
 - `ZEN_NOT_ACTIONABLE` (the input layer) with `data.reason: "disabled"`:

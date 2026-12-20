@@ -267,7 +267,9 @@ tests in the same commit.
   A chat that needs the user before any
   zenius task says so goes to zenius with why it waits
   (`AgentService.noteWaiting`): the strip names it when it waits alone, and
-  the tasks panel has a row for it with Open.
+  the tasks panel has a row for it with Open. It goes again whenever why it
+  waits changes, as when the user answers one of two cards and the chat
+  waits on the other.
 - **Queue and steer**: while the agent works, Enter queues a message
   (`AgentService.enqueue`), which goes out when the turn ends, in order, in
   the same session; a queued Chat question reads its tab's page as it is
@@ -706,6 +708,64 @@ tests in the same commit.
   the card hides Take over: zenius's card on the page holds the choices,
   with Try again only where it can work. A task's tab in the directory
   starts a watch on that tab.
+  - **Attachments a Work script uploads** (issue #13). The files the user
+    attaches to a Work task's questions, in the panel or from the phone,
+    reach the agent as content, an image to see or a PDF's or text file's
+    text, each named by its name in the task (`attachmentBlocks`: "File:
+    <name>" goes before an image too). The agent never reads the files
+    themselves, and they're never in the working folder or a script's
+    folders. A script uploads one by that name
+    (`page.setInputFiles(selector, { attachment })`, or a chooser's
+    `setFiles`), and only after the user's click on the card below
+    (PROTOCOL "Attachments a Work task uploads").
+    - **The bytes** (`attached.sys.mjs`): AgentService keeps each file's
+      original bytes, at most 50 MB (the panel takes no larger file), in
+      `<profile>/zenius-attachments`, a 0700 folder with each file 0600
+      under a random name, for that task alone: the draft's files as the
+      panel reads them (`keepDraftFile`), and the phone's images as they
+      came (`keepPhoneImage`). Each gets a name unique in the task
+      (`uploadNames`, "photo (2).jpg"). They go when the user takes the
+      file off the draft, discards the draft or a queued message, and at
+      the task's end (zenius's `spaceChanged` to the user's), its archive,
+      its removal, a reset, and Zen's quit; a start removes what a crash
+      left (`sweepKept`). A Chat's files, and the names Continue in Work
+      carries, are never kept.
+    - **The card** (`.msg.upload`; `uploadcard.sys.mjs` holds every word
+      it says): in the task's chat, as a permission prompt is, in the ask
+      card's Needs you tint. "Upload <file> to <host>?" ("Upload 2 files
+      to <host>?"), each file's name and size and an image's thumbnail,
+      and "In a frame on <host>" when the input is in another site's frame
+      of the tab. A long name is cut with an ellipsis in the title, never
+      the host; the file's row has the whole name in its tooltip. The
+      task's Needs you line and the phone's title put the host first,
+      "Upload to <host>: <file>" ("Upload to <host>: 2 files"), each value
+      in an isolate (`uploadLine`): the directory's row shows only the
+      line's first 30 or so characters, and a cut at the end takes the
+      name, never the host. The line cuts the name to stay within 100
+      characters; the phone's title keeps it whole. Its
+      buttons, Don't upload and Upload, arm 400 ms after
+      the card shows and again each time the panel shows (`armUpload`),
+      and take only a trusted click: the agent's code, a page's, or a
+      click meant for something else that lands there presses neither.
+      There's no "always": one click, one upload. While it's open the
+      task is in Needs you, and zenius's strip says "<task> needs your OK
+      to upload".
+    - **The answer** (`answerUpload`): Upload has zenius put the files
+      into the input or chooser it resolved, if the tab still shows that
+      document and the agent's code hasn't run there since; the card then
+      says "Uploaded to <host>." or why not, in its own words
+      (`UPLOAD_FAILED`: the runtime's error text goes to the agent, not
+      into the card). Don't upload says "Not
+      uploaded: you said Don't upload." It waits with no time limit and no
+      default. Stop, the task's end and Zen's quit count as no, and so do
+      the page's own ends (another document, a closed tab, its chooser
+      gone, the agent's code run there), each with its line
+      (`settleUpload`, `UPLOAD_REASONS`). The phone answers it as a
+      permission row (PROTOCOL "Hub").
+    - **The agent hears it** in the call that asked, which waits for a
+      while, or later in its wait for the upload. An answer no call heard
+      gives a chat whose turn has ended a turn of its own, as Resume agent
+      does (`goOnAfterUpload`, `uploadedNote`): the card outlives the turn.
 
 ## Files
 
@@ -724,6 +784,8 @@ tests in the same commit.
 | `agent-sidebar/AgentSidebarPicture{Parent,Child}.sys.mjs` | The live card's pictures, painted in the agent page's own process |
 | `agent-sidebar/AgentSidebar{Parent,Child}.sys.mjs` | The JSWindowActor that reads a tab's selection and text, its large frames' too (`readPage`) |
 | `agent-sidebar/attachments.mjs`, `saving.mjs` | Attached files; copying and saving answers |
+| `agent-sidebar/attached.sys.mjs` | The original bytes of a Work task's attached files, kept for its uploads (Attachments a Work script uploads) |
+| `agent-sidebar/uploadcard.sys.mjs` | The upload card's words: its question, buttons and lines, which the panel, the strip and the phone's row use |
 | `agent-sidebar/labels.mjs` | The names of buttons in the sidebar's own words, set like those buttons (zenius's `labelParts`), and the isolates for those lines (zenius's `isolate()`) |
 | `agent-sidebar/feedback.mjs` | The problem report card: a report from `zenius feedback` or a Work task's `report_problem`, sent, copied, left for the agent or discarded only on the user's click (below) |
 | `agent-sidebar/pencil.svg` | The question's Edit icon, zenius's own drawing (outline strokes, painted as a mask in the text's color) |
@@ -992,6 +1054,7 @@ The panel (`panel.html`, its own document, so bare ids):
 | `.steps > .step[data-status] > .label` | Steps; `data-status` is `done`, `running`, `failed`, `waiting` (for the user) or `stopped` |
 | `.msg.user.editing` > `.editor` > `textarea`, `#edit-loss.edit-loss`, `.buttons` > `.cancel`, `.send` | A message being edited (Editing a message): its box, the line saying what else the agent forgets (only when it does; the box's `aria-describedby`), Cancel and Send |
 | `#handoff[role=group]` > `#handoff-title`, `#handoff-words`, `#handoff-clears`, `#handoff-after`, `#handoff-secret` > `#handoff-secret-box`, `#handoff-show`, `#handoff-resume` | The agent's hand-off while the task is the user's, before the live card, in the ask card's look (`.msg.ask`): what the task waits for ("<task> needs a sign-in"), the agent's whole message, what Resume agent clears (hidden when nothing), on a task another agent drives what comes after Resume agent (`afterResume`; hidden on a Work chat's), the user's own secret mark ("This step shows a secret", `secretToggle`; hidden without the core's call), Show tab and Resume agent |
+| `.msg.upload[role=group][data-state="open"\|"uploading"\|"done"]` > `.upload-title`, `.upload-frame` (each value a `bdi.upload-value[data-key="name"\|"count"\|"host"\|"tabHost"]`), `.upload-files` > `.upload-file` (`img` or `.icon`, `.upload-name`, `.upload-size`), `.upload-actions` > `.upload-skip`, `.upload-go`; `.upload-result` | A Work script's upload card (Attachments a Work script uploads): the question, its name cut with an ellipsis where long and its host never, "In a frame on <host>", each file (the whole name in its tooltip), and Don't upload and Upload, `disabled` until armed; once answered (`.answered`), its line, with the buttons gone |
 | `#accounts-left[role=note]` > `.accounts-left-line` | Under a task that ended, after the hand-off card, the sites where it left the user's tabs on another account (`AgentService.accountsLeft`): `Your tabs on <site> may be on another account: the task ended before the agent switched back to "<account>".`, one line each (`accountsLeftLine`). They're the core's `accountsToRestore`, which the agent sets with `note_account` before it signs in as another of the user's accounts, and clears once it has switched back: the feed's entry carries them, and a chat's task keeps them. The site and the account are the agent's words (`keptAccounts`): a site counts only as a bare host, shown in ASCII, and an entry with anything more goes; an account only as a name, as a step quotes one: one line with nothing invisible, its quote marks as apostrophes, at most 254 code points. Each is isolated, the account quoted, and at most 10 sites show. Hidden while the task runs or waits for the user. On a Work chat's task and on one another agent drives alike |
 | `.msg.thought` (`.live`) > `summary` or `.line` > `.head`, `.time`; `details > .body` | A stretch of the agent's thinking: "Thinking for 12 s, <title>" while `.live`, then "Thought for 23 s". `.head` clamps to two lines, and the line's `title` is the whole title. With words, a `details` whose `.body` is what it thought. After a step, it's inside `.steps` |
 | `.msg.assistant > .actions` | Copy and save: one row per turn, on its last part, once the turn has ended. In Chat, a `.more` (⋯, `aria-haspopup="menu"`, `aria-expanded` while its menu is open) after them |

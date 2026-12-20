@@ -81,6 +81,18 @@ type PageOptions = Record<string, unknown>;
 type PageEntry = { targetId?: string; openedBy?: string };
 
 /**
+ * Attachments of a Work task's questions in zenius's agent sidebar, by the
+ * names the task gives them, for page.setInputFiles and
+ * fileChooser.setFiles: the sidebar asks the user, and the files go only
+ * after their click on its card. `timeout`: how long the call waits for that
+ * click, 30 s by default (in the script tool, never past the script's
+ * limit less 5 s); past it, ZEN_UPLOAD_PENDING, and the card stays open.
+ */
+export type AttachmentUpload = { attachment: string | string[]; timeout?: number };
+/** What an attachment upload returns once the user clicked Upload: the receipt, with the names uploaded. */
+export type AttachmentReceipt = PageActionReceipt & { upload?: string; uploaded?: string[]; host?: string };
+
+/**
  * What the agent hears when `op`'s page code left `detail` in the page
  * `label`, which then loads afresh (the runtime's `hooked`, PROTOCOL
  * "Frames"; the docs' limits topic, "Pages that load afresh"). One line:
@@ -480,8 +492,18 @@ export class Page {
     );
   }
 
-  async setInputFiles(selector: string, path: string | string[]): Promise<PageActionReceipt> {
+  async setInputFiles(selector: string, path: string | string[] | AttachmentUpload): Promise<PageActionReceipt> {
     assertSelector(selector);
+    const upload = attachmentUpload(path, "page.setInputFiles");
+    if (upload) {
+      // The runtime resolves the input and asks the user; nothing is read here.
+      const wait = round().uploadWaitMs(upload.timeout);
+      const result = receipt(
+        await this[REQUEST]("page.setInputFiles", "page.setInputFiles", { target: selector, attachments: upload.names, timeout: wait }, wait + GRACE_MS),
+      ) as AttachmentReceipt;
+      round().noteUploads({ space: this.spaceId, label: this.label, paths: [], names: uploadedNames(result, upload.names), ...uploadHost(result) });
+      return result;
+    }
     const paths = normalizeFilePaths(path, "page.setInputFiles");
     const files = await readUploads(paths, "page.setInputFiles");
     const result = receipt(await this[REQUEST]("page.setInputFiles", "page.setInputFiles", { target: selector, files }, limit({})));
@@ -704,8 +726,32 @@ export class FileChooser {
     return this.#multiple;
   }
 
-  async setFiles(path: string | string[]): Promise<PageActionReceipt> {
+  async setFiles(path: string | string[] | AttachmentUpload): Promise<PageActionReceipt> {
     if (this.#handled) throw new Error("this file chooser was already handled");
+    const upload = attachmentUpload(path, "fileChooser.setFiles");
+    if (upload) {
+      // The user's click on the sidebar's card answers the chooser, whether
+      // or not this call still waits: it's handled from here on. A refusal
+      // that came before any card (its data names no upload) leaves the
+      // chooser open for another call, as an unreadable file does.
+      this.#handled = true;
+      round().observe(this.#page.spaceId, this.#page.label);
+      const wait = round().uploadWaitMs(upload.timeout);
+      let answer: unknown;
+      try {
+        answer = await round().call(
+          "filechooser.setFiles",
+          { chooser: this.#id, attachments: upload.names, timeout: wait },
+          { op: "fileChooser.setFiles", safetyTimeoutMs: wait + GRACE_MS },
+        );
+      } catch (error) {
+        if (typeof (error as ZeniusError)?.data?.upload !== "string") this.#handled = false;
+        throw error;
+      }
+      const result = receipt(answer) as AttachmentReceipt;
+      round().noteUploads({ space: this.#page.spaceId, label: this.#page.label, paths: [], names: uploadedNames(result, upload.names), ...uploadHost(result) });
+      return result;
+    }
     // A file that can't be read leaves the chooser open for another call.
     const paths = normalizeFilePaths(path, "fileChooser.setFiles");
     const files = await readUploads(paths, "fileChooser.setFiles");
@@ -849,6 +895,37 @@ export function splitChord(chord: unknown): string[] {
     throw new TypeError(`page.keyboard.press received invalid chord: ${chord}`);
   }
   return tokens;
+}
+
+/**
+ * The attachment form's names and wait, or undefined for paths. Checked
+ * here as the runtime checks them: 1 to 20 names, each a string of 1 to
+ * 255 characters, none twice.
+ */
+function attachmentUpload(value: unknown, methodName: string): { names: string[]; timeout?: number } | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { attachment, timeout, ...rest } = value as Record<string, unknown>;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) throw new TypeError(`${methodName} received an unknown field: ${unknown}. Expected: { attachment, timeout? }`);
+  const names = typeof attachment === "string" ? [attachment] : attachment;
+  if (!Array.isArray(names) || names.length === 0 || names.length > 20 || names.some((name) => typeof name !== "string" || name.length === 0 || name.length > 255)) {
+    throw new TypeError(`${methodName} { attachment } takes an attachment's name, or a list of 1 to 20 names, as the task's question gives them`);
+  }
+  if (new Set(names).size !== names.length) throw new TypeError(`${methodName} { attachment } names an attachment twice`);
+  if (timeout !== undefined && (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0)) {
+    throw new TypeError(`${methodName} { timeout } must be a number of ms`);
+  }
+  return { names: [...(names as string[])], ...(timeout !== undefined ? { timeout: timeout as number } : {}) };
+}
+
+/** Where an attachment upload went, as its card named it: a frame's own host for a frame's input. */
+function uploadHost(result: AttachmentReceipt): { host?: string } {
+  return typeof result.host === "string" && result.host ? { host: result.host } : {};
+}
+
+/** The names an attachment upload's result says went in: the runtime's `uploaded`, else the names asked for. */
+function uploadedNames(result: AttachmentReceipt, names: string[]): string[] {
+  return Array.isArray(result.uploaded) && result.uploaded.every((name) => typeof name === "string") ? [...result.uploaded] : names;
 }
 
 function normalizeFilePaths(path: unknown, methodName: string): string[] {

@@ -408,6 +408,8 @@ test("hub.edit in Work: the question and all after it go as a watch's remove, an
     assert.ok(sent.text.includes(PHONE), "the phone's rules");
     assert.ok(sent.text.includes(`a passage ${run}`), "the passage");
     assert.deepEqual(sent.resources, ["attachment:notes.txt"]);
+    // The image comes after a line naming it (issue #13), as the file's text does.
+    assert.ok(sent.text.split("\n").includes("File: photo.png"), "the image's name");
     assert.deepEqual(
       sent.images.map(i => [i.mimeType, pngSize(i.bytes)]),
       [["image/png", { width: 40, height: 30 }]]

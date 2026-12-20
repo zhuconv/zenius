@@ -51,6 +51,8 @@ export const RUNTIME_METHODS: Readonly<Record<string, readonly string[]>> = {
   "page.mouse": ["page.mouse.*"],
   "page.keyboard": ["page.keyboard.*"],
   "filechooser.setFiles": ["fileChooser.setFiles"],
+  // A Work task's upload card, after an attachment upload gave ZEN_UPLOAD_PENDING.
+  "uploads.wait": ["task.waitForUpload", "zenius mcp's wait with upload: true"],
   // saveAs() copies the file path() names in the working folder (SPEC I5).
   "download.path": ["download.saveAs", "download.path"],
   "download.failure": ["download.failure"],

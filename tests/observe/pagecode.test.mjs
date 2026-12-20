@@ -36,6 +36,8 @@ const NO_PAGE_CODE = [
   "calls.cancel",
   // A script tool call's step: its connection begins and ends it in the task's steps.
   "script.begin", "script.end",
+  // The answer to an attachment upload's card: the user's click puts the files in.
+  "uploads.wait",
   // The installer's update prompt, in Zen's app menu: no page is involved.
   "update.offer", "update.withdraw",
 ];

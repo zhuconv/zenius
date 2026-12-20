@@ -1467,6 +1467,153 @@ body.busy .msg.user > .actions {
   vertical-align: 1px;
 }
 
+/* The upload card (panel.js's fillUpload): a Work task's script asks to
+ * upload attachments into a page. While it waits, Needs you's card, as the
+ * ask card: the tint, the dot, the radius; Upload filled, Don't upload
+ * plain. Once settled, the answered ask's plain look, with its line. */
+.msg.upload {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--needs-color) 26%, transparent);
+  border-radius: 12px;
+  background: var(--needs-bg);
+}
+
+.msg.upload.answered {
+  gap: 4px;
+  padding: 6px 10px;
+  border-color: var(--line);
+  background: transparent;
+}
+
+.upload-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The title's file name is cut, never its host: a long name can't run past
+   the card or make the chat scroll sideways, and a crafted one ("cv.pdf to
+   bank.example? ___") can't push the site the files go to off its line.
+   The file's row below has the whole name, and its tooltip. */
+.upload-title .upload-value[data-key="name"] {
+  display: inline-block;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.msg.upload:not(.answered) .upload-title::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--needs-color);
+  vertical-align: 1px;
+}
+
+.msg.upload.answered .upload-title {
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.upload-frame {
+  margin-top: -4px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.upload-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upload-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.upload-file img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 5px;
+  flex: none;
+}
+
+.upload-file .icon {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  flex: none;
+}
+
+.upload-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upload-size {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.msg.upload.answered .upload-file img,
+.msg.upload.answered .upload-file .icon {
+  width: 20px;
+  height: 20px;
+  font-size: 13px;
+}
+
+.upload-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.upload-actions button {
+  border-radius: 12px;
+  background: var(--box-bg);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.upload-actions button.upload-go {
+  background: var(--accent-fill);
+  color: #ffffff;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.upload-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.upload-result {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.msg.upload[data-state="uploading"] .upload-result {
+  color: var(--muted);
+}
+
 /* The card's own line on an ask for a password or a code: the panel's words,
    set apart from the agent's below it. */
 .ask-guard {
