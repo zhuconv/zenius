@@ -328,12 +328,18 @@ export class TaskSpace {
     await this.#call("spaces.emulateFocus", "task.emulateFocus", { enabled });
   }
 
-  async finish(options: { keep: "all" | string[] }): Promise<TaskFinishReceipt> {
+  /**
+   * End the task: `keep` names the Pages that stay open for the user, or is
+   * "all" or "none". "none", the MCP finish tool's word, is an empty list,
+   * and goes to the runtime as one, which an older runtime takes too.
+   */
+  async finish(options: { keep: "all" | "none" | string[] }): Promise<TaskFinishReceipt> {
     validateOptions("TaskSpace.finish", options);
     if (!Object.hasOwn(options, "keep") || options.keep === undefined) {
       throw new TypeError("task.finish requires the keep option. Expected: await task.finish({ keep })");
     }
-    const result = await this.#call<Record<string, unknown>>("spaces.finish", "task.finish", { keep: options.keep });
+    const keep = options.keep === "none" ? [] : options.keep;
+    const result = await this.#call<Record<string, unknown>>("spaces.finish", "task.finish", { keep });
     this.#finished = true;
     round().endSpace(this.id);
     const finished = finishReceipt(this.id, result ?? {});
@@ -344,8 +350,7 @@ export class TaskSpace {
           "so they may be on another account there: Zen tells the user. Say so in your reply too.",
       );
     }
-    const keepsNothing = Array.isArray(options.keep) && options.keep.length === 0;
-    if (keepsNothing && !finished.closedSpace) {
+    if (keep !== "all" && keep.length === 0 && !finished.closedSpace) {
       const protectedCount =
         typeof result?.protectedTabCount === "number"
           ? result.protectedTabCount
@@ -353,7 +358,7 @@ export class TaskSpace {
             ? result.protected.length
             : finished.preservedUnmanagedCount;
       bufferOutput(
-        `[zenius] finish({ keep: [] }) did not close task space ${this.id}: ` +
+        `[zenius] finish({ keep: ${options.keep === "none" ? '"none"' : "[]"} }) did not close task space ${this.id}: ` +
           `${protectedCount} tab(s) of user or unknown origin stayed open, ` +
           "and the space now belongs to the user.\n",
       );

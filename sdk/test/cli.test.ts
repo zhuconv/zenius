@@ -367,6 +367,13 @@ describe("other subcommands", () => {
     assert.equal(help.code, 0);
     assert.match(help.stdout, /zenius nodejs <<'EOF'/);
   });
+
+  it("runCli: a CLI that exits before it reads its input throws no EPIPE into the test", async () => {
+    // --version reads none, and this much doesn't fit in the pipe: the rest of the write fails once the CLI is gone.
+    const version = await runCli(["--version"], { stdin: "x".repeat(4 * 1024 * 1024) });
+    assert.equal(version.code, 0, version.stderr);
+    assert.match(version.stdout, /^zenius \d/);
+  });
 });
 
 describe("zenius nodejs in the sandbox", () => {

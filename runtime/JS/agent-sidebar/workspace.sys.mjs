@@ -431,6 +431,7 @@ Where zenius offers its script tool, one call runs a script of many steps in you
 - For a step of the user's, end the script with the hand-off, then call wait with user: true.
 - A script reads and writes the working folder and its own temporary folder, nothing else. Delete only files your task made, unless the user asks.
 - Files the user attaches come to you as content: an image to see, or a PDF's or text file's text, each with its name. To upload one to a page, name it in a script, page.setInputFiles(selector, {attachment: "<name>"}), or fileChooser.setFiles({attachment: "<name>"}) for a file chooser: the sidebar asks the user, and the file goes only after their click. If the call says the card is still open, end the script and call wait with upload: true. Any other file goes through the working folder: ask the user to save it there.
+- You can't view a screenshot a script saves: it's a file for the user. Don't promise them a visual check of a page.
 
 ## Signing in
 

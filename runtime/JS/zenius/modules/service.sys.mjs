@@ -4475,12 +4475,13 @@ class Service {
 
   /**
    * Keep a client's call for zenius feedback's report: its method's name,
-   * how long it took and its outcome ("ok" or the error's code). Never its
-   * parameters, result or message, which can quote a page or what the agent
-   * typed: a report holds only zenius's own data. A name the runtime doesn't
-   * know is the client's text, so it's kept as "unknown". The feedback.*
-   * calls stay out, and so do the status reads zenius doctor makes just
-   * before a report, so a report lists the agent's own calls.
+   * how long it took and its outcome ("ok", "stopped" or the error's code).
+   * Never its parameters, result or message, which can quote a page or what
+   * the agent typed: a report holds only zenius's own data. A name the
+   * runtime doesn't know is the client's text, so it's kept as "unknown".
+   * The feedback.* calls stay out, and so do the status reads zenius doctor
+   * makes just before a report, so a report lists the agent's own calls.
+   * A stopped call is listed, and is no failure: its client gave up on it.
    */
   #noteCall(method, ms, outcome) {
     if (method.startsWith("feedback.") || STATUS_READS.has(method)) {
@@ -4491,7 +4492,7 @@ class Service {
     if (this.#calls.length > RECENT_CALLS) {
       this.#calls.shift();
     }
-    if (outcome !== "ok") {
+    if (outcome !== "ok" && outcome !== "stopped") {
       this.#lastFailure = call;
     }
   }

@@ -212,8 +212,8 @@ export const CODE_GUIDE: Record<string, CodeGuide> = {
   },
   ZEN_FETCH_FAILED: {
     plain: true,
-    what: "page.fetch() failed or timed out: a network error, a CORS refusal or the timeout.",
-    next: "Check the URL. page.fetch() runs as the page, with its cookies and CORS rules; to open the URL as a page, use page.goto().",
+    what: "page.fetch() failed or timed out: a network error, a refusal by CORS or by the page's Content-Security-Policy, or the timeout.",
+    next: "Check the URL. page.fetch() runs as the page, with its cookies, CORS rules and Content-Security-Policy; to open the URL as a page, use page.goto().",
   },
   ZEN_URL_NOT_ALLOWED: {
     what: "Agents load only http:, https:, data:, blob: and about:blank URLs, never browser, local or add-on pages (data.url, data.scheme).",

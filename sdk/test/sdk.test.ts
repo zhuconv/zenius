@@ -517,10 +517,24 @@ describe("TaskSpace", () => {
       assert.match(captureFlush(), /\[zenius\] finish\(\{ keep: \[\] \}\) did not close task space \d+: 1 tab\(s\) of user or unknown origin stayed open/);
     }));
 
+  it("finish({ keep: \"none\" }), the MCP finish tool's word, is finish({ keep: [] }): it closes the space, or says which tabs kept it open", () =>
+    withMock(async ({ mock }) => {
+      const task = await taskSpace("none");
+      const receipt = await task.finish({ keep: "none" });
+      // As the list, which a Zen whose zenius is older takes too.
+      assert.deepEqual(mock.requests.at(-1)?.params, { space: task.id, keep: [] });
+      assert.deepEqual([receipt.closedSpace, receipt.closedManagedLabels], [true, ["p1"]]);
+      const shared = await taskSpace("none, shared");
+      mock.addPage(mock.spaces.get(shared.id)!, { managed: false, openedBy: "user", url: "https://user.example/" });
+      assert.equal((await shared.finish({ keep: "none" })).closedSpace, false);
+      assert.match(captureFlush(), /\[zenius\] finish\(\{ keep: "none" \}\) did not close task space \d+: 1 tab\(s\) of user or unknown origin stayed open/);
+    }));
+
   it("finish validates keep and passes \"all\" through", () =>
     withMock(async ({ mock }) => {
       const task = await taskSpace("keep");
-      await assert.rejects(() => task.finish({ keep: ["p1", "p1"] }), /must be "all" or an array of unique non-empty Page labels/);
+      await assert.rejects(() => task.finish({ keep: ["p1", "p1"] }), /must be "all", "none" or an array of unique non-empty Page labels/);
+      await assert.rejects(() => task.finish({ keep: "p1" } as never), /must be "all", "none" or an array of unique non-empty Page labels/);
       const receipt = await task.finish({ keep: "all" });
       assert.deepEqual(mock.requests.at(-1)?.params, { space: task.id, keep: "all" });
       assert.deepEqual(receipt.keptManagedLabels, ["p1"]);

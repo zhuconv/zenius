@@ -168,7 +168,28 @@ test("the title names zenius's version and what failed last, from zenius's own d
   assert.equal(reportTitle(facts({ lastFailure: null })), "zenius 0.1.4: a problem report");
 });
 
-test("the body keeps only calls that fit: a method's name, whole milliseconds and a code", () => {
+// Issue #15's title was "stopped in page.evaluate" over a body that said
+// "None since Zen started."
+test("the title names a failure exactly when the body's last failed call shows it, and a stopped call is none", () => {
+  const ago = 12;
+  const cases = [
+    ["a failure", { method: "page.click", ms: 31, code: "ZEN_INTERNAL", ago }, true],
+    ["none", null, false],
+    ["a call its client stopped", { method: "page.evaluate", ms: 4200, code: "stopped", ago }, false],
+    ["a call that didn't fail", { method: "page.title", ms: 2, code: "ok", ago }, false],
+    ["a code that doesn't fit", { method: "page.click", ms: 31, code: "not a code", ago }, false],
+    ["a method that doesn't fit", { method: "page.goto https://x.example/", ms: 31, code: "ZEN_INTERNAL", ago }, false],
+    ["a time that doesn't fit", { method: "page.click", ms: 1.5, code: "ZEN_INTERNAL", ago }, false],
+  ];
+  for (const [what, lastFailure, named] of cases) {
+    const report = facts({ lastFailure });
+    const section = /\n## The last failed call\n\n(.*)\n/.exec(reportBody(report))?.[1];
+    assert.equal(reportTitle(report), named ? "zenius 0.1.4: ZEN_INTERNAL in page.click" : "zenius 0.1.4: a problem report", what);
+    assert.equal(section, named ? "page.click: ZEN_INTERNAL after 31 ms, 12 s before this report." : "None since Zen started.", what);
+  }
+});
+
+test("the body keeps only calls that fit: a method's name, whole milliseconds and an outcome, ok, stopped or a code", () => {
   const body = reportBody(
     facts({
       calls: [
@@ -176,11 +197,13 @@ test("the body keeps only calls that fit: a method's name, whole milliseconds an
         { method: "page.goto https://x.example/", ms: 5, code: "ok" },
         { method: "page.fill", ms: 1.5, code: "ok" },
         { method: "page.click", ms: 31, code: "not a code" },
+        { method: "page.evaluate", ms: 4200, code: "stopped" },
+        { method: "page.evaluate", ms: 4200, code: "stopped by the user" },
         { method: "page.click", ms: 31, code: "ZEN_INTERNAL" },
       ],
     })
   );
-  assert.ok(body.includes("\n| page.goto | 120 | ok |\n| page.click | 31 | ZEN_INTERNAL |\n"), body);
+  assert.ok(body.includes("\n| page.goto | 120 | ok |\n| page.evaluate | 4200 | stopped |\n| page.click | 31 | ZEN_INTERNAL |\n"), body);
   assert.ok(!body.includes("x.example") && !body.includes("page.fill") && !body.includes("not a code"), body);
   assert.ok(body.includes("\npage.click: ZEN_INTERNAL after 31 ms, 12 s before this report.\n"), body);
   assert.ok(body.includes("\n    page.click failed twice\n"), "the agent's line, as an indented code block");

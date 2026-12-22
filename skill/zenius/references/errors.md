@@ -219,9 +219,9 @@ Next: Fix the code that ran in the page: the error above is the page's own.
 
 ### ZEN_FETCH_FAILED (often a plain Error with no code, as in Ego)
 
-page.fetch() failed or timed out: a network error, a CORS refusal or the timeout.
+page.fetch() failed or timed out: a network error, a refusal by CORS or by the page's Content-Security-Policy, or the timeout.
 
-Next: Check the URL. page.fetch() runs as the page, with its cookies and CORS rules; to open the URL as a page, use page.goto().
+Next: Check the URL. page.fetch() runs as the page, with its cookies, CORS rules and Content-Security-Policy; to open the URL as a page, use page.goto().
 
 ### ZEN_URL_NOT_ALLOWED
 

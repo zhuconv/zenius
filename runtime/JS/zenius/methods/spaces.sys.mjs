@@ -361,14 +361,15 @@ export const methods = {
     return ctx.spaces.noteAccount(rec, { site: params.site, account: params.account, restored: params.restored });
   },
 
-  // Ego's task.finish({keep}): finishTask below.
+  // Ego's task.finish({keep}): finishTask below. "none", the MCP finish
+  // tool's word for keeping no page, is an empty list here too.
   "spaces.finish": async (ctx, params) => {
     const rec = ctx.resolveSpace(params);
-    const keep = params.keep;
+    const keep = params.keep === "none" ? [] : params.keep;
     if (keep !== "all" && !(Array.isArray(keep) && keep.every(label => typeof label === "string"))) {
       throw new ZenError(
         "ZEN_INVALID_ARGUMENT",
-        "task.finish requires the keep option: \"all\" or a list of page labels. Expected: await task.finish({ keep })"
+        "task.finish requires the keep option: \"all\", \"none\" or a list of page labels. Expected: await task.finish({ keep })"
       );
     }
     // A page still showing what Zen loaded before zenius started, which the

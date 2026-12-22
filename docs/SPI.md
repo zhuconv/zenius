@@ -114,9 +114,11 @@ export const methods = {
   `dev.stats` returns count, p50, p95 and max per method, without held time.
 - The service also keeps the last 20 client calls as method, duration and
   outcome only, and the last one that failed, for `zenius feedback`'s report
-  ("zenius feedback" below). Params, results and messages stay out of it,
-  since they can quote a page or what the agent typed. `feedback.*` calls
-  and doctor's status reads stay out too, so the list is the agent's own.
+  ("zenius feedback" below). A stopped call (its client canceled it, or its
+  connection closed) is in the list and is no failure. Params, results and
+  messages stay out of it, since they can quote a page or what the agent
+  typed. `feedback.*` calls and doctor's status reads stay out too, so the
+  list is the agent's own.
 
 ## Dispatch
 
@@ -5161,7 +5163,8 @@ discards in the agent sidebar's card (PROTOCOL, "Problem reports").
   client sends. It has no imports, so Node's unit tests load it too
   (`tests/unit/feedback-text.test.mjs`), and the CLI's draft
   (`sdk/src/feedback.ts`) has the same sections. Both follow the issue
-  template, `.github/ISSUE_TEMPLATE/zenius-problem.md`.
+  template, `.github/ISSUE_TEMPLATE/zenius-problem.md`. The title and the
+  body's "The last failed call" name the same call, or neither names one.
 - `modules/feedback.sys.mjs` keeps the reports and runs the card's actions.
   It loads with the first `feedback.compose`. Until then
   `ZeniusService.feedback` is a stand-in whose `pending()` and

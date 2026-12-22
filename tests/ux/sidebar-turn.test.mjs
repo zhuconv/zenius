@@ -293,6 +293,7 @@ test("Work's CLAUDE.md and AGENTS.md name the working folder the runtime read at
     "- Wait with a page.waitFor method or the wait tool, never with a loop that polls.\n",
     "- For a step of the user's, end the script with the hand-off, then call wait with user: true.\n",
     "- A script reads and writes the working folder and its own temporary folder, nothing else. Delete only files your task made, unless the user asks.\n",
+    "- You can't view a screenshot a script saves: it's a file for the user. Don't promise them a visual check of a page.\n",
   ];
   for (const line of scripts) {
     assert.ok(out.found.claude.includes(line), line);

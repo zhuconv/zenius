@@ -100,6 +100,26 @@ test("finish closes the agent's pages that aren't kept and validates labels firs
   await h.remove(space);
 });
 
+test("finish takes keep \"none\" as an empty list, and refuses any other word but \"all\" with the three it takes", async () => {
+  const space = await h.space("pages finish none");
+  await h.call("pages.new", { space });
+  await assert.rejects(h.call("spaces.finish", { space, keep: "p1" }), {
+    code: "ZEN_INVALID_ARGUMENT",
+    message: /requires the keep option: "all", "none" or a list of page labels/,
+  });
+  assert.equal(await h.ownership(space), "agent", "a refused finish ends nothing");
+  assert.deepEqual(await h.call("spaces.finish", { space, keep: "none" }), {
+    spaceId: space,
+    closedSpace: true,
+    keptManagedLabels: [],
+    closedManagedLabels: ["p1", "p2"],
+    preservedUnmanagedCount: 0,
+    protectedTabCount: 0,
+    pendingCloseCount: 0,
+  });
+  assert.equal(await h.ownership(space), null);
+});
+
 test("the page budget is Ego's 8", async () => {
   const space = await h.space("pages budget");
   for (let i = 2; i <= 8; i++) {

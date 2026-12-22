@@ -128,6 +128,11 @@ describe("zenius docs", () => {
       /ZEN_TASK_SPACE_USER_IN_CONTROL\. Let that end the script rather than catching it, then ask the user to press Resume agent/,
       /never with a busy loop/,
       /claimTaskSpace\(\) and takeOverTaskSpace\(\) are refused/,
+      // Issue #15: what an agent in the sidebar guessed wrong, with only this topic to go by.
+      /^Page\.fetch\n\n.*\{ ok, status, statusText, url, headers, body \}.*JSON\.parse\(response\.body\).*savedPath takes body's place/m,
+      /Fetch credentials mode, "same-origin" by default: cookies go to another origin, even a subdomain, only with "include", and you get the answer only if that server allows it\./,
+      /await import\("node:fs\/promises"\); require isn't defined/,
+      /In Zen's agent sidebar you can't view a screenshot a script saves.*don't promise the user a visual check/,
     ]) {
       assert.match(text, rule);
     }

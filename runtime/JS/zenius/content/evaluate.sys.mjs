@@ -506,7 +506,9 @@ export function cancelWait(_actor, { id }) {
 
 // Ego's fetchInPage (page-model.ts:4262-4317), TypeScript types removed. It
 // runs in the page's main world, so the page's cookies, CORS and service
-// workers apply, as with Ego.
+// workers apply, as with Ego. So does the page's Content-Security-Policy:
+// Firefox gives its refusal CORS's own error, so the message, which in Ego's
+// text blames CORS alone, names both.
 const FETCH_IN_PAGE = `async function fetchInPage({
   url,
   options,
@@ -556,7 +558,7 @@ const FETCH_IN_PAGE = `async function fetchInPage({
         : String(error);
     return {
       fetchError:
-        \`page.fetch uses window.fetch and obeys browser CORS. \` +
+        \`page.fetch uses window.fetch and obeys browser CORS and the page's Content-Security-Policy. \` +
         \`Request \${JSON.stringify(requestUrl)} from \${JSON.stringify(window.location.origin)} failed: \${detail}\`,
     };
   } finally {
@@ -575,7 +577,7 @@ export async function fetch(actor, payload) {
   }
   const result = byValue(outcome.value).value;
   if (typeof result?.fetchError === "string") {
-    // Chromium's text for a fetch the network or CORS refused.
+    // Chromium's text for a fetch the network, CORS or the page's CSP refused.
     result.fetchError = result.fetchError.replace(
       /TypeError: NetworkError when attempting to fetch resource\.$/,
       "TypeError: Failed to fetch"

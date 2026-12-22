@@ -80,6 +80,11 @@ export function runCli(
         child.kill("SIGKILL");
       }, options.timeoutMs);
     }
+    // A CLI that exits before it reads its input closes the pipe, and with no
+    // listener here the write's EPIPE throws into whatever test runs then.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") reject(error);
+    });
     child.stdin.end(options.stdin ?? "");
   });
 }

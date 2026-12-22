@@ -72,6 +72,13 @@ describe("the usage guide", () => {
     );
   });
 
+  it("says that page.fetch sends another origin's cookies only when asked, as window.fetch does", () => {
+    assert.match(
+      section(ALL, "Files and requests"),
+      /Cookies go to another origin, even a subdomain, only with `credentials: "include"`\./,
+    );
+  });
+
   it("speaks zenius: no Ego names, and CDP only as unsupported", () => {
     assert.doesNotMatch(ALL, /ego-browser|EGO_|Ego Lite|egoAutomated|\[ego/i);
     const cdpParagraphs = bodyOf(ALL)

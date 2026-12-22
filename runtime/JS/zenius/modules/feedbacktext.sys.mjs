@@ -23,7 +23,8 @@ export const TITLE_MAX = 256;
 export const BODY_MAX = 65536;
 
 const METHOD = /^[A-Za-z][A-Za-z0-9]{0,40}(?:\.[A-Za-z][A-Za-z0-9]{0,40}){0,3}$/;
-const CODE = /^(?:ok|[A-Z][A-Z0-9_]{1,62})$/;
+/** A call's outcome: "ok", "stopped" (its client canceled it, or its connection closed), or its error's code. */
+const OUTCOME = /^(?:ok|stopped|[A-Z][A-Z0-9_]{1,62})$/;
 const VERSION_TEXT = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 const COMMIT = /^[0-9a-f]{4,40}(?:-dirty)?$/;
 const CHECK_ID = /^[a-z]{1,20}$/;
@@ -127,12 +128,12 @@ export function clientFacts(params, home = "") {
 
 /**
  * The issue's title, from zenius's own data only: its version and what
- * failed last.
+ * failed last, when the body names that call too (namedFailure).
  *
- * @param {{cli: {version: string}, lastFailure: {method: string, code: string}|null}} facts
+ * @param {{cli: {version: string}, lastFailure: {method: string, ms: number, code: string}|null}} facts
  */
 export function reportTitle(facts) {
-  const failure = facts.lastFailure;
+  const failure = namedFailure(facts);
   return failure ? `zenius ${facts.cli.version}: ${failure.code} in ${failure.method}` : `zenius ${facts.cli.version}: a problem report`;
 }
 
@@ -163,7 +164,7 @@ export function reportBody(facts) {
     "",
     "## The last failed call",
     "",
-    failureText(facts.lastFailure),
+    failureText(namedFailure(facts)),
     "",
     "## The last calls, oldest first",
     "",
@@ -180,13 +181,23 @@ function shown(text, shape) {
   return typeof text === "string" && shape.test(text) ? text : "of an unknown version";
 }
 
-/** A call as a report keeps it: only a known method's name, a duration and a code. */
+/** A call as a report keeps it: only a known method's name, a duration and an outcome. */
 function fits(call) {
-  return call && METHOD.test(call.method) && CODE.test(call.code) && Number.isInteger(call.ms) && call.ms >= 0;
+  return call && METHOD.test(call.method) && OUTCOME.test(call.code) && Number.isInteger(call.ms) && call.ms >= 0;
+}
+
+/**
+ * The failed call the report names, or null: the title and the body's "The
+ * last failed call" both take it from here, so neither names one the other
+ * leaves out. A stopped call isn't one: its client gave up on it, and the
+ * body lists it with the others.
+ */
+function namedFailure({ lastFailure }) {
+  return fits(lastFailure) && !["ok", "stopped"].includes(lastFailure.code) ? lastFailure : null;
 }
 
 function failureText(failure) {
-  if (!failure || !fits(failure)) {
+  if (!failure) {
     return "None since Zen started.";
   }
   return `${failure.method}: ${failure.code} after ${failure.ms} ms, ${agoText(failure.ago)} before this report.`;

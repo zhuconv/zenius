@@ -147,6 +147,43 @@ test("compose keeps the checked fields only: the line cleaned, zenius's own data
   }
 });
 
+// Issue #15's title named a stopped call, "stopped in page.evaluate", over a
+// body that said nothing had failed.
+test("a call its client cancels, or whose connection closes, is no failure: the report lists it as stopped, and its title and last failed call stay with the call that failed", async () => {
+  await assert.rejects(h.call("spaces.list", []), { code: "ZEN_INVALID_ARGUMENT" });
+  const space = await h.space("core report stopped");
+  const P = { space, page: "p1" };
+  const other = await connect(h.instance, { callTimeout: 30000 });
+  // A canceled request gets no answer, and neither gets one once its connection closed.
+  const unanswered = (method, params) => other.call(method, params).then(() => "answered", () => "no answer");
+  try {
+    await h.call("page.goto", { ...P, url: `${h.base}/api/text?report-stopped` });
+    // The connection's first request, so its id is 1. Zen takes a
+    // connection's requests in order: the cancel finds it running.
+    const canceled = unanswered("page.evaluate", { ...P, isFunction: false, fn: "new Promise(resolve => setTimeout(resolve, 60000))" });
+    assert.deepEqual(await other.call("calls.cancel", { id: 1 }), { canceled: true });
+    const cut = unanswered("page.waitForSelector", { ...P, target: "#never", options: { timeout: 60000 } });
+    // Answered after the wait began; a status read, so not in the list.
+    await other.call("browser.version", {});
+    other.close();
+    assert.deepEqual(await Promise.all([canceled, cut]), ["no answer", "no answer"]);
+    // Zen hears of the close a moment later. compose isn't in the list either.
+    const row = method => new RegExp(`^\\| ${method.replace(".", "\\.")} \\| \\d+ \\| stopped \\|$`, "m");
+    let report = await compose();
+    for (let i = 0; i < 100 && !(row("page.evaluate").test(report.body) && row("page.waitForSelector").test(report.body)); i++) {
+      await sleep(50);
+      report = await compose();
+    }
+    assert.match(report.body, row("page.evaluate"));
+    assert.match(report.body, row("page.waitForSelector"));
+    assert.equal(report.title, "zenius 0.1.4: ZEN_INVALID_ARGUMENT in spaces.list");
+    assert.match(report.body, /\n## The last failed call\n\nspaces\.list: ZEN_INVALID_ARGUMENT after \d+ ms, \d+ s before this report\.\n/);
+  } finally {
+    other.close();
+    await h.call("spaces.finish", { space, keep: [] });
+  }
+});
+
 test("with no sidebar to show the card, propose fails at once, for the CLI to write a draft", async () => {
   // This lane's profile has no agent sidebar (zen-dev.sh leaves its scripts
   // out), so with the stand-in gone nothing observes the card's topic.

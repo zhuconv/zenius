@@ -337,7 +337,7 @@ Work can do, so the sidebar offers Continue in Work (agent-sidebar.md). It
 changes nothing else. A CLI older than the flag refuses it and doesn't
 start.
 
-## What it never offers
+## What the one-step tools never offer
 
 The one-step tools offer none of these. A script works within the
 launcher's grants instead (Scripts, above): it reads and writes the

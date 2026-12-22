@@ -214,11 +214,11 @@ export const API_SCHEMA: readonly ApiEntry[] = [
     name: "TaskSpace.finish",
     signature: "await task.finish({ keep })",
     summary:
-      "Finish the task and return a receipt with retained and closed managed Page labels; an empty list closes the space when no protected tabs remain.",
+      'Finish the task and return a receipt with retained and closed managed Page labels; "none", or an empty list, closes the space when no protected tabs remain.',
     options: {
       keep: option(
         "pageRetention",
-        'Required Page retention policy: "all" or an array of managed Page labels.',
+        'Required Page retention policy: "all", "none" or an array of managed Page labels.',
       ),
     },
   },
@@ -409,7 +409,8 @@ export const API_SCHEMA: readonly ApiEntry[] = [
   {
     name: "Page.fetch",
     signature: "await page.fetch(url, options?)",
-    summary: "Run window.fetch in this Page, obey browser CORS, and return a structured response.",
+    summary:
+      "Run window.fetch in this Page, under browser CORS and the page's Content-Security-Policy, and return { ok, status, statusText, url, headers, body }, with body as text: JSON.parse(response.body) for JSON. With saveAs, savedPath takes body's place.",
     options: {
       timeout,
       saveAs: option(
@@ -427,7 +428,11 @@ export const API_SCHEMA: readonly ApiEntry[] = [
         "force-cache",
         "only-if-cached",
       ]),
-      credentials: option("string", "Fetch credentials mode.", ["omit", "same-origin", "include"]),
+      credentials: option(
+        "string",
+        'Fetch credentials mode, "same-origin" by default: cookies go to another origin, even a subdomain, only with "include", and you get the answer only if that server allows it.',
+        ["omit", "same-origin", "include"],
+      ),
       integrity: option("string", "Subresource integrity value."),
       keepalive: option("boolean", "Allow the request to outlive the page."),
       mode: option("string", "Fetch request mode.", ["cors", "no-cors", "same-origin"]),
@@ -732,7 +737,7 @@ function optionProblem(
       case "positiveInteger":
         return `${apiName} ${optionName} must be a positive integer`;
       case "pageRetention":
-        return `${apiName} ${optionName} must be "all" or an array of unique non-empty Page labels`;
+        return `${apiName} ${optionName} must be "all", "none" or an array of unique non-empty Page labels`;
       case "stringRecord":
         return `${apiName} ${optionName} must be an object with string values`;
       default:
@@ -760,6 +765,7 @@ function matchesKind(value: unknown, kind: ApiOptionKind): boolean {
     case "pageRetention":
       return (
         value === "all" ||
+        value === "none" ||
         (Array.isArray(value) &&
           value.every((item) => typeof item === "string" && item.length > 0) &&
           new Set(value).size === value.length)

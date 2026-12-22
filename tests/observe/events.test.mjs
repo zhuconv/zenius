@@ -101,7 +101,7 @@ test("page.fetch: a text body, or the bytes for the client to save", () =>
     assert.equal(post.body, "zen", "the request's own headers reach the server");
   }));
 
-test("page.fetch: Ego's texts for CORS, a timeout and bad options", () =>
+test("page.fetch: Ego's texts for CORS, a timeout and bad options, and the page's Content-Security-Policy beside CORS", () =>
   env.inSpace("fetch errors", async page => {
     await page.goto(`${env.base}/nav-target`);
     const cross = `${env.base.replace("127.0.0.1", "localhost")}/nav-target`;
@@ -109,8 +109,20 @@ test("page.fetch: Ego's texts for CORS, a timeout and bad options", () =>
     assert.equal(cors.code, "ZEN_FETCH_FAILED");
     assert.equal(
       cors.message,
-      `page.fetch uses window.fetch and obeys browser CORS. Request ${JSON.stringify(cross)} from ${JSON.stringify(env.base)} failed: TypeError: Failed to fetch`
+      `page.fetch uses window.fetch and obeys browser CORS and the page's Content-Security-Policy. Request ${JSON.stringify(cross)} from ${JSON.stringify(env.base)} failed: TypeError: Failed to fetch`
     );
+    // Issue #15: a page's policy refuses a data: URL that any other page may
+    // fetch, with the error CORS gives, so the message names both.
+    const data = "data:text/plain,hello";
+    assert.equal((await page.call("page.fetch", { url: data })).body, "hello");
+    await page.goto(`data:text/html,<meta http-equiv="Content-Security-Policy" content="connect-src 'none'"><title>csp</title>`);
+    const csp = await page.fail("page.fetch", { url: data });
+    assert.equal(csp.code, "ZEN_FETCH_FAILED");
+    assert.equal(
+      csp.message,
+      `page.fetch uses window.fetch and obeys browser CORS and the page's Content-Security-Policy. Request "${data}" from "null" failed: TypeError: Failed to fetch`
+    );
+    await page.goto(`${env.base}/nav-target`);
     const { value: slow, ms } = await timed(() =>
       page.fail("page.fetch", { url: "/api/slow?ms=3000&case=fetch-timeout", options: { timeout: 300 } })
     );

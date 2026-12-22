@@ -219,10 +219,10 @@ Selector actions require exactly one match. Unquoted text normalizes
 whitespace, ignores case, and matches a substring; quoted text such as
 `text="Save changes"` is exact and case-sensitive.
 
-A small Playwright-compatible selector subset is also accepted: `css=...`,
-terminal `:has-text("...")` and `:text-is("...")`, `>> nth=N` after a CSS,
-text, or href selector (`N` is `-1` or non-negative), plus
-`loc=role:...[name*="..."]` for accessible-name substrings.
+A small Playwright-compatible subset works too: `css=...`, terminal
+`:has-text("...")` and `:text-is("...")`, `>> nth=N` after a CSS, text, or href
+selector (`N` is `-1` or non-negative), plus `loc=role:...[name*="..."]` for
+accessible-name substrings.
 
 When a selector identifies a wrapper, `focus()` and `press()` may use its
 interactive ancestor or unique editable descendant; `fill()` and
@@ -253,8 +253,8 @@ await page.selectOption("select[name=month]", { label: "October" });
 
 ### Visual pages: screenshot, mouse, and keyboard
 
-Use a screenshot, the mouse, and the keyboard for canvas, rich text,
-spreadsheets, maps, and other interfaces without useful DOM semantics:
+Use these for canvas, rich text, spreadsheets, maps, and other interfaces
+without useful DOM semantics:
 
 ```js
 const path = await page.screenshot({ path: "/absolute/path/before.png" });
@@ -411,8 +411,9 @@ working folder, where it stays after the script ends. `download.saveAs()`
 copies it; `failure()`, `cancel()`, and `delete()` manage it.
 
 `page.fetch()` runs `window.fetch()` in the Page: relative URLs, cookies, and
-service workers use that Page, and browser CORS still applies. It returns
-`{ ok, status, statusText, url, headers, body }`:
+service workers use that Page, and CORS applies. Cookies go to another origin,
+even a subdomain, only with `credentials: "include"`.
+It returns `{ ok, status, statusText, url, headers, body }`:
 
 ```js
 const response = await page.fetch("/api/items", {
@@ -423,14 +424,13 @@ const response = await page.fetch("/api/items", {
 });
 ```
 
-Save binary responses without converting them to text:
+`body` is text; save binary as a file:
 
 ```js
 await page.fetch("/image.png", { saveAs: "/absolute/path/image.png" });
 ```
 
-Use Node.js's own `fetch()` for requests that don't need the Page's browser
-semantics.
+For requests that don't need the Page, use Node.js's own `fetch()`.
 
 ## Starting and ending a reply
 
