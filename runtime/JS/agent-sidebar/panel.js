@@ -141,7 +141,13 @@ let conv = null;
 let unsubscribe = null;
 let editing = null; // the question being edited: { message, el }
 let renaming = null; // the task whose name the header edits: { conv, field, start }, start being the name it began with (startRename)
-let waitingFor = null; // the conversation whose files are still being read for a send
+// The last send whose files are still being read, { conv, back }: its chat's
+// box says so and takes no other send meanwhile (waits). back is the chat's
+// count of queued messages come back into its box (conv.backToBox) when the
+// send began: once it has moved, the send is off (composed), and the box
+// takes the next send, whichever chat was shown when they came back. This
+// holds one send of one chat.
+let waitingFor = null;
 // A self-check window's panel lists and counts its own tasks alone, and has
 // no agent to pick (glue.scope; selfcheck.sys.mjs). A browser window's has none.
 const scope = glue?.scope ?? null;
@@ -2587,7 +2593,7 @@ function placeholders() {
  */
 function hintsFor(busy) {
   if (!busy) {
-    return waitingFor && waitingFor === conv ? ["Reading the files…"] : placeholders();
+    return waits(conv) ? ["Reading the files…"] : placeholders();
   }
   const ask = openAsk();
   if (ask) {
@@ -2713,6 +2719,7 @@ function renderAttachments() {
         renderAttachments();
         els.input.focus();
       });
+      onePress(remove);
       el.append(label, remove);
       return el;
     })
@@ -2782,7 +2789,8 @@ function onChange(change) {
   } else if (change.type === "queue") {
     renderQueue();
   } else if (change.type === "draft") {
-    // Stop, or a failed turn, put the queued messages back in the box.
+    // Stop, a failed turn or a queued row's Edit put queued messages back in
+    // the box.
     loadDraft();
   } else if (change.type === "files") {
     // A file's read ended, in this panel or another window's: only the
@@ -2858,21 +2866,33 @@ function addFiles(files) {
   renderAttachments();
 }
 
+/** Whether `chat`'s box waits for its send's files: it says so and takes no
+ * other send. Not once queued messages came back into it since the send
+ * began (composed): that send is off, and the user's next Enter is a new
+ * one, also when it comes before the files are read. */
+function waits(chat) {
+  return waitingFor?.conv === chat && waitingFor.back === chat.backToBox;
+}
+
 /** The box's message for `target` once its files are read, and the box
  * emptied; null when there is nothing to send, or another tab is shown by
- * then (the files stay with this one). A file whose read didn't end (its
- * panel closed first) isn't sent. */
+ * then (the files stay with this one), or queued messages came back into
+ * the box meanwhile (AgentService.queueToDraft), whichever chat was shown
+ * then and whatever send of another chat waited after this one. A file
+ * whose read didn't end (its panel closed first) isn't sent. */
 async function composed(target) {
   if ((target.draft?.attachments ?? []).some(item => item.state === "reading")) {
-    waitingFor = target;
+    const wait = (waitingFor = { conv: target, back: target.backToBox });
     renderStatus();
     try {
       // AgentService's word that each read ended, whichever panel reads it.
       await Promise.all(target.draft.attachments.map(item => AgentService.fileSettled(item)));
     } finally {
-      waitingFor = null;
+      if (waitingFor === wait) {
+        waitingFor = null;
+      }
     }
-    if (conv !== target) {
+    if (conv !== target || target.backToBox !== wait.back) {
       return null;
     }
     renderStatus();
@@ -2988,7 +3008,7 @@ els.handbackKeep.addEventListener("click", event => {
  */
 async function submit({ steer = false, trusted = false } = {}) {
   // An archived task is read-only until Unarchive.
-  if (!conv || conv.external || conv.archivedAt || waitingFor === conv) {
+  if (!conv || conv.external || conv.archivedAt || waits(conv)) {
     return;
   }
   const target = conv;
@@ -3053,18 +3073,102 @@ async function submit({ steer = false, trusted = false } = {}) {
   }
 }
 
-/** The box shows the conversation's draft again: Stop, or a failed turn, put
- * the queued messages back in it (AgentService.cancel). */
+/** The box shows the conversation's draft again: Stop, a failed turn or a
+ * queued row's Edit put queued messages back in it
+ * (AgentService.queueToDraft). A send still waiting for its files is off
+ * (composed): what came back would go with it, before the user has read it
+ * again. So the box no longer says it waits, and takes the next send. */
 function loadDraft() {
+  if (waitingFor?.conv === conv) {
+    waitingFor = null;
+    renderStatus();
+  }
+  // The box grows over the chat with what came back: a view at the chat's
+  // end stays there, as the answer's drawings keep it (renderMessages).
+  noteScroll();
+  const stick = !scrolledUp && (nearBottom() || following === conv);
   els.input.value = conv?.draft?.text ?? "";
   autoGrow();
   renderChip();
   renderAttachments();
   updateSend();
+  if (stick) {
+    toEnd();
+  }
+}
+
+// --- One press a click series ------------------------------------------------
+// Some buttons take themselves away: a queued row's Steer, Edit and ✕, and
+// the ✕ of the box's selection and of a file. A double click's second press
+// comes down on what is there by then, which the user didn't mean:
+// - another queued row's button, as the rows move: it would send a second
+//   message into the agent's turn, for good, or drop one;
+// - after Edit, which fills the box, the ✕ of a file that just came back,
+//   which would go off the message, and in Work lose its kept bytes; the
+//   box's words, which it would select for the next key to replace; or the
+//   chat, which would take the focus off the box.
+// So the rest of such a series does nothing, wherever in the panel it lands.
+// `detail` counts a series' presses: one at 1 starts a new series, and does
+// what it always does.
+//
+// So does a press over a second after the series' last one, whatever its
+// count. Another series' first press can miss the panel, as on a Mac, where
+// a click on a window that isn't in front may only bring it there, and its
+// second, on Stop, has to work. The cost: where the system's double-click
+// interval is set to over a second, a double click slower than a second
+// isn't caught.
+
+/** The longest between two presses of one series (above). */
+const SERIES_GAP_MS = 1000;
+/** When the last press of a series that began on one of those buttons came
+ * (its event's timeStamp), else null. */
+let seriesPress = null;
+
+for (const type of ["mousedown", "click", "dblclick"]) {
+  window.addEventListener(
+    type,
+    event => {
+      // A press's mousedown says whose it is, and its click goes with it,
+      // however long the button was held.
+      if (type === "mousedown") {
+        const rest = seriesPress !== null && event.detail > 1 && event.timeStamp - seriesPress <= SERIES_GAP_MS;
+        seriesPress = rest ? event.timeStamp : null;
+      }
+      if (seriesPress !== null && event.detail > 1) {
+        // A mousedown's default moves the focus and selects.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+}
+
+/** A double click on `button`, or a longer series, counts as one press. */
+function onePress(button) {
+  button.addEventListener("click", event => {
+    seriesPress = event.timeStamp;
+  });
+}
+
+/** Edit on a queued row: its message leaves the queue for the box, as the
+ * whole queue does at Stop (AgentService.queueToDraft), and the user goes on
+ * with it there: the caret at its end, before the words the box had. One
+ * that has gone out meanwhile stays sent, and only its row goes. */
+function editQueued(item) {
+  const typed = els.input.value;
+  if (!conv || !AgentService.queueToDraft(conv, [item]).length) {
+    renderQueue();
+    return;
+  }
+  els.input.focus();
+  const end = els.input.value.length - (typed.trim() ? typed.length + 2 : 0);
+  els.input.setSelectionRange(end, end);
 }
 
 /** The messages waiting for the agent's turn to end, oldest first, each on
- * one line with its files' count, Steer (send it now) and ✕. */
+ * one line with its files' count, Steer (send it now), Edit (back into the
+ * box) and ✕. */
 function renderQueue() {
   const items = conv && !conv.external ? (conv.queue ?? []) : [];
   els.queue.hidden = !items.length;
@@ -3086,14 +3190,27 @@ function renderQueue() {
         glue.steer(target, item);
         followUp(target);
       });
+      // The pencil a sent question has (fillQuestion).
+      const pencil = actionRow([["edit", "Edit"]]);
+      const edit = pencil.firstChild;
+      edit.addEventListener("click", () => editQueued(item));
       const remove = document.createElement("button");
-      remove.className = "icon";
+      remove.className = "icon remove";
       remove.textContent = "✕";
       remove.title = "Don't send it";
       remove.setAttribute("aria-label", "Don't send it");
       // Never sent: the bytes its files kept for uploads go with it.
       remove.addEventListener("click", () => AgentService.dequeue(conv, item.id, { discard: true }));
-      row.append(steer, remove);
+      // Every row's buttons have the same names, so a screen reader hears
+      // each one's message after its name, and what Steer does before it.
+      const message = plainText(item.question, 100);
+      steer.setAttribute("aria-description", `${steer.title}: ${message}`);
+      edit.setAttribute("aria-description", message);
+      remove.setAttribute("aria-description", message);
+      [steer, edit, remove].forEach(onePress);
+      const buttons = div("queue-buttons");
+      buttons.append(steer, pencil, remove);
+      row.append(buttons);
       return row;
     })
   );
@@ -3120,8 +3237,9 @@ function warmUp() {
 
 els.input.addEventListener("input", () => {
   autoGrow();
-  // The draft stays current, so that Stop's putting the queue back in the
-  // box (AgentService.cancel) keeps what is typed.
+  // The draft stays current, so that putting queued messages back in the box
+  // (AgentService.queueToDraft: Stop, a queued row's Edit) keeps what is
+  // typed.
   saveDraft();
   updateSend();
   warmUp();
@@ -3139,7 +3257,11 @@ els.input.addEventListener("keydown", event => {
   }
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    submit({ steer: steerKey(event), trusted: event.isTrusted });
+    // Once a press: Enter on a queued row's Edit brings the focus here, and
+    // the same key, still held down, would send what just came back.
+    if (!event.repeat) {
+      submit({ steer: steerKey(event), trusted: event.isTrusted });
+    }
   } else if (event.key === "Escape") {
     event.preventDefault();
     if (glue.directoryOpen) {
@@ -3152,6 +3274,7 @@ els.input.addEventListener("keydown", event => {
 els.send.addEventListener("click", event => submit({ trusted: event.isTrusted }));
 els.steer.addEventListener("click", event => submit({ steer: true, trusted: event.isTrusted }));
 els.stop.addEventListener("click", () => conv && AgentService.cancel(conv));
+onePress($("chip-remove"));
 $("chip-remove").addEventListener("click", () => {
   if (conv?.draft) {
     AgentService.setDraft(conv, { ...conv.draft, selection: "" });

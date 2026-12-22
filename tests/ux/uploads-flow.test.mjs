@@ -634,8 +634,8 @@ test("a file the user takes off the draft, and a queued message they remove, dro
     V.send("later " + arg.run);
     await until(() => conv.queue.length === 1, "the queued message");
     const queue = { kept: await exists(queued) };
-    // The row's ✕ (Steer is its pill).
-    (await until(() => V.pdoc().querySelector("#queue li button.icon"), "the row's remove")).click();
+    // The row's ✕ (Steer is its pill, Edit its pencil).
+    (await until(() => V.pdoc().querySelector("#queue li button.remove"), "the row's remove")).click();
     queue.gone = await gone(queued);
     await until(() => !conv.busy, "the turn's end", 20000);
     const sent = [];
@@ -648,6 +648,46 @@ test("a file the user takes off the draft, and a queued message they remove, dro
   assert.deepEqual(out.queue, { kept: true, gone: true }, "the queued message's file");
   assert.deepEqual(out.sent, [true, true, true], "the first question's files");
   assert.deepEqual(out.asked, [`SLOW queue ${run}`], "the removed message never went");
+});
+
+test("a queued message's Edit keeps the bytes its file kept for an upload: back in the box, then sent again, it's the same file, which a script uploads by its name", async () => {
+  const out = await chrome(
+    `${SCENE}
+    await show();
+    const conv = task();
+    const root = PathUtils.join(PathUtils.profileDir, "zenius-attachments");
+    const stored = async id => ((await IOUtils.exists(PathUtils.join(root, id))) ? hex(await IOUtils.read(PathUtils.join(root, id))) : null);
+    const bytes = new TextEncoder().encode("taken back " + arg.run);
+    V.send("SLOW edit " + arg.run);
+    await until(() => conv.busy, "the turn");
+    const pwin = V.pdoc().defaultView;
+    const input = V.$("file-input");
+    input.mozSetFileArray([new pwin.File([bytes], "back.txt", { type: "text/plain" })]);
+    input.dispatchEvent(new pwin.Event("change", { bubbles: true }));
+    const { kept } = await until(() => conv.draft?.attachments?.find(f => f.name === "back.txt" && f.state === "ready" && f.kept), "the file kept");
+    V.send("later " + arg.run);
+    await until(() => conv.queue.length === 1 && !conv.draft, "the queued message");
+    (await until(() => V.pdoc().querySelector("#queue li button.edit"), "the row's Edit")).click();
+    const box = { text: V.$("input").value, files: (conv.draft?.attachments ?? []).map(f => [f.name, f.state, f.kept === kept]), queue: conv.queue.length };
+    // Longer than a drop of its bytes takes (the test before this one).
+    await S.sleep(500);
+    box.stored = await stored(kept);
+    await until(() => !conv.busy, "the turn's end", 20000);
+    V.send("now " + arg.run);
+    await until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant" && conv.messages.findLast(m => m.role === "user").text === "now " + arg.run, "the answer", 20000);
+    const file = conv.messages.findLast(m => m.role === "user").attachments[0];
+    return { box, sent: [file.name, file.upload, file.kept === kept], stored: await stored(kept), size: bytes.length, hash: await hex(bytes) };
+  `,
+    { uid, run }
+  );
+  assert.deepEqual(out.box, { text: `later ${run}`, files: [["back.txt", "ready", true]], queue: 0, stored: out.hash }, "back in the box, its bytes still kept");
+  assert.deepEqual([out.sent, out.stored], [["back.txt", "back.txt", true], out.hash], "and in the question it goes with");
+  const label = await newPage("/up/inputs.html");
+  const call = h.call("page.setInputFiles", { space, page: label, target: "#one", attachments: ["back.txt"], timeout: 20000 });
+  assert.deepEqual((await answer("upload")).files, ["back.txt"]);
+  assert.deepEqual((await call).uploaded, ["back.txt"]);
+  await waitFor(async () => (await title(label)).includes("one="), "the page's change");
+  assert.equal(await title(label), `U[one=back.txt|${out.size}|text/plain|${out.hash}]`);
 });
 
 test("a Chat's file, and the names a task carries from its chat by Continue in Work, are no task's attachments: not found, and the Chat kept no bytes", async () => {
@@ -731,7 +771,7 @@ test("archiving a task drops the bytes its questions kept, and leaves another ta
   `,
     { uid, other }
   );
-  assert.deepEqual(out, { before: [true], after: [true], stays: [true, true, true, true] });
+  assert.deepEqual(out, { before: [true], after: [true], stays: [true, true, true, true, true] });
 });
 
 test("the task's end settles an open card (ended) and drops the bytes its questions kept", async () => {
@@ -758,7 +798,7 @@ test("the task's end settles an open card (ended) and drops the bytes its questi
     { uid, space }
   );
   assert.deepEqual(out.card, ["cancelled", "ended"]);
-  assert.deepEqual(out.kept, [false, false, false, false], "the first question's three, and the second's");
+  assert.deepEqual(out.kept, [false, false, false, false, false], "the first question's three, the second's, and the one taken back and sent again");
   // An ended task has no card to wait on.
   const after = await failure(h.call("uploads.wait", { space, timeout: 100 }));
   assert.equal(after.code, "ZEN_TASK_SPACE_NOT_FOUND");

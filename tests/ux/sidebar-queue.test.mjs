@@ -2,8 +2,9 @@
 // works. Enter queues a message, which goes out when the turn ends; Steer
 // sends one into the running turn, or stops a turn that can't take it first;
 // a request for permission; Stop and a failed turn put what waits back in the
-// box; and the agent's own question as Needs you's card, a password or a code
-// among them. The shared setup is in sidebar-lib.mjs.
+// box, and a queued row's Edit its own message; and the agent's own question
+// as Needs you's card, a password or a code among them. The shared setup is
+// in sidebar-lib.mjs.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import {
@@ -432,7 +433,7 @@ test("the panel while the agent works: the box says Enter queues and Ctrl+Enter 
         await S.until(() => conv.queue.length === i + 1);
       }
       seen.queued = { rows: rows(), head: $("queue-head").textContent, box: $("input").value, file: !$("attachments").hidden, bar: bar() };
-      rowOf("three").querySelector("button.icon").click();
+      rowOf("three").querySelector("button.remove").click();
       await S.until(() => conv.queue.length === 3);
       seen.removed = rows();
       rowOf("five").querySelector("button.pill").click();
@@ -544,6 +545,929 @@ test("Stop in the panel: the queued rows go back into the box, in order, before 
   assert.equal(out.sendable, true);
   assert.deepEqual(out.questions, [["SLOW one", null]]);
   assert.deepEqual(turnsOf(log).filter(m => m.method === "session/prompt").map(lastLine), ["SLOW one"]);
+  await useMock();
+});
+
+// --- Edit on a queued row -----------------------------------------------------
+// The pencil between Steer and ✕ puts the row's message back in the box, as
+// Stop puts the whole queue back, and the user goes on with it there.
+
+const QUEUED = `
+  // A queued row's three buttons, and the files in the box.
+  const buttonsOf = text => {
+    const [steer, edit, remove] = rowOf(text).querySelectorAll("button");
+    return { steer, edit, remove };
+  };
+  const files = () => [...$("attachments").querySelectorAll(".attachment")].map(el => [el.querySelector(".name").textContent, ["reading", "ready", "error"].find(state => el.classList.contains(state)) ?? el.className]);
+  const box = () => ({ text: $("input").value, caret: [$("input").selectionStart, $("input").selectionEnd], focused: Services.focus.focusedElement === $("input") });
+  // Each message goes in the queue while the agent works.
+  const queue = async (conv, ...texts) => {
+    for (const text of texts) {
+      const n = conv.queue.length;
+      type(text);
+      enter();
+      await S.until(() => conv.queue.length === n + 1);
+    }
+  };
+  // The questions the chat shows, once it shows the last one sent: the panel
+  // draws a change a moment after the chat has it.
+  const shownQuestions = conv => S.until(() => questions().at(-1)?.[0] === lastQuestion(conv) && questions().map(([text]) => text), 5000);
+  // One press of the mouse, the clickCount-th of its series, and what a press
+  // there would hit: a row's or a file's button, or the box.
+  const middle = el => {
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
+  const mouse = ([x, y], clickCount) => {
+    for (const [type, buttons] of [["mousemove", 0], ["mousedown", 1], ["mouseup", 0]]) {
+      view.synthesizeMouseEvent(type, x, y, { identifier: 0, button: 0, buttons, clickCount: type === "mousemove" ? 0 : clickCount, modifiers: 0, inputSource: 1 }, { isDOMEventSynthesized: false });
+    }
+  };
+  const under = ([x, y]) => {
+    const el = doc.elementFromPoint(x, y);
+    const of = el?.closest("#queue-list li")?.querySelector(".text") ?? el?.closest(".attachment")?.querySelector(".name");
+    return [of?.textContent ?? null, el?.title || el?.id || null];
+  };
+  // A steer ends the mock's SLOW turn at once; what's queued goes on from there.
+  const endTurn = conv => A.steer(conv, { question: "wrap up" });
+`;
+
+test("a queued row has Steer, Edit and ✕, in that order: Edit is the pencil a sent message's Edit is, with its title, and the row keeps its size and its one line; at the sidebar's narrowest width, Zen's own floor and the Mac's 168 px alike, the buttons go under the text instead, to the right, where each is in reach, so the text still shows at 4em or more, its files' count beside it", async () => {
+  const { file } = ownMock("rowlook");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const sidebar = win.document.getElementById("sidebar-box");
+    const was = { width: sidebar.style.width, minWidth: sidebar.style.minWidth };
+    const px = n => Math.round(n * 10) / 10;
+    const at = el => el.getBoundingClientRect();
+    const pencil = button => {
+      const mark = view.getComputedStyle(button, "::before");
+      return {
+        title: button.title,
+        name: button.getAttribute("aria-label"),
+        picture: mark.maskImage.replace(/^.*\\/|"?\\)$/g, ""),
+        mark: [mark.width, mark.height],
+        color: view.getComputedStyle(button).color,
+        size: [px(at(button).width), px(at(button).height)],
+      };
+    };
+    const chat = await tabChat();
+    const { conv } = chat;
+    const res = {};
+    try {
+      sidebar.style.width = "420px";
+      // The sent message's Edit, which goes while the agent works.
+      type("first");
+      enter();
+      await S.until(() => !conv.busy && conv.messages.some(m => m.role === "assistant"), 15000);
+      res.sent = pencil(await S.until(() => $("messages").querySelector(".msg.user .actions button")));
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      const long = ["The third plan needs a page of numbers of its own", "Keep the second one shorter than the first"];
+      A.setDraft(conv, { text: "", selection: "", attachments: [{ ...arg.FILE, state: "ready", error: "" }] });
+      await queue(conv, ...long);
+      const measure = text => {
+        const row = rowOf(text);
+        const words = row.querySelector(".text");
+        const count = row.querySelector(".count");
+        const buttons = [...row.querySelectorAll("button")];
+        const inner = at(row).right - parseFloat(view.getComputedStyle(row).paddingRight) - parseFloat(view.getComputedStyle(row).borderRightWidth);
+        // How many of the text's characters show whole.
+        const range = doc.createRange();
+        let shown = 0;
+        while (shown < text.length) {
+          range.setStart(words.firstChild, shown);
+          range.setEnd(words.firstChild, shown + 1);
+          if (at(range).right > at(words).right + 0.5) break;
+          shown++;
+        }
+        const middle = el => at(el).top + at(el).height / 2;
+        return {
+          size: [px(at(row).width), px(at(row).height)],
+          text: px(at(words).width),
+          em: parseFloat(view.getComputedStyle(words).fontSize),
+          shown,
+          count: count ? { text: count.textContent, beside: Math.abs(middle(count) - middle(words)) < 3 && at(count).left >= at(words).right } : null,
+          under: buttons.every(b => at(b).top >= at(words).bottom - 1),
+          beside: buttons.every(b => at(b).left >= at(words).right && Math.abs(middle(b) - middle(words)) < 3),
+          toTheRight: Math.abs(at(buttons.at(-1)).right - inner) < 1,
+          gaps: buttons.slice(1).map((b, i) => px(at(b).left - at(buttons[i]).right)),
+          inRow: buttons.every(b => at(b).left >= at(row).left && at(b).right <= at(row).right && at(b).bottom <= at(row).bottom),
+          // What the user's click there would press.
+          inReach: buttons.map(b => doc.elementFromPoint(at(b).left + at(b).width / 2, at(b).top + at(b).height / 2) === b),
+        };
+      };
+      const narrow = async width => {
+        sidebar.style.minWidth = width ? width + "px" : "";
+        // Less than any floor: the sidebar takes its min-width.
+        sidebar.style.width = "100px";
+        await S.until(() => at($("queue")).width < 300);
+        await S.sleep(100);
+        return { sidebar: px(at(sidebar).width), rows: long.map(measure) };
+      };
+      const { steer, edit, remove } = buttonsOf(long[0]);
+      res.buttons = [steer, edit, remove].map(b => [b.localName, b.textContent, b.title, b.getAttribute("aria-label")]);
+      res.edit = pencil(edit);
+      res.wide = { sidebar: px(at(sidebar).width), rows: long.map(measure) };
+      // The row as it was before Edit: without it, and nothing else.
+      edit.parentElement.hidden = true;
+      res.without = measure(long[0]).size;
+      edit.parentElement.hidden = false;
+      res.floor = await narrow(null);
+      res.mac = await narrow(168);
+      return res;
+    } finally {
+      Object.assign(sidebar.style, was);
+      await closeTab(chat);
+    }`, { file, id: "rowlook", url: `${www()}/article.html?rowlook`, FILE });
+  const all = JSON.stringify(out);
+  assert.deepEqual(out.buttons, [
+    ["button", "Steer", "Send it now, into the agent's turn", null],
+    ["button", "", "Edit", "Edit"],
+    ["button", "✕", "Don't send it", "Don't send it"],
+  ]);
+  assert.deepEqual(out.edit, out.sent, "the sent message's pencil, title, color and size");
+  assert.equal(out.sent.picture, "pencil.svg", all);
+  assert.equal(out.wide.sidebar, 420, all);
+  assert.deepEqual(out.wide.rows[0].size, out.without, "the row is as large as it was without Edit");
+  for (const row of out.wide.rows) {
+    assert.deepEqual([row.beside, row.under, row.toTheRight, row.inReach], [true, false, true, [true, true, true]], `one line at 420 px: ${all}`);
+  }
+  assert.ok(out.floor.sidebar < 300 && out.mac.sidebar === 168, `the sidebar didn't narrow: ${all}`);
+  for (const row of [out.wide, out.floor, out.mac].flatMap(({ rows }) => rows)) {
+    assert.deepEqual(row.gaps, [6, 6], `the buttons are as far apart as Steer and ✕ were: ${all}`);
+  }
+  for (const [name, { rows }] of Object.entries({ "Zen's floor": out.floor, "168 px": out.mac })) {
+    for (const row of rows) {
+      assert.ok(row.text >= row.em * 4 && row.shown >= 6, `at ${name} the row's text doesn't show: ${JSON.stringify(row)}; ${all}`);
+      assert.deepEqual([row.inRow, row.toTheRight, row.inReach], [true, true, [true, true, true]], `at ${name} a button is out of reach: ${all}`);
+    }
+    assert.deepEqual(rows[0].count, { text: "1 file", beside: true }, `at ${name} the files' count stays beside the text: ${all}`);
+    assert.equal(rows[0].under, true, `at ${name} the buttons of the row with a count go under its text: ${all}`);
+  }
+  assert.equal(out.mac.rows[1].under, true, `at 168 px the other row's too: ${all}`);
+  await useMock();
+});
+
+test("Edit on a queued row puts that message back in the box with its files and its selection, before the words the box holds, a blank line between, with the box focused and the caret at the message's end; another's selection goes in as a quote; the other messages stay queued, in order; sent again while the agent works, it goes to the queue's end, whole, and each goes as a turn ends", async () => {
+  const { file, log } = ownMock("rowedit");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const attach = (name, text, selection = "") => {
+      A.setDraft(conv, { text: "", selection, attachments: [{ ...arg.FILE, name, text, uri: "file:///tmp/" + name, state: "ready", error: "" }] });
+      conv.emit({ type: "draft" });
+    };
+    const chip = () => ($("chip").hidden ? null : $("chip-text").textContent);
+    const seen = {};
+    try {
+      type("SLOW one");
+      enter();
+      await running(conv, "SLOW one");
+      attach("two.txt", "file two", "first sel");
+      await queue(conv, "two", "three");
+      A.setDraft(conv, { text: "", selection: "other sel\\nline 2", attachments: [] });
+      await queue(conv, "four", "five");
+      // What the box holds as Edit is pressed: words, and a file of its own.
+      attach("mine.txt", "file mine");
+      type("typed\\nand more");
+      const asked = conv.messages.length;
+      seen.queued = rows();
+      buttonsOf("two").edit.click();
+      seen.first = { rows: rows(), box: box(), chip: chip(), files: files(), bar: bar() };
+      buttonsOf("four").edit.click();
+      seen.second = { rows: rows(), box: box(), chip: chip(), files: files() };
+      seen.sent = conv.messages.length - asked;
+      // The user goes on with it, and sends it again.
+      const words = $("input").value.replace("four", "four, longer");
+      type(words);
+      enter();
+      await S.until(() => conv.queue.length === 3);
+      seen.again = { rows: rows(), box: $("input").value, chip: chip(), files: files() };
+      await endTurn(conv);
+      await S.until(() => !conv.busy && !conv.queue.length && lastQuestion(conv) === words, 30000);
+      seen.questions = await shownQuestions(conv);
+      seen.selection = conv.messages.findLast(m => m.role === "user").selection;
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowedit", url: `${www()}/article.html?rowedit`, FILE });
+  assert.deepEqual(out.queued, ["two · 1 file", "three", "four", "five"]);
+  assert.deepEqual(out.first, {
+    rows: ["three", "four", "five"],
+    box: { text: "two\n\ntyped\nand more", caret: [3, 3], focused: true },
+    chip: "first sel",
+    files: [["mine.txt", "ready"], ["two.txt", "ready"]],
+    bar: { send: false, steer: true, stop: true },
+  }, "only its own message came back, whole, before what was typed");
+  const four = "> other sel\n> line 2\n\nfour";
+  assert.deepEqual(out.second, {
+    rows: ["three", "five"],
+    box: { text: `${four}\n\ntwo\n\ntyped\nand more`, caret: [four.length, four.length], focused: true },
+    chip: "first sel",
+    files: [["mine.txt", "ready"], ["two.txt", "ready"]],
+  }, "the box's selection stays, so the other message's is a quote before its words");
+  assert.equal(out.sent, 0, "nothing went to the agent");
+  const words = `${four}, longer\n\ntwo\n\ntyped\nand more`;
+  assert.deepEqual(out.again, { rows: ["three", "five", `${words} · 2 files`], box: "", chip: null, files: [] }, "sent again, it waits after the others");
+  assert.deepEqual(out.questions, ["SLOW one", "wrap up", "three", "five", words]);
+  assert.equal(out.selection, "first sel");
+  const prompts = turnsOf(log).filter(m => m.method === "session/prompt");
+  assert.deepEqual(prompts.map(lastLine), ["SLOW one", "three", "five", "and more"], "each went once, as a turn ended");
+  assert.deepEqual(
+    prompts.map(m => m.params.prompt.filter(b => b.type === "resource" && b.resource.uri.startsWith("file:")).map(b => b.resource.text)),
+    [[], [], [], ["File: mine.txt\n\nfile mine", "File: two.txt\n\nfile two"]],
+    "with the bytes of its own file and the box's"
+  );
+  await useMock();
+});
+
+test("a message taken back by Edit goes nowhere until the user sends it: the turn ends, the next queued message goes, and it waits in the box; sent again with the agent idle, it goes at once", async () => {
+  const { file, log } = ownMock("rowwait");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    try {
+      type("SLOW one");
+      enter();
+      await running(conv, "SLOW one");
+      await queue(conv, "two", "three");
+      buttonsOf("two").edit.click();
+      await endTurn(conv);
+      await S.until(() => !conv.busy && lastQuestion(conv) === "three", 30000);
+      await S.sleep(600);
+      seen.ended = { busy: conv.busy, rows: rows(), box: box(), questions: questions().map(([text]) => text), bar: bar() };
+      type("two, better");
+      enter();
+      await S.until(() => lastQuestion(conv) === "two, better", 5000);
+      seen.sent = { rows: rows(), box: $("input").value };
+      await S.until(() => !conv.busy, 15000);
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowwait", url: `${www()}/article.html?rowwait` });
+  assert.deepEqual(out.ended, {
+    busy: false,
+    rows: null,
+    box: { text: "two", caret: [3, 3], focused: true },
+    questions: ["SLOW one", "wrap up", "three"],
+    bar: { send: true, steer: false, stop: false },
+  });
+  assert.deepEqual(out.sent, { rows: null, box: "" }, "at once, with no wait in the queue");
+  assert.deepEqual(turnsOf(log).filter(m => m.method === "session/prompt").map(lastLine), ["SLOW one", "three", "two, better"]);
+  await useMock();
+});
+
+test("Edit as the turn ends: pressed before the next message goes, its message is back in the box and the one after it goes; pressed on a row whose message has gone, by the queue or by its own Steer, it changes nothing: the message goes once, the box keeps its words and its caret, and no row is left", async () => {
+  const { file, log } = ownMock("rowrace");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    // Act at one change of the chat's, once: as the agent's turn ends and as
+    // the queue moves on, where a press can come between the two.
+    const atChange = (when, act) => {
+      const off = conv.subscribe(change => {
+        if (when(change)) {
+          off();
+          act();
+        }
+      });
+    };
+    try {
+      type("SLOW one");
+      enter();
+      await running(conv, "SLOW one");
+      // Before: the turn is over, and the queue hasn't moved on yet.
+      await queue(conv, "two", "three", "SLOW four", "five");
+      type("typed");
+      const { edit: early } = buttonsOf("two");
+      atChange(change => change.type === "busy" && !conv.busy, () => {
+        early.click();
+        seen.early = { queue: conv.queue.map(m => m.question), box: box() };
+      });
+      await endTurn(conv);
+      await running(conv, "SLOW four");
+      seen.earlyAfter = { rows: rows(), box: $("input").value };
+      // After: the queue has let the message go, in the same moment.
+      type("mine");
+      $("input").setSelectionRange(2, 2);
+      const { edit: late } = buttonsOf("five");
+      atChange(change => change.type === "queue" && !conv.queue.length, () => {
+        late.click();
+        seen.late = { rows: rows(), box: box().text };
+      });
+      await endTurn(conv);
+      await S.until(() => !conv.busy && lastQuestion(conv) === "five", 30000);
+      // And once more, long after.
+      late.click();
+      seen.lateAfter = { rows: rows(), box: box().text, caret: box().caret };
+      // Its own Steer went first: the message is on its way to the agent.
+      type("SLOW six");
+      enter();
+      await running(conv, "SLOW six");
+      await queue(conv, "seven");
+      const { steer, edit } = buttonsOf("seven");
+      steer.click();
+      edit.click();
+      seen.steered = { rows: rows(), box: $("input").value, queue: conv.queue.length };
+      await S.until(() => !conv.busy, 15000);
+      seen.steeredAfter = { rows: rows(), box: $("input").value };
+      seen.questions = await shownQuestions(conv);
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowrace", url: `${www()}/article.html?rowrace` });
+  assert.deepEqual(out.early, { queue: ["three", "SLOW four", "five"], box: { text: "two\n\ntyped", caret: [3, 3], focused: true } }, "Edit first: back in the box");
+  assert.deepEqual(out.earlyAfter, { rows: ["five"], box: "two\n\ntyped" }, "and it stays there as the others go");
+  assert.deepEqual(out.late, { rows: null, box: "mine" }, "the turn's end first: Edit does nothing, and the row is gone");
+  assert.deepEqual(out.lateAfter, { rows: null, box: "mine", caret: [2, 2] });
+  assert.deepEqual(out.steered, { rows: null, box: "", queue: 0 }, "Steer first: Edit does nothing");
+  assert.deepEqual(out.steeredAfter, { rows: null, box: "" });
+  assert.deepEqual(out.questions, ["SLOW one", "wrap up", "three", "SLOW four", "wrap up", "five", "SLOW six", "seven"], "each message once, and never 'two'");
+  assert.deepEqual(turnsOf(log).map(m => [m.method, lastLine(m)]), [
+    ["session/prompt", "SLOW one"],
+    ["_session/steering", "wrap up"],
+    ["session/prompt", "three"],
+    ["session/prompt", "SLOW four"],
+    ["_session/steering", "wrap up"],
+    ["session/prompt", "five"],
+    ["session/prompt", "SLOW six"],
+    ["_session/steering", "seven"],
+  ], "and once to the agent");
+  await useMock();
+});
+
+test("a send still waiting for its file to be read, when a queued message comes back into the box, is off, by Edit and by Stop: nothing goes with it, and what the box holds waits for the user's next Enter, which sends it all, files read", async () => {
+  const { file, log } = ownMock("rowfiles");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    // A file the panel still reads, in the box with words, and Enter.
+    const sendReading = async (name, words) => {
+      const read = A.newDraftFile({ name, kind: "text" });
+      A.setDraft(conv, { text: "", selection: "", attachments: [read] });
+      conv.emit({ type: "draft" });
+      type(words);
+      enter();
+      await S.sleep(200);
+      return () => A.fileRead(read, { info: "1 KB", uri: "file:///tmp/" + name, text: "file " + name, truncated: false });
+    };
+    try {
+      type("SLOW one");
+      enter();
+      await running(conv, "SLOW one");
+      await queue(conv, "two", "three");
+      const endRead = await sendReading("late.txt", "with a file");
+      seen.waits = { rows: rows(), box: $("input").value, files: files() };
+      buttonsOf("two").edit.click();
+      endRead();
+      await S.sleep(300);
+      seen.edited = { rows: rows(), box: box(), files: files() };
+      enter();
+      await S.until(() => conv.queue.length === 2);
+      seen.again = { rows: rows(), box: $("input").value };
+      // Stop puts the whole queue back, and nothing goes after it.
+      const endLater = await sendReading("later.txt", "and more");
+      $("stop").click();
+      endLater();
+      await S.until(() => !conv.busy, 10000);
+      await S.sleep(600);
+      seen.stopped = { rows: rows(), box: $("input").value, files: files(), questions: questions().map(([text]) => text) };
+      enter();
+      await S.until(() => conv.messages.filter(m => m.role === "user").length === 2, 5000);
+      await S.until(() => !conv.busy, 15000);
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowfiles", url: `${www()}/article.html?rowfiles` });
+  assert.deepEqual(out.waits, { rows: ["two", "three"], box: "with a file", files: [["late.txt", "reading"]] }, "Enter waits for the file");
+  assert.deepEqual(out.edited, { rows: ["three"], box: { text: "two\n\nwith a file", caret: [3, 3], focused: true }, files: [["late.txt", "ready"]] }, "the file's read sends nothing");
+  assert.deepEqual(out.again, { rows: ["three", "two\n\nwith a file · 1 file"], box: "" }, "the next Enter does");
+  assert.deepEqual(out.stopped, {
+    rows: null,
+    box: "three\n\ntwo\n\nwith a file\n\nand more",
+    files: [["later.txt", "ready"], ["late.txt", "ready"]],
+    questions: ["SLOW one"],
+  }, "nothing goes after a Stop");
+  const prompts = turnsOf(log).filter(m => m.method === "session/prompt");
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts[1].params.prompt.filter(b => b.type === "resource" && b.resource.uri.startsWith("file:")).map(b => b.resource.text), ["File: later.txt\n\nfile later.txt", "File: late.txt\n\nfile late.txt"]);
+  await useMock();
+});
+
+// The panel waits for one send's files at a time (waitingFor), but each
+// chat counts the times its queued messages came back into its box
+// (conv.backToBox): a send that waited over such a time is off, whichever
+// chat the panel showed and whichever chat's send waited after it.
+const TWO_CHATS = `
+  // Show a chat's tab: the panel shows that chat's box and rows.
+  const show = async ({ tab, conv: shown }) => {
+    win.gBrowser.selectedTab = tab;
+    await S.until(() => g.conversationFor(win.gBrowser.selectedTab) === shown && $("input").value === (shown.draft?.text ?? ""));
+  };
+  // A file the panel still reads, in the shown chat's box with words, and Enter.
+  const sendReading = async (target, name, words) => {
+    const read = A.newDraftFile({ name, kind: "text" });
+    A.setDraft(target, { text: "", selection: "", attachments: [read] });
+    target.emit({ type: "draft" });
+    type(words);
+    enter();
+    await S.sleep(200);
+    return () => A.fileRead(read, { info: "1 KB", uri: "file:///tmp/" + name, text: "file " + name, truncated: false });
+  };
+  const userCount = target => target.messages.filter(m => m.role === "user").length;
+`;
+const sessionPrompts = (log, sessionId) => turnsOf(log).filter(m => m.method === "session/prompt" && m.params.sessionId === sessionId);
+const fileTexts = prompt => prompt.params.prompt.filter(b => b.type === "resource" && b.resource.uri.startsWith("file:")).map(b => b.resource.text);
+
+test("two chats' sends wait for their files, the second chat's after the first's: Edit in the first chat still puts its send off. What came back, the waiting words and both files wait in that chat's box, in order, its other rows stay queued in order, the second chat's box keeps its words and file, and each goes only with the user's next Enter in its chat", async () => {
+  const { file, log } = ownMock("twowaits");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}${TWO_CHATS}
+    const other = await tabChat();
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    try {
+      type("SLOW one");
+      enter();
+      await running(conv, "SLOW one");
+      await queue(conv, "two");
+      A.setDraft(conv, { text: "", selection: "", attachments: [{ ...arg.FILE, name: "three.txt", text: "file three", uri: "file:///tmp/three.txt", state: "ready", error: "" }] });
+      conv.emit({ type: "draft" });
+      await queue(conv, "three", "four");
+      const endFirst = await sendReading(conv, "late.txt", "with a file");
+      seen.first = { rows: rows(), box: $("input").value, files: files() };
+      await show(other);
+      const endOther = await sendReading(other.conv, "other.txt", "other words");
+      seen.other = { rows: rows(), box: $("input").value, files: files() };
+      await show(chat);
+      buttonsOf("three").edit.click();
+      endFirst();
+      await S.sleep(300);
+      seen.edited = { rows: rows(), box: box(), files: files() };
+      endOther();
+      await S.sleep(300);
+      seen.still = { rows: rows(), box: $("input").value, files: files(), busy: conv.busy, asked: userCount(conv) };
+      // The turn ends: the rows go, each as a turn ends, and the box's words wait.
+      await endTurn(conv);
+      await S.until(() => !conv.busy && !conv.queue.length, 30000);
+      await S.sleep(300);
+      seen.drained = { rows: rows(), box: $("input").value, files: files() };
+      await show(other);
+      seen.otherBack = { rows: rows(), box: $("input").value, files: files(), asked: userCount(other.conv) };
+      enter();
+      await S.until(() => userCount(other.conv) === 1 && !other.conv.busy, 15000);
+      await show(chat);
+      enter();
+      await S.until(() => conv.messages.findLast(m => m.role === "user")?.text === "three\\n\\nwith a file" && !conv.busy, 15000);
+      seen.questions = await shownQuestions(conv);
+      seen.sessions = { first: conv.sessionId, other: other.conv.sessionId };
+      return seen;
+    } finally {
+      await closeTab(chat);
+      await closeTab(other);
+    }`, { file, id: "twowaits", url: `${www()}/article.html?twowaits`, FILE });
+  assert.deepEqual(out.first, { rows: ["two", "three · 1 file", "four"], box: "with a file", files: [["late.txt", "reading"]] }, "the first chat's send waits for its file");
+  assert.deepEqual(out.other, { rows: null, box: "other words", files: [["other.txt", "reading"]] }, "so does the second chat's, after it");
+  assert.deepEqual(out.edited, {
+    rows: ["two", "four"],
+    box: { text: "three\n\nwith a file", caret: [5, 5], focused: true },
+    files: [["late.txt", "ready"], ["three.txt", "ready"]],
+  }, "the first chat's file read sends nothing: Edit's message, the waiting words and both files stay in the box");
+  assert.deepEqual(out.still, { rows: ["two", "four"], box: "three\n\nwith a file", files: [["late.txt", "ready"], ["three.txt", "ready"]], busy: true, asked: 1 }, "nor does the second chat's read, with the first chat shown");
+  assert.deepEqual(out.drained, { rows: null, box: "three\n\nwith a file", files: [["late.txt", "ready"], ["three.txt", "ready"]] }, "the other rows went as the turns ended, and the box still waits");
+  assert.deepEqual(out.otherBack, { rows: null, box: "other words", files: [["other.txt", "ready"]], asked: 0 }, "the second chat's box kept its words and file");
+  assert.deepEqual(out.questions, ["SLOW one", "wrap up", "two", "four", "three\n\nwith a file"]);
+  const first = sessionPrompts(log, out.sessions.first);
+  assert.deepEqual(first.map(lastLine), ["SLOW one", "two", "four", "with a file"], "the first chat's rows went in order, and its box's message only with the next Enter");
+  assert.deepEqual(first.map(fileTexts), [[], [], [], ["File: late.txt\n\nfile late.txt", "File: three.txt\n\nfile three"]], "with both files, the box's own first");
+  const second = sessionPrompts(log, out.sessions.other);
+  assert.deepEqual(second.map(lastLine), ["other words"]);
+  assert.deepEqual(second.map(fileTexts), [["File: other.txt\n\nfile other.txt"]]);
+  await useMock();
+});
+
+test("a send waiting for its file is off too when its chat's queued messages come back while the panel shows another chat (a Stop from elsewhere), and the user is back before the file is read: nothing goes until the user's next Enter, which sends it all, once, also when pressed before the file is read", async () => {
+  const { file, log } = ownMock("awaywait");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}${TWO_CHATS}
+    const other = await tabChat();
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    // The send waiting for a file is off once the queue comes back, by a Stop
+    // in another window or the task card's, while this panel shows the other chat.
+    const awayStop = async (question, toQueue, name, words) => {
+      type(question);
+      enter();
+      await running(conv, question);
+      await queue(conv, ...toQueue);
+      const endRead = await sendReading(conv, name, words);
+      await show(other);
+      A.cancel(conv);
+      await S.until(() => !conv.busy, 10000);
+      const away = { text: conv.draft?.text ?? null, files: (conv.draft?.attachments ?? []).map(item => [item.name, item.state]), otherBox: $("input").value };
+      await show(chat);
+      return { endRead, away };
+    };
+    try {
+      // The user's Enter after the file is read.
+      const first = await awayStop("SLOW one", ["two", "three"], "late.txt", "with a file");
+      seen.away = first.away;
+      first.endRead();
+      await S.sleep(600);
+      seen.back = { rows: rows(), box: $("input").value, files: files(), questions: questions().map(([text]) => text) };
+      enter();
+      await S.until(() => userCount(conv) === 2 && !conv.busy, 15000);
+      // The user's Enter before the file is read: the box no longer says it
+      // waits, and that Enter's own send goes once the file is read.
+      const second = await awayStop("SLOW two", ["four"], "later.txt", "and more");
+      seen.hint = $("input").placeholder === "Reading the files\u2026";
+      enter();
+      await S.sleep(200);
+      second.endRead();
+      await S.until(() => userCount(conv) === 4 && !conv.busy, 15000).catch(() => {});
+      await S.sleep(600);
+      seen.pressed = { rows: rows(), box: $("input").value, files: files(), asked: userCount(conv) };
+      seen.questions = await shownQuestions(conv);
+      seen.session = conv.sessionId;
+      return seen;
+    } finally {
+      await closeTab(chat);
+      await closeTab(other);
+    }`, { file, id: "awaywait", url: `${www()}/article.html?awaywait` });
+  assert.deepEqual(out.away, { text: "two\n\nthree\n\nwith a file", files: [["late.txt", "reading"]], otherBox: "" }, "the queue came back while the other chat was shown");
+  assert.deepEqual(out.back, { rows: null, box: "two\n\nthree\n\nwith a file", files: [["late.txt", "ready"]], questions: ["SLOW one"] }, "the file's read sends nothing");
+  assert.deepEqual(out.pressed, { rows: null, box: "", files: [], asked: 4 }, "an Enter pressed before the file is read sends it all once the file is");
+  assert.equal(out.hint, false, "back in the chat, its box doesn't say it waits for the files: that send is off");
+  assert.deepEqual(out.questions, ["SLOW one", "two\n\nthree\n\nwith a file", "SLOW two", "four\n\nand more"]);
+  const prompts = sessionPrompts(log, out.session);
+  assert.deepEqual(prompts.map(lastLine), ["SLOW one", "with a file", "SLOW two", "and more"], "each went once");
+  assert.deepEqual(prompts.map(fileTexts), [[], ["File: late.txt\n\nfile late.txt"], [], ["File: later.txt\n\nfile later.txt"]]);
+  await useMock();
+});
+
+test("a double or triple click on Edit takes back that row's message alone, though the row above it is under the pointer by the second press; a press of its own there takes that one back too; and the caret is at the message's end whatever line ends the box's words came with", async () => {
+  const { file } = ownMock("rowdouble");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    try {
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      await queue(conv, "two", "three");
+      const at = middle(buttonsOf("three").edit);
+      seen.before = under(at);
+      mouse(at, 1);
+      seen.first = { under: under(at), rows: rows(), box: $("input").value };
+      mouse(at, 2);
+      mouse(at, 3);
+      seen.series = { rows: rows(), box: box() };
+      mouse(at, 1);
+      seen.own = { rows: rows(), box: $("input").value };
+      // The phone's message can hold one; the box makes it a line end of its
+      // own. Back in the box, it's before the next message Edit takes back.
+      type("typed");
+      A.enqueue(conv, { question: "from\\r\\nthe phone", source: "phone" });
+      A.enqueue(conv, { question: "mine" });
+      await S.until(() => rows()?.length === 2);
+      const edit = () => $("queue-list").querySelector("button.edit").click();
+      edit();
+      seen.phone = box();
+      edit();
+      seen.next = box();
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowdouble", url: `${www()}/article.html?rowdouble` });
+  assert.deepEqual(out.before, ["three", "Edit"]);
+  assert.deepEqual(out.first, { under: ["two", "Edit"], rows: ["two"], box: "three" }, "the row above is under the pointer now");
+  assert.deepEqual(out.series, { rows: ["two"], box: { text: "three", caret: [5, 5], focused: true } }, "a double click's second press takes nothing back, nor the focus, and a triple's third neither");
+  assert.deepEqual(out.own, { rows: null, box: "two\n\nthree" });
+  assert.deepEqual(out.phone, { text: "from\nthe phone\n\ntyped", caret: [14, 14], focused: true });
+  assert.deepEqual(out.next, { text: "mine\n\nfrom\nthe phone\n\ntyped", caret: [4, 4], focused: true });
+  await useMock();
+});
+
+test("a double click on Edit leaves the box as one press does: a file that came back stays, though its ✕ is under the pointer by the second press, and the box keeps the focus, with the caret at the end of a message of one line, three or five and nothing selected, after a third press too; the presses after it work as ever: one on the ✕ takes the file off, and two in the box select a word", async () => {
+  const { file } = ownMock("rowseries");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const sidebar = win.document.getElementById("sidebar-box");
+    const was = sidebar.style.width;
+    const chat = await tabChat();
+    const { conv } = chat;
+    const fill = names => {
+      A.setDraft(conv, { text: "", selection: "", attachments: names.map(name => ({ ...arg.FILE, name, uri: "file:///tmp/" + name, state: "ready", error: "" })) });
+      conv.emit({ type: "draft" });
+    };
+    const names = () => files().map(([name]) => name);
+    const seen = { tried: [] };
+    try {
+      sidebar.style.width = "420px";
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      // Where a file's ✕ comes up depends on the font: the first of these
+      // names that brings one under the pointer.
+      for (const more of ["", " 2", " May", " 2026", " (new)", " Dec 21", " to Paris", " for two", " (draft 2)"]) {
+        const second = "Flight confirmation" + more + ".pdf";
+        fill(["budget.xlsx", second]);
+        await queue(conv, "two");
+        const at = middle(buttonsOf("two").edit);
+        mouse(at, 1);
+        await S.sleep(100);
+        const over = under(at);
+        seen.tried.push([second, over]);
+        if (over[1] === "Remove") {
+          mouse(at, 2);
+          await S.sleep(100);
+          seen.files = { over, text: $("input").value, both: names().join() === ["budget.xlsx", second].join() };
+          // A press of its own, on the same ✕.
+          mouse(at, 1);
+          await S.sleep(100);
+          seen.off = !names().includes(over[0]) && names().length === 1;
+          break;
+        }
+        fill([]);
+      }
+      // The box grows with the message, so the second press lands on the
+      // chat, on the box's edge or, from some height on, on its words.
+      seen.lines = {};
+      for (const n of [1, 3, 5]) {
+        fill([]);
+        const text = Array.from({ length: n }, (_, i) => "Revised line " + (i + 1) + ", which runs on under the pencil").join("\\n");
+        await queue(conv, text);
+        const at = middle(buttonsOf(text).edit);
+        mouse(at, 1);
+        await S.sleep(100);
+        const over = under(at)[1];
+        const asLeft = () => ({ whole: $("input").value === text, atEnd: box().caret.join() === [text.length, text.length].join(), focused: box().focused });
+        mouse(at, 2);
+        await S.sleep(100);
+        const second = asLeft();
+        mouse(at, 3);
+        await S.sleep(100);
+        seen.lines[n] = { over, second, third: asLeft() };
+      }
+      // A new double click, on the box's first word.
+      const r = $("input").getBoundingClientRect();
+      const word = [r.left + 20, r.top + 10];
+      mouse(word, 1);
+      mouse(word, 2);
+      seen.word = $("input").value.slice(...box().caret).trim();
+      return seen;
+    } finally {
+      sidebar.style.width = was;
+      await closeTab(chat);
+    }`, { file, id: "rowseries", url: `${www()}/article.html?rowseries`, FILE });
+  const all = JSON.stringify(out);
+  assert.ok(out.files, `no name brought a file's ✕ under the pointer: ${all}`);
+  assert.deepEqual([out.files.text, out.files.both], ["two", true], `the second press took no file off: ${all}`);
+  assert.equal(out.off, true, `a new press on the ✕ takes its file off: ${all}`);
+  assert.equal(out.lines[5].over, "input", `with five lines the second press is over the box's words: ${all}`);
+  const left = { whole: true, atEnd: true, focused: true };
+  for (const n of [1, 3, 5]) {
+    assert.deepEqual([out.lines[n].second, out.lines[n].third], [left, left], `${n} lines: the box keeps the focus, the caret at the end and nothing selected: ${all}`);
+  }
+  assert.equal(out.word, "Revised", `a new double click selects a word: ${all}`);
+  await useMock();
+});
+
+test("a double or triple click on a queued row's ✕ drops that message alone, and one on its Steer sends that message alone into the agent's turn, though the row above it is under the pointer by the second press: the other rows stay queued, in order; a press of its own there works as ever, on that row", async () => {
+  const { file, log } = ownMock("rowpress");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    // Three presses in one series on the lowest row's button, then one of its
+    // own: what the second was over, and the rows after each.
+    const presses = async button => {
+      const at = middle(buttonsOf(rows().at(-1))[button]);
+      mouse(at, 1);
+      await S.sleep(100);
+      const over = under(at);
+      mouse(at, 2);
+      await S.sleep(100);
+      const second = rows();
+      mouse(at, 3);
+      await S.sleep(100);
+      const third = rows();
+      mouse(at, 1);
+      await S.sleep(100);
+      return { over, second, third, own: rows() };
+    };
+    const seen = {};
+    try {
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      await queue(conv, "two", "three", "four");
+      seen.remove = await presses("remove");
+      await queue(conv, "five", "six");
+      seen.steer = await presses("steer");
+      await S.until(() => questions().length > 2, 5000);
+      await S.sleep(300);
+      seen.questions = questions();
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowpress", url: `${www()}/article.html?rowpress` });
+  assert.deepEqual(out.remove, { over: ["three", "Don't send it"], second: ["two", "three"], third: ["two", "three"], own: ["two"] }, "✕ drops one message a click, single, double or triple");
+  assert.deepEqual(out.steer, { over: ["five", "Send it now, into the agent's turn"], second: ["two", "five"], third: ["two", "five"], own: ["two"] }, "Steer takes one row a click");
+  assert.deepEqual(out.questions, [["HOLDTURN", null], ["six", STEERED], ["five", STEERED]]);
+  assert.deepEqual(turnsOf(log).filter(m => m.method === "_session/steering").map(lastLine), ["six", "five"], "and each went to the agent once");
+  await useMock();
+});
+
+test("a series of presses that began on a queued row's button counts as one for as long as it goes on, over a second in all; a press over a second after its last one works whatever its count, as when a Mac's first click only brought Zen to the front: on Stop, it stops the turn", async () => {
+  const { file } = ownMock("rowlater");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    try {
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      await queue(conv, "two", "three", "four");
+      const at = middle(buttonsOf("four").remove);
+      const from = view.performance.now();
+      for (let n = 1; n <= 13; n++) {
+        mouse(at, n);
+        await S.sleep(100);
+      }
+      seen.series = { rows: rows(), overASecond: view.performance.now() - from > 1000 };
+      await S.sleep(1100);
+      seen.busy = conv.busy;
+      mouse(middle($("stop")), 2);
+      await S.until(() => !conv.busy, 5000);
+      seen.stopped = { rows: rows(), box: $("input").value };
+      return seen;
+    } finally {
+      await closeTab(chat);
+    }`, { file, id: "rowlater", url: `${www()}/article.html?rowlater` });
+  assert.deepEqual(out.series, { rows: ["two", "three"], overASecond: true }, "thirteen presses drop one message");
+  assert.equal(out.busy, true, "the turn ran until the press on Stop");
+  assert.deepEqual(out.stopped, { rows: null, box: "two\n\nthree" }, "Stop put the queue back in the box");
+  await useMock();
+});
+
+test("a double click on the ✕ of the box's selection, or of its only file, takes that off alone, though the box shrinks and a queued row's button is under the pointer by the second press: no queued message goes, and a press of its own there works as ever", async () => {
+  const { file } = ownMock("rowbox");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const sidebar = win.document.getElementById("sidebar-box");
+    const was = sidebar.style.width;
+    const chat = await tabChat();
+    const { conv } = chat;
+    const TEXTS = ["two", "three"];
+    const fill = draft => {
+      A.setDraft(conv, { text: "", selection: "", attachments: [], ...draft });
+      conv.emit({ type: "draft" });
+    };
+    const seen = { tried: [] };
+    // Where the ✕ and the rows come up depends on the font: the first of
+    // these widths that brings a row's button under the pointer.
+    const doubleClick = async (draft, button) => {
+      for (const width of [420, 380, 360, 340, 320, 300, 280, 260, 240]) {
+        sidebar.style.width = width + "px";
+        fill(draft);
+        await S.sleep(100);
+        const before = rows();
+        const at = middle(button());
+        mouse(at, 1);
+        await S.sleep(100);
+        const over = under(at);
+        seen.tried.push([width, ...over]);
+        if (TEXTS.includes(over[0]) && over[1]) {
+          const off = $("chip").hidden && !files().length;
+          mouse(at, 2);
+          await S.sleep(100);
+          const second = { rows: rows(), box: $("input").value };
+          mouse(at, 1);
+          await S.sleep(100);
+          return { off, before, second, own: rows()?.length ?? 0 };
+        }
+      }
+      return null;
+    };
+    try {
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      await queue(conv, ...TEXTS);
+      seen.selection = await doubleClick({ selection: "words picked on the page" }, () => $("chip-remove"));
+      fill({});
+      await queue(conv, ...TEXTS.filter(text => !rowOf(text)));
+      seen.file = await doubleClick({ attachments: [{ ...arg.FILE, name: "Flight confirmation.pdf", state: "ready", error: "" }] }, () => $("attachments").querySelector("button.remove"));
+      return seen;
+    } finally {
+      sidebar.style.width = was;
+      await closeTab(chat);
+    }`, { file, id: "rowbox", url: `${www()}/article.html?rowbox`, FILE });
+  for (const what of ["selection", "file"]) {
+    const all = `${what}: ${JSON.stringify(out)}`;
+    assert.ok(out[what], `no width brought a row's button under the pointer: ${all}`);
+    const { off, before, second, own } = out[what];
+    assert.deepEqual([off, before.length], [true, 2], `the first press takes it off the box: ${all}`);
+    assert.deepEqual(second, { rows: before, box: "" }, `the second touches no queued message: ${all}`);
+    assert.equal(own, 1, `a press of its own takes the row it's on: ${all}`);
+  }
+  await useMock();
+});
+
+test("Edit from the keyboard, and to a screen reader: Tab reaches it between Steer and ✕, and Shift+Tab goes back to it; Enter and Space on it do what a click does, and an Enter held down sends nothing; each of a row's buttons has its name, then its message as its description, Steer's after what it does", async () => {
+  const { file } = ownMock("rowkeys");
+  const out = await chrome(`${STEER_PANEL}${QUEUED}
+    const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+    if (!tip.beginInputTransactionForTests(win)) throw new Error("no input transaction");
+    const CODES = { Tab: ["Tab", 9], Enter: ["Enter", 13], " ": ["Space", 32], Shift: ["ShiftLeft", 16] };
+    const keyOf = (key, more = {}) => new win.KeyboardEvent("", { key, code: CODES[key][0], keyCode: CODES[key][1], ...more });
+    const press = key => {
+      tip.keydown(keyOf(key));
+      tip.keyup(keyOf(key));
+    };
+    const focused = () => Services.focus.focusedElement;
+    // The focused button of a row: which row's, and which one.
+    const where = () => {
+      const el = focused();
+      const row = el?.closest?.("#queue-list li");
+      return row ? [row.querySelector(".text").textContent, el.textContent || el.title] : (el?.id ?? null);
+    };
+    const chat = await tabChat();
+    const { conv } = chat;
+    const seen = {};
+    try {
+      type("HOLDTURN");
+      enter();
+      await running(conv, "HOLDTURN");
+      await queue(conv, "two", "three", "four\\nin two lines");
+      // What a screen reader hears: Gecko's accessibility service, let go of
+      // after (a11y.test.mjs).
+      const heard = await (async () => {
+        const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+        const buttons = [...$("queue-list").querySelectorAll("button")];
+        await S.until(() => buttons.every(b => svc.getAccessibleFor(b)?.name), 10000);
+        return buttons.map(b => {
+          const acc = svc.getAccessibleFor(b);
+          return [acc.role === Ci.nsIAccessibleRole.ROLE_PUSHBUTTON ? "button" : acc.role, acc.name, acc.description];
+        });
+      })();
+      seen.heard = heard;
+      buttonsOf("two").steer.focus();
+      seen.tab = [where()];
+      for (let i = 0; i < 3; i++) {
+        press("Tab");
+        seen.tab.push(where());
+      }
+      tip.keydown(keyOf("Shift"));
+      press("Tab");
+      press("Tab");
+      tip.keyup(keyOf("Shift"));
+      seen.back = where();
+      // Enter, held: the press edits, and its repeats come to the box.
+      tip.keydown(keyOf("Enter"));
+      seen.enter = { rows: rows(), box: box() };
+      for (let i = 0; i < 3; i++) {
+        tip.keydown(keyOf("Enter", { repeat: true }));
+        await S.sleep(40);
+      }
+      tip.keyup(keyOf("Enter"));
+      await S.sleep(200);
+      seen.held = { rows: rows(), box: box() };
+      // Space, on the next row's.
+      buttonsOf("three").edit.focus();
+      press(" ");
+      seen.space = { rows: rows(), box: box() };
+      // The box's own Enter still sends.
+      press("Enter");
+      await S.until(() => conv.queue.length === 2);
+      seen.sent = { rows: rows(), box: $("input").value };
+      return seen;
+    } finally {
+      await closeTab(chat);
+      // Let the service go: it stops once nothing holds it, after a collection.
+      for (let i = 0; i < 50 && Services.appinfo.accessibilityEnabled; i++) {
+        Cu.forceGC();
+        Cu.forceCC();
+        await S.sleep(200);
+      }
+    }`, { file, id: "rowkeys", url: `${www()}/article.html?rowkeys` });
+  const now = "Send it now, into the agent's turn";
+  assert.deepEqual(out.heard, ["two", "three", "four in two lines"].flatMap(message => [
+    ["button", "Steer", `${now}: ${message}`],
+    ["button", "Edit", message],
+    ["button", "Don't send it", message],
+  ]));
+  assert.deepEqual(out.tab, [["two", "Steer"], ["two", "Edit"], ["two", "✕"], ["three", "Steer"]]);
+  assert.deepEqual(out.back, ["two", "Edit"]);
+  const two = { rows: ["three", "four\nin two lines"], box: { text: "two", caret: [3, 3], focused: true } };
+  assert.deepEqual(out.enter, two, "Enter");
+  assert.deepEqual(out.held, two, "the same press's repeats send nothing and type nothing");
+  assert.deepEqual(out.space, { rows: ["four\nin two lines"], box: { text: "three\n\ntwo", caret: [5, 5], focused: true } }, "Space");
+  assert.deepEqual(out.sent, { rows: ["four\nin two lines", "three\n\ntwo"], box: "" });
   await useMock();
 });
 

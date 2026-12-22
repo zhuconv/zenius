@@ -288,10 +288,43 @@ tests in the same commit.
   Stop, or a turn that failed, nothing that waits goes out: the queue goes
   back into the box (`conv.draft`, `{type: "draft"}`), in order, before
   what it holds, with its files; the box's selection stays, else the
-  first queued one's, and others become "> " quotes. The panel hears
-  `{type: "queue"}` on each change of `conv.queue`, its queued rows; a
-  steer on its way waits in `conv.steers`, and one that never reached the
-  agent leaves the chat when it goes back into the box.
+  first queued one's, and others become "> " quotes. A send that still
+  waits for its files to be read then is off, whichever chat the panel
+  shows meanwhile and whatever other chat's send waits too (each chat counts
+  these comebacks, `conv.backToBox`): the box waits for the user's next
+  Enter, which sends it all once the files are read, also when pressed
+  before. The panel hears `{type: "queue"}` on each change of
+  `conv.queue`, its queued rows; a steer on its way waits in `conv.steers`,
+  and one that never reached the agent leaves the chat when it goes back
+  into the box.
+- **A queued row's buttons**: Steer sends its message into the running
+  turn now, Edit takes it back into the box, and ✕ drops it, with the bytes
+  its files kept.
+  - Edit is the pencil a sent message's Edit is. It puts back that message
+    alone, the way Stop puts back the whole queue
+    (`AgentService.queueToDraft(conv, only)`): with its files, bytes and
+    all, and its selection, before what the box holds. The box gets the
+    focus, with the caret at the message's end, and a chat at its end stays
+    there as the box grows.
+  - The other messages stay queued, in order. The one taken back goes
+    nowhere until the user sends it again, also when the turn ends
+    meanwhile, and then it goes like any message: to the queue's end while
+    the agent works, at once when it's idle.
+  - On a message that has just gone out, Edit does nothing.
+  - A double click on any of the three buttons counts as one press: the rest
+    of it does nothing, wherever it lands. The row is gone by then, so it
+    would land on another row's button, or after Edit on the ✕ of a file that
+    just came back, on the box's words, which it would select, or on the
+    chat, which would take the focus off the box. The ✕ of the box's
+    selection and of a file are the same (panel.js's `onePress`): the box
+    shrinks, and a queued row comes down under the pointer. A press over a
+    second after the last one works again, whatever its count.
+  - An Enter that pressed Edit and is still held down sends nothing: the box
+    takes one Enter a press.
+  - A row is one line, until its text would get under 4em: then the
+    buttons take a second line, under the text, as in Zen's narrowest
+    sidebars.
+  - To a screen reader, each button is described by its row's message.
 - **Sending follows the answer**: a message
   the user sends takes the chat to its end, even from an earlier answer
   they scrolled up to read, since they want the answer: Enter, Send,
@@ -725,11 +758,11 @@ tests in the same commit.
       panel reads them (`keepDraftFile`), and the phone's images as they
       came (`keepPhoneImage`). Each gets a name unique in the task
       (`uploadNames`, "photo (2).jpg"). They go when the user takes the
-      file off the draft, discards the draft or a queued message, and at
-      the task's end (zenius's `spaceChanged` to the user's), its archive,
-      its removal, a reset, and Zen's quit; a start removes what a crash
-      left (`sweepKept`). A Chat's files, and the names Continue in Work
-      carries, are never kept.
+      file off the draft, discards the draft or a queued message (its ✕; its
+      Edit keeps them), and at the task's end (zenius's `spaceChanged` to
+      the user's), its archive, its removal, a reset, and Zen's quit; a
+      start removes what a crash left (`sweepKept`). A Chat's files, and the
+      names Continue in Work carries, are never kept.
     - **The card** (`.msg.upload`; `uploadcard.sys.mjs` holds every word
       it says): in the task's chat, as a permission prompt is, in the ask
       card's Needs you tint. "Upload <file> to <host>?" ("Upload 2 files
@@ -1049,6 +1082,7 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#pick-list` > `.pick-row[data-value][data-effort]` | The open family's models, role `option`, of each maker's newest generation only (`newestModels`): the major version in each name, read from the agent's own list, so a new generation replaces the old by itself, and Gemini's family keeps Claude 5 beside Gemini 4. Claude Code's "Default (recommended)" isn't one, since it names no model. A chat on it shows, and checks, the model the agent names for it (the entry's description, "Opus 5.5"), and where the agent names none it runs on the newest generation's first model, the one shown in its place (`concreteModel`, `applyPreferredOptions`). Models without a version come first, then a `.pick-rule`; agy's Orchestrators ("Orchestrator (Carbon)": a planner model that hands its plan to another) aren't rows, but the chat's own model always is. Each row shows the effort its model runs with: `AgentService.effortFor`, each model's own, in `uc.agent-sidebar.<harness>.efforts`. `aria-selected="true"` and a ✓ mark the chat's model; `.active` is the row the keys or the pointer are on. A click picks the model with its own effort. An agent that hasn't reported its models in this profile has one row, its name, which starts a chat on it. On another family's tab, the sidebar asks that agent for them (`AgentService.learnOptions`), once per agent while Zen runs: a session opened only for that in the chat's folder, with no question, and closed. The rows fill in when they come |
 | `#pick-fly` > `.pick-eff[data-value]` | The efforts the agent offers, in a flyout beside the active row, role `listbox`. It opens when the pointer rests on a row or on → (← closes it). A click, or Enter, picks the row's model with that effort, which becomes the model's own. Esc closes the flyout, then the picker, with the focus back in `#input` |
 | `#stop`, `#send` | One shows at a time |
+| `#queue` > `#queue-head`, `#queue-list > li` > `.text`, `.count`, `.queue-buttons` > `.pill`, `.actions > .edit`, `.remove` | Over the box while messages wait for the agent's turn to end, one row each, oldest first: the message's text, cut with an ellipsis, its files' count ("1 file"), then Steer, Edit (the pencil) and ✕ ("Don't send it"). The buttons wrap under the text where it would get under 4em |
 | `#earlier` > `#earlier-text`, `#earlier-open` | In the empty Chat view, first: an earlier chat about this page, "Earlier chat about this page, 2 days ago", and Open; `title` is the chat's first question. Hidden when there's none |
 | `.msg.user` > `.meta` > `button.meta-link`, `.meta-url-row` > `button.meta-link.meta-url` | A Chat question's page link (`pageLinkOf`), on a question that attached its page or was asked on another page than the one before it: the page phrase (`Page “<title>” attached`) as a button, and under it `↗ <address>` (`pageAddress`: no query or fragment; a local file's name), each with the title and address as its tooltip. A trusted click opens the page (`openChatPage`), the question counted among the chat's questions as they are at the click |
 | `.steps > .step[data-status] > .label` | Steps; `data-status` is `done`, `running`, `failed`, `waiting` (for the user) or `stopped` |

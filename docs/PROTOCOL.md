@@ -1807,7 +1807,10 @@ holds (a hand-off or Take over).
   the user's own default), as the panel's.
 - At most 5 of the phone's messages wait in a chat's queue (`ZEN_HUB_LIMIT`,
   `data.limit: "queued"`). The user's Stop puts what waits back in the
-  box, as it does any message.
+  box, as it does any message, and Edit on a queued row that message alone:
+  `queued` falls, a phone's message frees its place, and what the user
+  sends again from the box is their own, no longer marked as from the
+  phone.
 - A remote task, whose caller sends its messages: `ZEN_INVALID_ARGUMENT`,
   with `data.reason: "remote"`. An archived task: `"archived"`.
 

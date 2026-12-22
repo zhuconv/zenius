@@ -774,6 +774,10 @@ class Conversation {
   // same fields and `user`, the chat's message for each. They go before the
   // queue.
   steers = [];
+  // How many times queued messages or steers came back into the box
+  // (queueToDraft): a send that waited for its files over such a time sends
+  // nothing (the panel's composed), whichever chat its panel showed then.
+  backToBox = 0;
   turnOpen = false; // this turn's session/prompt is out, so a steer can join it
   steerCancel = false; // the turn was stopped for a steer (deliverSteer), not by the user
   turnSteers = []; // the user messages steered into this turn
@@ -8238,8 +8242,9 @@ export const AgentService = {
    * before what it holds, with their files. Texts are joined by a blank line;
    * the box's selection stays, else the first one's, and any other selection
    * goes into its own text as a "> " quote. A steer whose `_session/steering`
-   * is out waits for its answer (deliverSteer). `only`: just these. Returns
-   * the messages it moved.
+   * is out waits for its answer (deliverSteer). `only`: just these, as a
+   * queued row's Edit takes back its own message while the agent works on.
+   * Returns the messages it moved: none for one that has gone out.
    */
   queueToDraft(conv, only = null) {
     const take = item => !item.sending && (!only || only.includes(item));
@@ -8257,6 +8262,7 @@ export const AgentService = {
       conv.emit({ type: "queue" });
     }
     const back = [...steers, ...queued];
+    conv.backToBox++;
     const draft = conv.draft ?? {};
     let selection = draft.selection || "";
     const texts = [];
@@ -8283,8 +8289,8 @@ export const AgentService = {
    * this module keeps it (own): a draft the panel made, left in the box,
    * kept that panel's whole window for as long as the chat or the task was
    * kept. Null when it holds nothing. Every draft comes through here: the
-   * panel's typing and files, a selection it picks up, Stop putting the
-   * queue back.
+   * panel's typing and files, a selection it picks up, queued messages put
+   * back (queueToDraft).
    *
    * @param {object} conv
    * @param {{text?: string, selection?: string, attachments?: object[]}|null} draft

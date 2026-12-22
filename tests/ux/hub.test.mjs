@@ -577,6 +577,64 @@ test("hub.reply while the agent works: it waits for the turn's end, as the compo
   }
 });
 
+test("a queued message the user takes back into the box at the computer (its row's Edit) leaves the queue the phone sees: a watch hears one fewer wait, hub.chat and hub.list say so, and the phone's place is free again; sent again from the box, it's the user's own message there, not one from the phone", async () => {
+  const c = await hub();
+  let uid = null;
+  try {
+    uid = await chrome(
+      `
+      await S.openPanel();
+      const conv = await newChat("HOLDTURN edit " + arg.run);
+      await S.until(() => conv.busy && conv.messages.some(m => m.role === "assistant" && m.text), 30000);
+      return conv.uid;
+    `,
+      { run }
+    );
+    const texts = [1, 2, 3, 4, 5].map(i => `waits ${i} ${run}`);
+    for (const text of texts) {
+      assert.deepEqual(await c.call("hub.reply", { taskId: uid, text }), { taskId: uid, queued: true });
+    }
+    const before = await c.call("hub.chat", { taskId: uid, watch: true });
+    assert.deepEqual([before.busy, before.queued], [true, 5]);
+    const from = c.frames.length;
+    const edited = await chrome(
+      `
+      const conv = A.tasks.get(arg.uid);
+      const doc = S.panelDoc();
+      const rows = () => [...doc.querySelectorAll("#queue-list li")].map(li => li.querySelector(".text").textContent);
+      await S.until(() => rows().length === 5, 5000);
+      doc.querySelectorAll("#queue-list li")[1].querySelector(".edit").click();
+      return { rows: rows(), box: doc.getElementById("input").value };
+    `,
+      { uid }
+    );
+    const [first, second, ...rest] = texts;
+    assert.deepEqual(edited, { rows: [first, ...rest], box: second });
+    const heard = await c.next((f, i) => i >= from && f.event === "hub.chat" && f.params.change === "state", 5000);
+    assert.deepEqual([heard.params.busy, heard.params.queued], [true, 4]);
+    const chat = await c.call("hub.chat", { taskId: uid });
+    const row = (await c.call("hub.list", {})).conversations.find(r => r.id === uid);
+    assert.deepEqual([chat.queued, row.queued], [4, 4]);
+    assert.deepEqual(chat.messages.map(m => m.text), before.messages.map(m => m.text), "the message isn't in the chat");
+    assert.deepEqual(await c.call("hub.reply", { taskId: uid, text: `sixth ${run}` }), { taskId: uid, queued: true });
+    const again = await chrome(
+      `
+      const conv = A.tasks.get(arg.uid);
+      const input = S.panelDoc().getElementById("input");
+      input.dispatchEvent(new (input.ownerDocument.defaultView.KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await S.until(() => conv.queue.length === 6, 5000);
+      return conv.queue.map(item => [item.question, item.source]);
+    `,
+      { uid }
+    );
+    assert.deepEqual(again, [...[first, ...rest, `sixth ${run}`].map(text => [text, "phone"]), [second, null]]);
+    assert.equal(promptFor(second).length, 0, "it never went to the agent meanwhile");
+  } finally {
+    c.close();
+    await cleanup([uid]);
+  }
+});
+
 test("hub.peek: a JPEG of the task's own page (never another task's) at the width asked, its address without query or fragment and its title; calls meanwhile share one paint, and a picture under a second old at that width goes again; none while the user holds the task, it is paused or has ended, or its front tab is one the user opened (ZEN_HUB_NO_PICTURE)", async () => {
   const task = await h.createSpace({ name: `UI hub peek ${run}` });
   await h.call("page.goto", { space: task.id, page: "p1", url: `${www()}/flights.html?token=SECRET#part` });

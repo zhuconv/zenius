@@ -502,3 +502,71 @@ test("each other way to send takes the chat to its end from an earlier answer th
   assert.deepEqual(out.click, { up: true, sent: true, after: true }, "an answer by a click on the ask's card");
   assert.deepEqual(out.words, { up: true, first: true, sent: true, after: true }, "an answer by words in the box: the first of its two questions, then the second");
 });
+
+test("a queued message the user takes back into the box (its row's Edit) doesn't move the view: at the chat's end it stays there as the box grows with the message, and follows the answer on, with no send since the chat was shown; up at an earlier answer it stays put; and the box shows the caret's line, the last of a message longer than the box", async () => {
+  await useMock();
+  const out = await chrome(`${FOLLOW}
+    const LINES = 30;
+    const LONG = Array.from({ length: LINES }, (_, i) => "Take back " + (i + 1)).join("\\n");
+    // Whether the box shows the message's last line, where the caret is: its
+    // words, not the leading over and under them.
+    const caretShows = () => {
+      const box = $("input");
+      const style = pwin.getComputedStyle(box);
+      const line = parseFloat(style.lineHeight);
+      const lead = (line - parseFloat(style.fontSize)) / 2;
+      const end = parseFloat(style.paddingTop) + LINES * line;
+      return { at: [box.selectionStart, box.selectionEnd].every(n => n === LONG.length), cut: box.scrollHeight > box.clientHeight + line, shows: box.scrollTop <= end - line + lead && box.scrollTop + box.clientHeight >= end - lead };
+    };
+    const edit = () => $("queue-list").firstElementChild.querySelector("button.edit").click();
+    const queued = async text => {
+      enter(text);
+      await S.until(() => conv.queue.length === 1, 3000);
+    };
+    const res = {};
+    try {
+      await earlier();
+      enter("SLOW first");
+      await S.until(() => conv.busy && words().startsWith("word"), 10000);
+      await queued(LONG);
+      // Shown again, from Chat: at its end, following no send of the user's.
+      g.setMode("chat");
+      await S.until(() => doc.documentElement.dataset.mode === "chat", 5000);
+      g.showTask(conv);
+      await S.until(() => V.conv() === conv && !$("queue").hidden, 5000);
+      await frames(3);
+      const height = $("input").clientHeight;
+      res.end = { before: atEnd() };
+      edit();
+      await frames(3);
+      res.end.grew = $("input").clientHeight - height;
+      res.caret = caretShows();
+      res.end.after = atEnd();
+      res.end.stream = await watch(1500);
+      res.busy = conv.busy;
+      await stop();
+      // Up at an earlier answer as the user presses Edit.
+      enter("SLOW second");
+      await S.until(() => conv.busy && words().startsWith("word"), 10000);
+      await queued(LONG);
+      m.scrollTop = 0;
+      await frames(3);
+      edit();
+      await watch(1000);
+      res.up = { top: m.scrollTop, box: $("input").value === LONG };
+      return res;
+    } finally {
+      await stop();
+      A.removeTask(conv);
+      g.setMode("chat");
+    }
+  `);
+  const all = JSON.stringify(out);
+  assert.equal(out.end.before, true, all);
+  assert.ok(out.end.grew > 80, `the box grew with the message: ${all}`);
+  assert.equal(out.end.after, true, `at the chat's end, the view stays there: ${all}`);
+  assert.ok(out.end.stream.length >= 1 && out.end.stream.every(Boolean), `and follows the answer from there: ${all}`);
+  assert.equal(out.busy, true, "all of it while the answer ran");
+  assert.deepEqual(out.caret, { at: true, cut: true, shows: true }, `the caret's line shows in the box: ${all}`);
+  assert.deepEqual(out.up, { top: 0, box: true }, "scrolled up, it stays put");
+});
