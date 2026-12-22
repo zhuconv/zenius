@@ -9,12 +9,18 @@
 // can wait in a hidden agent tab without ever appearing over the user's
 // Space (I1). Showing one never moves focus.
 //
-// A pill floats over the page, except a hold pill (the `band` option: the
-// agent's hand-off, the user's Take over). While one shows, the tab's page
-// ends above it (syncBand), so nothing of the page sits under it: the user
-// holds the task to act on the page, and a click aimed at a control at the
-// page's bottom edge must reach it, never the pill's Resume agent or its
-// box (issue #14).
+// A pill floats over the page, at the bottom center. A hold pill (the
+// `movable` option: the agent's hand-off, the user's Take over) stays up
+// while the user acts on the page, which keeps its whole height, so the
+// user can drag it off whatever it covers, such as a dialog's Save (issue
+// #14). It drags from anywhere on it but its
+// controls, and arrow keys move it while one of those has the keyboard's
+// focus (watchDrag). It stays 8 px inside the content area, and comes back
+// in when that shrinks. Every hold opens at the bottom center: a move lasts
+// while that pill shows, and nothing is remembered. Only the user moves it:
+// it's chrome, which pages and the agent's input (synthesized in the page's
+// own process) never reach, and the press of a drag presses nothing,
+// wherever it starts or ends.
 //
 // Keyboard and screen readers: a pill is a group named by its text, which a
 // screen reader reads as the user Tabs to its buttons (Tab from the page,
@@ -35,6 +41,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   setInterval: "resource://gre/modules/Timer.sys.mjs",
   clearInterval: "resource://gre/modules/Timer.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
@@ -51,6 +58,16 @@ const ARM_MS = 400;
  * change of the focused button's description, every second of a countdown.
  */
 const DESC_FOCUSED_MS = 30_000;
+/** A moved pill's margin from its content area's edges. */
+const EDGE = 8;
+/** How far a press on a movable pill moves before it's a drag: one that stays put is a click. */
+const DRAG_SLOP = 3;
+/** How far an arrow key moves a movable pill whose control has the keyboard's focus; with Shift, four times that. */
+const KEY_STEP = 16;
+/** Arrow keys, as the steps they move a movable pill. */
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+/** A movable pill's controls: a press on one works as before and never starts a drag. */
+const CONTROLS = ".zenius-card-button, .zenius-card-toggle, .zenius-card-more";
 
 /**
  * A note's words: text, or text with the names of buttons in it
@@ -107,9 +124,11 @@ const DESC_FOCUSED_MS = 30_000;
  * @property {boolean} [stacked]  the buttons go under the note, not beside
  *   the title: for a long title line. A card with a note and three buttons
  *   always does, since they don't fit beside a title in the pill's width.
- * @property {boolean} [band]  while it shows, the tab's page ends above it
- *   (syncBand): the hold pills, which stay up while the user acts on the
- *   page
+ * @property {boolean|number} [movable]  the user can drag it off what it
+ *   covers, and move it with the arrow keys from its controls (watchDrag):
+ *   the hold pills, which stay up while the user acts on the page. Shown
+ *   again with another value, it's another hold's, which opens where the
+ *   layer puts it: a move lasts for one value
  */
 
 /**
@@ -129,12 +148,25 @@ const DESC_FOCUSED_MS = 30_000;
  *   the line after it is cut off (watchNote)
  * @property {ResizeObserver|null} [siteWatch]  picks where the site and the
  *   buttons go (watchSite)
+ * @property {{x: number, y: number}|null} [at]  where the user moved a
+ *   movable pill: its top left in its layer's px, as it showed then; null
+ *   while it sits where the layer puts it (place)
+ * @property {{x: number, y: number}|null} [spot]  where it shows now: `at`,
+ *   kept inside the layer as the layer is now
+ * @property {{id: number, x: number, y: number, from: {x: number, y: number}, moved: boolean}|null} [drag]
+ *   the user's press on it, which turns into a drag once it moves
+ * @property {boolean} [dragEnded]  a drag just ended: the click its release
+ *   makes presses nothing
+ * @property {boolean|number|undefined} [movableAs]  the `movable` that `at`
+ *   is for
  */
 
 /** @type {WeakMap<Element, Map<string, Shown>>} keyed by tab */
 const shown = new WeakMap();
-/** @type {WeakMap<Element, ResizeObserver>} keyed by layer: keeps its stack's band in step (watchBand) */
-const bandWatches = new WeakMap();
+/** @type {WeakMap<Element, Shown>} keyed by pill */
+const entries = new WeakMap();
+/** @type {WeakMap<Element, ResizeObserver>} keyed by layer: keeps its moved pills inside it (watchLayer) */
+const layerWatches = new WeakMap();
 /** For each pill's id, unique across windows: its buttons' description is under it. */
 let cardSeq = 0;
 
@@ -169,8 +201,8 @@ export function showNotice(tab, value, opts) {
     if (existing.key !== key) {
       existing.key = key;
       fill(existing, tab, value);
-      // A pill that took or dropped its band may keep its size.
-      syncBand(stack);
+      // One that stopped being movable goes back where the layer puts it.
+      place(existing);
     }
     return existing.el;
   }
@@ -185,7 +217,9 @@ export function showNotice(tab, value, opts) {
   el.id = `zenius-card-${++cardSeq}`;
   el.setAttribute("role", "group");
   el.dataset.value = value;
-  const entry = { el, opts, key: renderKey(opts), shownAt: Date.now(), timer: 0, focusFrom: null };
+  /** @type {Shown} */
+  const entry = { el, opts, key: renderKey(opts), shownAt: Date.now(), timer: 0, focusFrom: null, at: null, spot: null, drag: null, dragEnded: false };
+  entries.set(el, entry);
   el.addEventListener("focusin", event => {
     const from = event.relatedTarget;
     if (from && !el.contains(from)) {
@@ -205,10 +239,12 @@ export function showNotice(tab, value, opts) {
       entry.descAt = Date.now();
     }
   });
+  watchDrag(entry);
   notices.set(value, entry);
   fill(entry, tab, value);
   layer.append(el);
-  watchBand(el);
+  // A new pill under a moved one moves where the layer puts that one.
+  watchLayer(el);
   return el;
 }
 
@@ -451,7 +487,15 @@ function fill(entry, tab, value) {
   desc.style.display = "none";
   parts.push(desc);
   el.toggleAttribute("stacked", !!(opts.note || opts.after) && (buttons.length > 0 || !!opts.toggle) && (!!opts.stacked || buttons.length >= 3));
-  el.toggleAttribute("band", !!opts.band);
+  el.toggleAttribute("movable", !!opts.movable);
+  if (opts.movable !== entry.movableAs) {
+    // Another hold's pill now, or a permission hold's, which doesn't move:
+    // where the layer puts pills, with no drag under way (place).
+    entry.movableAs = opts.movable;
+    entry.at = null;
+    entry.drag = null;
+    el.removeAttribute("dragging");
+  }
   // An update keeps the user's focus on the button it was on, or on the
   // pill's first one. One on the toggle stays there: a Space that ticks it
   // shows the pill again, and the next Space must not land on a button. A
@@ -789,7 +833,7 @@ function renderKey(opts) {
     opts.after ?? "",
     !!opts.stacked,
     opts.toggle ? [opts.toggle.label, !!opts.toggle.checked, !!opts.toggle.fixed, opts.toggle.sign ?? null] : null,
-    !!opts.band,
+    opts.movable ?? false,
   ]);
 }
 
@@ -811,95 +855,217 @@ function drop(entry) {
   entry.noteWatch = null;
   entry.siteWatch?.disconnect();
   entry.siteWatch = null;
+  entry.drag = null;
   const layer = entry.el.parentElement;
-  const stack = layer?.parentElement ?? null;
-  bandWatches.get(layer)?.unobserve(entry.el);
+  layerWatches.get(layer)?.unobserve(entry.el);
   entry.el.remove();
   if (layer && !layer.children.length) {
-    bandWatches.get(layer)?.disconnect();
-    bandWatches.delete(layer);
+    layerWatches.get(layer)?.disconnect();
+    layerWatches.delete(layer);
     layer.remove();
+  } else if (layer) {
+    // A pill that went from under a moved one moves where the layer puts
+    // that one.
+    placeAll(layer);
   }
-  // The hold's end gives the page its height back.
-  syncBand(stack);
 }
 
 /**
- * Keep the band of `el`'s stack in step with its layer (syncBand): any
- * pill there that changes size, comes, or goes, and the stack's own size.
- * One watch per layer, for every pill in it: a pill under a hold pill
- * pushes it up without changing its size.
+ * Keep the moved pills of `el`'s layer where the user put them, inside the
+ * layer (placeAll): when the layer's size changes (a smaller window, a
+ * split, Zen's developer toolbar), and when any pill there comes, goes or
+ * changes size, which moves where the layer puts the others. One watch per
+ * layer, for every pill in it.
  *
  * @param {Element} el  a pill, in its layer
  */
-function watchBand(el) {
+function watchLayer(el) {
   const layer = el.parentElement;
-  const stack = layer?.parentElement;
   const win = el.ownerDocument.defaultView;
-  if (!stack || !win?.ResizeObserver) {
-    syncBand(stack ?? null);
+  if (!layer || !win?.ResizeObserver) {
     return;
   }
-  let watch = bandWatches.get(layer);
+  let watch = layerWatches.get(layer);
   if (!watch) {
-    watch = new win.ResizeObserver(() => syncBand(stack));
-    watch.observe(stack);
-    bandWatches.set(layer, watch);
+    watch = new win.ResizeObserver(() => placeAll(layer));
+    watch.observe(layer);
+    layerWatches.set(layer, watch);
   }
-  // Its first look comes before the next paint, so the pill never shows
-  // over the page's end.
+  // Its first look comes before the next paint, so a moved pill never
+  // shows out of place.
   watch.observe(el);
 }
 
-/**
- * The band a hold pill keeps (NoticeOptions.band): the tab's <browser>
- * takes a bottom margin from the top of the highest such pill in the layer
- * to the stack's end, plus the layer's padding above that pill
- * (zenius-ux.css). So the page's viewport ends 16 px above the pill, as the
- * pill ends 16 px above the content area's edge, and nothing of the page
- * sits under it, at any layout or window size. It follows the pill's real
- * height, which grows when it wraps on a narrow page or its note opens, and
- * any pill stacked under it. The layers keep the whole stack: the pill stays
- * where it was, and the agent's cursor on its page point.
- *
- * Read from layout boxes (offsetTop, clientHeight), which the pill's
- * entrance moves but never changes. A stack with no layout keeps its band
- * until it has one. A tab in another Space still has one (Zen hides other
- * tab panels only visually), so its band comes at once.
- *
- * @param {Element|null} stack  a tab's .browserStack
- */
-function syncBand(stack) {
-  if (!stack) {
-    return;
+/** @param {Element} layer */
+function placeAll(layer) {
+  for (const el of layer.children) {
+    const entry = entries.get(el);
+    if (entry?.at) {
+      place(entry);
+    }
   }
-  const layer = stack.querySelector(":scope > .zenius-card-layer");
-  const card = layer?.querySelector(":scope > .zenius-card[band]");
-  if (!card) {
-    if (stack.hasAttribute("zenius-band")) {
-      stack.removeAttribute("zenius-band");
-      stack.style.removeProperty("--zenius-band");
+}
+
+/**
+ * Show a movable pill where the user moved it (entry.at), 8 px inside its
+ * layer, the content area, at the layer's size now: the user's place stays
+ * theirs, so a window that grows again gives it back. Drawn as an offset
+ * (the `translate` property) from where the layer puts it, the bottom center
+ * above any pill under it, so the pill keeps the size and layout the layer
+ * gives it, and its entrance (a transform) runs as ever. Rounded to whole
+ * px, which keep its text sharp. With no `at`, it sits where the layer puts
+ * it. Read from layout boxes (offsetLeft, offsetWidth), which the offset and
+ * the entrance never change.
+ *
+ * @param {Shown} entry
+ */
+function place(entry) {
+  const { el } = entry;
+  const layer = el.parentElement;
+  if (!entry.at || !layer) {
+    entry.spot = null;
+    if (el.hasAttribute("moved")) {
+      el.removeAttribute("moved");
+      el.style.removeProperty("translate");
     }
     return;
   }
-  if (!stack.clientHeight || !card.getClientRects().length) {
-    return;
+  const x = Math.round(Math.max(EDGE, Math.min(entry.at.x, layer.clientWidth - el.offsetWidth - EDGE)));
+  const y = Math.round(Math.max(EDGE, Math.min(entry.at.y, layer.clientHeight - el.offsetHeight - EDGE)));
+  entry.spot = { x, y };
+  const offset = `${x - el.offsetLeft}px ${y - el.offsetTop}px`;
+  if (el.style.getPropertyValue("translate") !== offset) {
+    el.style.setProperty("translate", offset);
   }
-  const win = stack.ownerDocument.defaultView;
-  const above = parseFloat(win.getComputedStyle(layer).paddingBottom) || 0;
-  // The layer and the <browser> share the stack's one grid cell, and both
-  // end at its end: the card's distance from the layer's end is the band.
-  const band = Math.ceil(layer.clientHeight - card.offsetTop + above);
-  // Never past the page's own room (Zen 1.27's developer toolbar takes the
-  // stack's top): a bigger margin would grow the stack's row, and the
-  // layers with it, out of the content area.
-  const browser = stack.querySelector(":scope > browser");
-  const top = browser ? parseFloat(win.getComputedStyle(browser).marginTop) || 0 : 0;
-  const value = `${Math.max(0, Math.min(band, Math.floor(stack.clientHeight - top)))}px`;
-  if (stack.style.getPropertyValue("--zenius-band") !== value) {
-    stack.style.setProperty("--zenius-band", value);
+  if (!el.hasAttribute("moved")) {
+    el.setAttribute("moved", "");
   }
-  if (!stack.hasAttribute("zenius-band")) {
-    stack.setAttribute("zenius-band", "");
-  }
+}
+
+/**
+ * The user moved the pill's top left to (x, y), in its layer's px. It keeps
+ * what shows: a move past an edge stops there, and leaves nothing past it
+ * for a later move to work off.
+ *
+ * @param {Shown} entry
+ * @param {number} x
+ * @param {number} y
+ */
+function moveTo(entry, x, y) {
+  entry.at = { x, y };
+  place(entry);
+  entry.at = entry.spot;
+}
+
+/**
+ * Where the pill's top left shows now, in its layer's px.
+ *
+ * @param {Shown} entry
+ */
+function spotOf(entry) {
+  return entry.spot ?? { x: entry.el.offsetLeft, y: entry.el.offsetTop };
+}
+
+/**
+ * A movable pill (NoticeOptions.movable) drags from anywhere on it but its
+ * controls: a press there with the main button that moves 3 px is a drag,
+ * and the pill follows the pointer, held by its pointer capture, until the
+ * release. Arrow keys move it 16 px while one of its controls has the
+ * keyboard's focus (64 px with Shift), which shows nothing new: arrows do
+ * nothing else on a button or a checkbox.
+ *
+ * Only the user's own input moves it. A page's events stay in its process,
+ * and so does the agent's input, synthesized there (content/input.sys.mjs),
+ * which the core refuses anyway while the user holds the task. It takes
+ * trusted events only, as a second line: only the browser's own code makes
+ * those.
+ *
+ * A drag never presses anything, wherever it starts or ends. A press on a
+ * control starts none, so it works as before (or, released elsewhere,
+ * presses nothing, as ever). The click a drag makes, which the pointer
+ * capture sends to the pill wherever the pointer ended, is stopped before
+ * anything hears it (the click listener below says which). ARM_MS still
+ * holds for the pill's buttons and box.
+ *
+ * @param {Shown} entry
+ */
+function watchDrag(entry) {
+  const { el } = entry;
+  el.addEventListener("pointerdown", event => {
+    if (!entry.opts.movable || !event.isTrusted || event.button !== 0 || entry.drag || !el.parentElement || event.target.closest?.(CONTROLS)) {
+      return;
+    }
+    entry.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: spotOf(entry), moved: false };
+    el.setPointerCapture(event.pointerId);
+  });
+  // A press that may drag keeps Gecko's own drag and drop out: its default
+  // lets the move start a dragstart at the pill's words, which goes up
+  // through Zen's window to handlers of its own, such as the split view's
+  // for moving panes. (The keyboard's focus stays where it was either way:
+  // the pill takes none.)
+  el.addEventListener("mousedown", event => {
+    if (entry.opts.movable && event.isTrusted && event.button === 0 && !event.target.closest?.(CONTROLS)) {
+      event.preventDefault();
+    }
+  });
+  el.addEventListener("pointermove", event => {
+    const drag = entry.drag;
+    if (!drag || event.pointerId !== drag.id || !event.isTrusted) {
+      return;
+    }
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < DRAG_SLOP) {
+        return;
+      }
+      drag.moved = true;
+      el.setAttribute("dragging", "");
+    }
+    moveTo(entry, drag.from.x + dx, drag.from.y + dy);
+  });
+  const end = event => {
+    const drag = entry.drag;
+    if (!drag || event.pointerId !== drag.id) {
+      return;
+    }
+    entry.drag = null;
+    el.removeAttribute("dragging");
+    if (drag.moved) {
+      // The click comes right after the release, in the same task.
+      entry.dragEnded = true;
+      lazy.setTimeout(() => {
+        entry.dragEnded = false;
+      }, 0);
+    }
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  el.addEventListener("lostpointercapture", end);
+  // The click a drag makes presses nothing: the one its release makes, and
+  // one that comes while it's still on (its main button released while
+  // another is down: pointerup waits for the last). Under the pointer
+  // capture both go to the pill; Gecko's
+  // dom.w3c_pointer_events.dispatch_click_on_pointer_capturing_element off,
+  // they go where the pointer is, which may be the pill's Resume agent or box.
+  el.addEventListener(
+    "click",
+    event => {
+      if (entry.dragEnded || entry.drag?.moved) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    { capture: true }
+  );
+  el.addEventListener("keydown", event => {
+    const step = ARROWS[event.key];
+    if (!step || !entry.opts.movable || !event.isTrusted || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !event.target.closest?.(CONTROLS)) {
+      return;
+    }
+    event.preventDefault();
+    const by = event.shiftKey ? 4 * KEY_STEP : KEY_STEP;
+    const from = spotOf(entry);
+    moveTo(entry, from.x + step[0] * by, from.y + step[1] * by);
+  });
 }

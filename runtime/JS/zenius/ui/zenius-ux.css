@@ -14,25 +14,7 @@
  * One layer per tab beside the cursor layer, in the same grid cell of the
  * tab's .browserStack: a floating pill at the bottom center of the content
  * area. Chrome DOM, like the cursor: pages and content screenshots never
- * see it. A hold pill keeps its band instead of floating (below). */
-
-/* A hold pill's band (notices.sys.mjs, syncBand): while the pill of a
- * hand-off or a Take over shows in a tab, the tab's page ends above it, so
- * nothing of the page sits under it. Only the <browser> takes the band, as
- * its bottom margin, beside the top margin Zen 1.27's developer toolbar
- * gives every child of the stack. The layers keep the whole stack, so the
- * pill stays where it was and the agent's cursor on its page point. The band
- * shows Zen's own content background, the page's before it paints. */
-.browserStack[zenius-band] {
-  background-image: linear-gradient(var(--zen-browser-content-background, Canvas), var(--zen-browser-content-background, Canvas));
-  background-position: bottom;
-  background-size: 100% var(--zenius-band);
-  background-repeat: no-repeat;
-
-  & > browser {
-    margin-bottom: var(--zenius-band);
-  }
-}
+ * see it. A hold pill can be dragged off what it covers (below). */
 
 .zenius-card-layer {
   grid-area: 1 / 1;
@@ -628,6 +610,31 @@
   & > input:focus-visible {
     outline: 2px solid var(--zenius-agent-color);
     outline-offset: 1px;
+  }
+}
+
+/* A hold pill the user can drag (notices.sys.mjs, the `movable` option: the
+ * hand-off's and the Take over's): the pointer turns into a hand over it,
+ * but over its controls, which a press works as before. Its look stays
+ * the pill's. Moved, it draws above the layer's other pills, from its spot
+ * (the `translate` it gets). */
+.zenius-card[movable] {
+  cursor: grab;
+  /* A touch or a pen drags it too, rather than scroll or zoom. */
+  touch-action: none;
+
+  & :is(.zenius-card-button, .zenius-card-toggle, .zenius-card-more) {
+    cursor: default;
+  }
+
+  &[moved] {
+    position: relative;
+    z-index: 1;
+  }
+
+  &[dragging],
+  &[dragging] * {
+    cursor: grabbing;
   }
 }
 

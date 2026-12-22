@@ -992,6 +992,10 @@ class UiController {
         // The last line the hold card showed (afterResume), so a wait that
         // comes or goes redraws the card only when that changes.
         afterShown: null,
+        // The task's holds so far, one more at each (#onOwnership): each
+        // one's pill opens at the bottom center, wherever the user moved the
+        // last (the notices' `movable`, which this keys).
+        holds: 0,
       };
       this.#spaces.set(id, ui);
     }
@@ -1744,6 +1748,9 @@ class UiController {
       removeNotice(ui.noticeTab, CONTROL_NOTICE);
     }
     ui.noticeTab = tab;
+    // A new hold, or one that changed hands, such as the user's Take over
+    // during a page's prompt: its pill opens at the bottom center.
+    ui.holds++;
     if (source === "agent" || source === "permission") {
       this.#needsUser(rec, source);
     }
@@ -1827,12 +1834,13 @@ class UiController {
     const named = text => text && labelParts(text, ["Resume agent"]);
     showNotice(tab, CONTROL_NOTICE, {
       ...card,
-      // The page ends above the pill while the user holds the task, so a
-      // control at the page's bottom edge (a dialog's Save) never sits under
-      // it, and a click aimed there can't press Resume agent or tick the box
-      // (issue #14). A permission's pill, which the user's answer to the
-      // browser's own prompt ends, floats as before.
-      band: true,
+      // The page keeps its whole height while the user holds the task, and
+      // the user drags the pill off a control it covers at the page's
+      // bottom edge, such as a dialog's Save (issue #14). Keyed by the hold:
+      // a move lasts for this one, and the next opens at the bottom center.
+      // A permission's pill, which the user's answer to the browser's own
+      // prompt ends, stays where it is.
+      movable: ui.holds,
       ...(after && source === "user" ? { detail: CANT_ACT_DETAIL } : {}),
       note: lead ? namingButtons(named(lead)) : lines.join(" ") || undefined,
       more: (lead && lines.join(" ")) || undefined,

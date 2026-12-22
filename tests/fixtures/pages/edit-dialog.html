@@ -1,14 +1,16 @@
 <!doctype html>
 <!-- An app's "Edit item" dialog whose Save sits at the page's bottom edge,
-     for the hold pill's band (tests/ux/holdband.test.mjs, issue #14). The
-     test sets the layout in place with <html data-layout>:
+     which the hold pill covers until the user drags it off
+     (tests/ux/holddrag.test.mjs, issue #14). The test sets the layout in
+     place with <html data-layout>:
      - "modal": a tall modal from 40 px below the viewport's top to 24 px
        above its bottom, its footer pinned, Save at the footer's right end;
      - "bar": an action bar fixed to the viewport's bottom edge, 64 px high,
        Save exactly centered, Cancel to its left.
      Synthetic data only. Each submit counts a save in the page
-     (html[data-saves], and data-last-save says which button sent it), and
-     the presses that reach the page are in html[data-pressed]. -->
+     (html[data-saves], and data-last-save says which button sent it), the
+     presses that reach the page are in html[data-pressed], and every
+     mousedown, mouseup and click it hears, by target, in html[data-heard]. -->
 <html lang="en" data-layout="modal" data-saves="0">
 <head>
 <meta charset="utf-8">
@@ -69,11 +71,19 @@
     root.dataset.saves = String(saves);
     root.dataset.lastSave = JSON.stringify({ value: field.value, submitter: event.submitter ? event.submitter.id : null, trusted: event.isTrusted });
   });
+  const nameOf = target => (target && (target.id || target.localName)) || "?";
   let pressed = [];
   document.addEventListener("mousedown", event => {
-    pressed = [...pressed, (event.target && event.target.id) || (event.target && event.target.localName) || "?"].slice(-6);
+    pressed = [...pressed, nameOf(event.target)].slice(-6);
     root.dataset.pressed = JSON.stringify(pressed);
   }, true);
+  let heard = [];
+  for (const type of ["mousedown", "mouseup", "click"]) {
+    document.addEventListener(type, event => {
+      heard = [...heard, type + ":" + nameOf(event.target)];
+      root.dataset.heard = JSON.stringify(heard);
+    }, true);
+  }
 </script>
 </body>
 </html>

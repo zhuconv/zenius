@@ -2300,13 +2300,16 @@ deadline += await ctx.gate();
   about:) names none. The pill's label and the hand-off's announcement say
   "on <site>"; a move to another site isn't announced again, since the
   page's own load speaks.
-- **The band.** While the pill of a hand-off or a Take over shows (not a
-  permission hold's, which the user's answer to the browser's own prompt
-  ends), the page's viewport ends 16 px above it (the notices' `band`,
-  below). So a control at the page's bottom edge, such as a dialog's Save,
-  never sits under the pill, and a click aimed at it can't press Resume
-  agent or tick the box (issue #14). The page resizes when the hold starts
-  and when it ends.
+- **Dragging it.** The pill of a hand-off or a Take over (not a permission
+  hold's, which the user's answer to the browser's own prompt ends) floats
+  over the page, which keeps its whole height, and the user drags it off
+  whatever it covers, such as a dialog's Save (issue #14). It drags from
+  anywhere on it but its buttons, its box and its '?', and the pointer is
+  a hand there; arrow keys move it while its Resume agent or its box has
+  the keyboard's focus (the notices' `movable`, below). It keeps the
+  pill's size, layout and words. Every hold opens at the bottom center, as
+  `movable` is keyed by the hold (`#onOwnership` counts them): a move
+  lasts for that hold, and nothing is remembered.
 - **The Resume line.** Resume agent clears password, card and code fields
   (the input layer's hand-back guard) and reloads a page where one was typed and
   not sent. So once the user types one in the task's pages (the input layer's
@@ -2654,7 +2657,7 @@ deadline += await ctx.gate();
   also re-checks Spaces on Zen's `ZenWorkspacesUIUpdate`.
 
 **Notice pills.** `ui/notices.sys.mjs`: `showNotice(tab, value, {title,
-detail, until, tone, note, more, after, buttons, stacked, band})`,
+detail, until, tone, note, more, after, buttons, stacked, movable})`,
 `removeNotice`, `noticeText`. A button is `{label, onClick(event), primary,
 stays, icon}`; `icon: "close"` draws a ✕ whose name stays its label
 ("Dismiss"), and `onClick` gets the click, for an action only the user's
@@ -2662,18 +2665,42 @@ own click may take.
 - One compact line in a chrome layer over the tab's browser, like the
   cursor: never in page DOM or content screenshots, shown only with its tab
   (I1). Bottom center.
-- A pill with `band` (the hold pills) doesn't float over the page: while it
-  shows, the tab's `<browser>` takes a bottom margin from the pill's top to
-  the stack's end, plus the layer's 16 px padding (`syncBand`). So the
-  page's viewport ends 16 px above the pill, at any layout or size.
-  - A ResizeObserver on the layer's pills and the stack keeps it in step:
-    the pill's real height (a narrow page's wrap, its note opened) and any
-    pill stacked under it. It's read from layout boxes, which the pill's
-    entrance moves but never changes, and it goes when the pill does.
-  - Only the `<browser>` moves, beside the top margin Zen 1.27's developer
-    toolbar gives every child of the stack. The layers keep the whole
-    stack, so the pill stays where it was and the agent's cursor on its
-    page point. The band shows Zen's content background.
+- A pill with `movable` (the hold pills) is one the user can move
+  (`watchDrag`), and only the user. A page's events, and the agent's
+  input, synthesized in the page's own process (`content/input.sys.mjs`),
+  never reach it, and the core refuses the agent's actions while the user
+  holds the task. As a second line it takes only trusted events, which
+  only the browser's own code makes. (So a test can't stand in for a
+  script with chrome's events: whatever chrome dispatches is trusted.
+  `tests/ux/holddrag.test.mjs` runs the page's own script instead.)
+  - A press with the main button anywhere on it but a control (a button,
+    the box with its label, the '?') that moves 3 px is a drag. The pill
+    follows the pointer under its pointer capture until the release, with
+    `cursor: grab` over it and `grabbing` while it moves. The press leaves
+    the keyboard's focus where it was, such as in the page's field (the
+    pill takes none), and starts no drag and drop of Gecko's own: its
+    dragstart would go up through Zen's window, where the split view's
+    handler for moving panes hears it.
+  - A drag presses nothing, wherever it starts or ends. A press on a
+    control starts none. The pill's capture phase stops the click a drag
+    makes: the one its release makes, and one that comes while the drag
+    is still on (its main button released while another is down). Under
+    the pointer capture both go to the pill, wherever the pointer ended.
+    ARM_MS still holds for its buttons and box.
+  - Arrow keys move it 16 px (64 px with Shift) while one of its controls
+    has the keyboard's focus. Nothing on screen shows it, and arrows do
+    nothing else on a button or a checkbox.
+  - It stays 8 px inside its layer: the content area, below Zen 1.27's
+    developer toolbar, and one pane of a split. Its place (`at`, the top
+    left in the layer's px, as it showed after the user's last move) is
+    drawn as a `translate` from where the layer puts it, so it keeps the
+    size and layout the layer gives it. A ResizeObserver on the layer and
+    its pills (`watchLayer`) draws it again when the layer shrinks, which
+    brings it back inside, or grows, which gives the user's place back,
+    and when a pill under it comes, goes or changes size.
+  - Shown again with another `movable` value (another hold's), it opens
+    where the layer puts it. A pill moved to another window's copy of its
+    tab opens there anew.
 - `detail` may hold `{s}`, the whole seconds left until `until`.
 - Buttons act on the first click, also right after the window gains focus.
   Clicks in the first 400 ms after a pill appears are ignored, so a double

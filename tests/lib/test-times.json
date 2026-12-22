@@ -113,7 +113,7 @@
     "tests/ux/dialogs.test.mjs": 3.1,
     "tests/ux/feedback.test.mjs": 35.4,
     "tests/ux/handoff.test.mjs": 40.7,
-    "tests/ux/holdband.test.mjs": 27.5,
+    "tests/ux/holddrag.test.mjs": 50.0,
     "tests/ux/iconpaths.test.mjs": 0.1,
     "tests/ux/keptcode.test.mjs": 27.3,
     "tests/ux/layouts.test.mjs": 58.6,
