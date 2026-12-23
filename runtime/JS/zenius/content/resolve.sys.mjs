@@ -730,8 +730,8 @@ export function notFoundError(target) {
   return new ZenError("ZEN_SELECTOR_NOT_FOUND", `${subjectOf(target)} matched 0 elements`, { matches: 0, transient: true });
 }
 
-/** `blockerData`: the blocker's own, such as a covered point's cover, position and end. */
-export function noneActionableError(target, total, blocker, blockerData) {
+/** `blockerData`: the blocker's own, such as a covered point's cover, position and end. A look (`level` "shown") wants no input, only something to see. */
+export function noneActionableError(target, total, blocker, blockerData, level) {
   const data = { matches: total, ...blockerData, transient: true };
   const reason = blockerData?.reason ?? (blocker ? reasonOf(blocker) : undefined);
   if (reason) {
@@ -739,7 +739,7 @@ export function noneActionableError(target, total, blocker, blockerData) {
   }
   return new ZenError(
     "ZEN_NOT_ACTIONABLE",
-    `${subjectOf(target)} matched ${total} elements, but none can receive input${blocker ? `; ${blocker}` : ""}`,
+    `${subjectOf(target)} matched ${total} elements, but none ${level === "shown" ? "shows" : "can receive input"}${blocker ? `; ${blocker}` : ""}`,
     data
   );
 }
@@ -866,7 +866,7 @@ export function decide(target, list, level) {
   }
   if (act === 0) {
     const blocked = list.find(s => s.blocker);
-    throw noneActionableError(target, total, blocked?.blocker ?? null, blocked?.blockerData);
+    throw noneActionableError(target, total, blocked?.blocker ?? null, blocked?.blockerData, level);
   }
   throw ambiguityError(target, total, mergeDiagnostics(hits.map(h => h.diag)));
 }
@@ -880,5 +880,5 @@ export function pickIn(doc, target, level, spot) {
   if (!s.count) {
     throw new ZenError("ZEN_SELECTOR_NOT_FOUND", `Element not found: ${target.raw}`, { matches: 0, transient: true });
   }
-  throw noneActionableError(target, s.count, s.blocker, s.blockerData);
+  throw noneActionableError(target, s.count, s.blocker, s.blockerData, level);
 }

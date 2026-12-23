@@ -35,6 +35,7 @@ Each call's timeout option sets its own.
 ## The MCP tools
 
 - read_page returns at most 60,000 characters: read a part with root: ref=N.
+- look_at_page's image has at most 1,568 px on its longer side, and never more pixels than the page itself, so a long page comes out small: look at its parts with rect.
 - evaluate returns at most 20,000 characters.
 - open names the task in at most 80 characters. The user reads the name in their task lists: give it two to four words in their language.
 - wait: 10 s unless its seconds says otherwise, at most 50 s. With user: true, 50 s, at most 600 s.

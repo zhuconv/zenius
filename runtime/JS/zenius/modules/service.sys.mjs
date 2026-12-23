@@ -5101,8 +5101,8 @@ export const ZeniusService = new Service();
 /**
  * page.* methods after which their Page becomes its space's current one (the
  * tab the user lands on), as Ego Lite's page model activates the target for
- * them: evaluate, snapshot and screenshot, page-side waits, navigation, and
- * every action. Metadata reads (url, title, info), waitForURL, waitForEvent,
+ * them: evaluate, snapshot, screenshot and look, page-side waits, navigation,
+ * and every action. Metadata reads (url, title, info), waitForURL, waitForEvent,
  * events and dialog handling leave the current Page alone, as in Ego. A new
  * action method belongs here.
  */
@@ -5112,6 +5112,7 @@ const ACTIVATING_PAGE_METHODS = new Set([
   "page.evaluate",
   "page.snapshot",
   "page.screenshot",
+  "page.look",
   "page.fetch",
   "page.cdp",
   "page.waitForFunction",

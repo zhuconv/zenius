@@ -22,7 +22,7 @@ const NO_PAGE_CODE = [
   // The core's evidence: page.flag marks the page's document and runs none of its code.
   "page.flag",
   "events.subscribe", "page.events", "page.waitForEvent",
-  "page.url", "page.title", "page.info", "page.snapshot", "page.screenshot", "page.waitForSelector", "page.waitForURL", "page.waitForLoadState",
+  "page.url", "page.title", "page.info", "page.snapshot", "page.screenshot", "page.look", "page.waitForSelector", "page.waitForURL", "page.waitForLoadState",
   "page.fetch", "page.acceptDialog", "page.dismissDialog",
   "download.cancel", "download.delete", "download.failure", "download.path", "download.read", "download.saveAs",
   "page.click", "page.dblclick", "page.hover", "page.focus", "page.fill", "page.press", "page.selectOption", "page.dragAndDrop",

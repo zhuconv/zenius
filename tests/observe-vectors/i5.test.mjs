@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { LIMITS } from "../fixtures/look-page.mjs";
 import { setup } from "../observe/lib.mjs";
 import { startHttpsFixture } from "../input/https-fixture.mjs";
 
@@ -19,20 +20,26 @@ after(() => env.close());
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/** page.screenshot's switch for painting over add-on frames (off: the shot is refused). */
+/** page.screenshot's and page.look's switch for painting over add-on frames (off: the shot is refused). */
 const setPaintOver = on =>
   env.chrome(`ChromeUtils.importESModule("chrome://userscripts/content/zenius/methods/observe.sys.mjs").setAddonPaintOver(arg); return true;`, on);
 
-/** page.screenshot's refusal of a page with an add-on's frame, with the switch off. */
+/** page.screenshot's refusal of a page with an add-on's frame, with the switch off, and page.look's, the same. */
 async function assertAddonShotRefused(page, what, host) {
-  const e = await page.call("page.screenshot").then(
-    () => null,
-    err => err
-  );
-  assert.equal(e?.code, "ZEN_PAGE_NOT_WEB_CONTENT", `${what}: ${e?.message ?? "the shot was taken"}`);
-  assert.match(e.message, /page\.screenshot refused: an add-on's frame is in this page \(p1\)\. A screenshot would paint it.* page\.snapshot still works/, what);
-  assert.ok(!e.message.includes(host), e.message);
-  assert.deepEqual(e.data, { method: "page.screenshot", page: "p1", frame: true }, what);
+  for (const [method, params] of [
+    ["page.screenshot", {}],
+    ["page.look", { limits: LIMITS }],
+  ]) {
+    const e = await page.call(method, params).then(
+      () => null,
+      err => err
+    );
+    assert.equal(e?.code, "ZEN_PAGE_NOT_WEB_CONTENT", `${what}: ${e?.message ?? `${method} took the shot`}`);
+    assert.match(e.message, / refused: an add-on's frame is in this page \(p1\)\. A screenshot would paint it.* page\.snapshot still works/, what);
+    assert.ok(e.message.includes(`${method} refused:`), e.message);
+    assert.ok(!e.message.includes(host), e.message);
+    assert.deepEqual(e.data, { method, page: "p1", frame: true }, what);
+  }
 }
 
 /**
@@ -43,7 +50,7 @@ async function assertAddonShotRefused(page, what, host) {
 const colors = shot =>
   env.chrome(
     `const img = new win.Image();
-     img.src = "data:image/png;base64," + arg;
+     img.src = "data:" + arg.mimeType + ";base64," + arg.base64;
      await img.decode();
      const c = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
      c.width = img.naturalWidth;
@@ -58,7 +65,7 @@ const colors = shot =>
        else if (d[i] > 200 && d[i + 1] < 40 && d[i + 2] < 40) red++;
      }
      return { green, gray, red, width: c.width, height: c.height };`,
-    shot.base64
+    { base64: shot.base64, mimeType: shot.mimeType }
   );
 
 /** The page's document as the parent sees it, and how its history entry was triggered. */
@@ -220,6 +227,7 @@ const DOCUMENT_METHODS = [
   ["page.waitForSelector", { target: "body", options: { timeout: 1000 } }],
   ["page.snapshot", {}],
   ["page.screenshot", {}],
+  ["page.look", { limits: LIMITS }],
   ["page.title", {}],
   ["page.fetch", { url: "/" }],
   ["page.click", { target: "body" }],
@@ -637,12 +645,17 @@ test("an add-on's frame in a web page: a screenshot is refused while it's there,
       try {
         for (const how of ["shown", "hidden", "shown again"]) {
           await page.evaluate(`document.getElementById("menu").style.display = ${JSON.stringify(how === "hidden" ? "none" : "")}`);
-          const shot = await page.call("page.screenshot");
-          const seen = await colors(shot);
-          assert.equal(seen.green, 0, `${how}: the add-on frame's pixels showed`);
-          assert.ok(seen.red > 0, `${how}: the page's own pixels went too`);
-          assert.equal(shot.covered, how === "hidden" ? undefined : 1, how);
-          assert.ok(how === "hidden" ? seen.gray === 0 : seen.gray > 0, `${how}: ${seen.gray} gray pixels`);
+          for (const [method, params] of [
+            ["page.screenshot", {}],
+            ["page.look", { limits: LIMITS }],
+          ]) {
+            const shot = await page.call(method, params);
+            const seen = await colors(shot);
+            assert.equal(seen.green, 0, `${method}, ${how}: the add-on frame's pixels showed`);
+            assert.ok(seen.red > 0, `${method}, ${how}: the page's own pixels went too`);
+            assert.equal(shot.covered, how === "hidden" ? undefined : 1, `${method}, ${how}`);
+            assert.ok(how === "hidden" ? seen.gray === 0 : seen.gray > 0, `${method}, ${how}: ${seen.gray} gray pixels`);
+          }
         }
       } finally {
         await setPaintOver(false);
@@ -750,15 +763,21 @@ test("painting over an add-on's frame (switched off) covers it wherever it paint
       await setPaintOver(true);
 
       const check = async (what, options, { red = true } = {}) => {
-        const shot = await page.call("page.screenshot", options ? { options } : {});
-        const seen = await colors(shot);
-        assert.equal(seen.green, 0, `${what}: ${seen.green} of the add-on frames' pixels showed`);
-        assert.ok(seen.gray > 0, `${what}: nothing was painted over`);
-        assert.equal(shot.covered, 2, what);
-        if (red) {
-          assert.ok(seen.red > 0, `${what}: the page's own pixels went too`);
+        // The agent's look at the same area, by the same code.
+        const area = options?.clip ? { rect: options.clip } : options?.fullPage ? { full: true } : {};
+        for (const [method, params] of [
+          ["page.screenshot", options ? { options } : {}],
+          ["page.look", { ...area, limits: LIMITS }],
+        ]) {
+          const shot = await page.call(method, params);
+          const seen = await colors(shot);
+          assert.equal(seen.green, 0, `${what}, ${method}: ${seen.green} of the add-on frames' pixels showed`);
+          assert.ok(seen.gray > 0, `${what}, ${method}: nothing was painted over`);
+          assert.equal(shot.covered, 2, `${what}, ${method}`);
+          if (red) {
+            assert.ok(seen.red > 0, `${what}, ${method}: the page's own pixels went too`);
+          }
         }
-        return seen;
       };
       await check("the viewport");
       await check("the full page", { fullPage: true });
@@ -769,6 +788,10 @@ test("painting over an add-on's frame (switched off) covers it wherever it paint
       await page.evaluate("scrollTo(0, 120)");
       await check("the scrolled viewport", undefined, { red: false });
       await check("the scrolled full page", { fullPage: true });
+      // So long that Gecko can't paint a look at it small enough: painted
+      // over, then shrunk.
+      await page.evaluate(`document.querySelector("body > div + div").style.height = "40000px"`);
+      await check("a full page over 31,360 px tall", { fullPage: true });
 
       // A page that keeps moving the frame can leave it uncovered: the
       // three reads of where it sits can agree while the paint caught it

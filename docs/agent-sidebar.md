@@ -508,6 +508,12 @@ tests in the same commit.
   stays failed, and one its harness never ended reads neither running nor
   waiting. A tasks file from 0.1.8 or earlier kept the Stop on the task
   alone; as it loads, its last turn's steps take it.
+  - An image in a result, which `look_at_page` returns ("Look at the page",
+    "Look at "Search"", "Look at part of the page", "Look at the whole
+    page"), is for the agent alone. The step takes the result's text and
+    nothing else (`resultText`), so no image shows in the chat, is saved
+    with it or reaches the phone. Nor does the JSON that codex-acp puts in
+    place of a result that's too large, cut in the middle.
   - Claude Code's own words for a call it ended or moved are never a step's
     text (`harnessWords`; Claude Code 2.1.332's texts, and
     claude-agent-acp's `nonExecutionKind` `interrupted` or `cancelled`). The
@@ -1235,6 +1241,13 @@ token and shows no row.
     (`<profile>/agent-sidebar-gemini`), which resuming a session needs. A
     Gemini chat's folder, with the PDFs zenius wrote there, goes with the
     chat.
+  - What an agent sees of a page is in those transcripts: its text, and, for
+    Claude Code and Codex, an image from `look_at_page`, which goes to their
+    model. Claude Code also saves a copy of the image in its session's
+    `tool-results` folder. Gemini has seen only very small images: in a test
+    with agy 1.5.25, a larger one reached its model as the path of a file
+    agy saved, and the sidebar refused to let it read that file. zenius
+    itself writes no file of an image.
   - A file of another version is left unread, and the next save writes
     over it, as with the tasks file.
   - An earlier chat is a saved one no tab shows, which the empty Chat view

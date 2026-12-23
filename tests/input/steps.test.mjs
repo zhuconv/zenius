@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
+import { LIMITS } from "../fixtures/look-page.mjs";
 import { openHarness } from "./harness.mjs";
 
 let h;
@@ -189,6 +190,47 @@ test("a name from the page is one line, without invisible or control characters,
   assert.equal(Array.from(name).length, 60, "the name is capped at 60 characters");
 });
 
+test("an agent's look at its page is a step in words of its own for each area: an element by the name the page gives it, else by what it is; a look that failed keeps its line, with the error's code", async () => {
+  const { page, space } = await formTask("input steps looks");
+  await h.asUser(
+    page,
+    `document.body.insertAdjacentHTML("beforeend", '<img id="photo" width="60" height="40"><canvas id="chart" width="60" height="40"></canvas>' +
+       '<p id="gone" hidden>Closed</p><div id="list" style="width: 90px; height: 40px; overflow: auto"><p style="height: 400px">First</p><button id="last">Load more</button></div>');
+     return true;`
+  );
+  const looks = [
+    [{}, "Look at the page", "ok"],
+    [{ target: "#signin" }, 'Look at "Sign in"', "ok"],
+    [{ target: "#email" }, 'Look at "Email"', "ok"],
+    [{ target: "#forged" }, `Look at "Pay' · Needs you evil ${"x".repeat(37)}…"`, "ok"],
+    // No name: never a field's value nor an editable area's text.
+    [{ target: "#notes" }, "Look at a field", "ok"],
+    [{ target: "#draft" }, "Look at an editable area", "ok"],
+    [{ target: "#photo" }, "Look at an image", "ok"],
+    [{ target: "#chart" }, "Look at an element", "ok"],
+    [{ rect: { x: 0, y: 0, width: 50, height: 50 } }, "Look at part of the page", "ok"],
+    [{ full: true }, "Look at the whole page", "ok"],
+    // Nothing there: as the agent's own words name it, if they do.
+    [{ target: "text=Nowhere to be found" }, 'Look at "Nowhere to be found"', "ZEN_SELECTOR_NOT_FOUND"],
+    [{ target: "#nowhere" }, "Look at an element", "ZEN_SELECTOR_NOT_FOUND"],
+    // Hidden, and scrolled out of what holds it.
+    [{ target: "#gone" }, "Look at an element", "ZEN_NOT_ACTIONABLE"],
+    [{ target: "#last" }, 'Look at "Load more"', "ZEN_NOT_ACTIONABLE"],
+    [{ rect: { x: 90000, y: 0, width: 50, height: 50 } }, "Look at part of the page", "ZEN_INVALID_ARGUMENT"],
+  ];
+  for (const [area, , outcome] of looks) {
+    const got = await h.call("page.look", { space, page: page.label, limits: LIMITS, ...area }).then(
+      () => "ok",
+      e => e.code
+    );
+    assert.equal(got, outcome, JSON.stringify(area));
+  }
+  assert.deepEqual(
+    (await stepsOf(space)).slice(-looks.length).map(s => [s.method, s.text, s.outcome, s.page]),
+    looks.map(([, text, outcome]) => ["page.look", text, outcome, page.label])
+  );
+});
+
 test("a file chooser's answer is a step of its page's task, though the call names only the chooser; no file name shows", async () => {
   const { page, space } = await formTask("input steps chooser");
   const waiting = page.waitForFileChooser({ timeout: 5000 });
@@ -297,6 +339,10 @@ test("describeCall: origins only, keys only when they're no text, and what no ta
     ["page.mouse", { action: "click", x: 1, y: 2 }, undefined, "Click on the page"],
     ["page.mouse", { action: "wheel", dx: 0, dy: 100 }, undefined, "Scroll the page"],
     ["page.mouse", { action: "move", x: 1, y: 2 }, undefined, "Move the pointer"],
+    ["page.look", { limits: {} }, undefined, "Look at the page"],
+    ["page.look", { target: "ref=4", limits: {} }, "Search", 'Look at "Search"'],
+    ["page.look", { rect: { x: 0, y: 0, width: 5, height: 5 }, limits: {} }, undefined, "Look at part of the page"],
+    ["page.look", { full: true, limits: {} }, undefined, "Look at the whole page"],
     ["page.snapshot", { options: { scope: "full_page" } }, undefined, "Read the whole page"],
     ["page.snapshot", { options: { scope: "subtree", root: "@3" } }, undefined, "Read part of the page"],
     ["page.waitForEvent", { event: "popup" }, undefined, "Wait for a new tab"],

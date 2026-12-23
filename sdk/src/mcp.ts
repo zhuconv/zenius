@@ -25,9 +25,17 @@ import { workingDir } from "./files.ts";
 import { cleanLine, composeFacts, declinedText, MAX_LINE, outcomeText, showReport, type Shown } from "./feedback.ts";
 import { taskSpace, startTaskSpace, clientLabel, listTaskSpaces, sidebarTask } from "./globals.ts";
 import { instanceName, socketPath } from "./instance.ts";
+import { REQUEST } from "./internal.ts";
 import {
   CALL_MARGIN_S,
   CALL_MIN_S,
+  LOOK_JPEG_QUALITIES,
+  LOOK_MAX_BYTES,
+  LOOK_MAX_EDGE,
+  LOOK_MAX_TOKENS,
+  LOOK_READABLE_K,
+  LOOK_SHRINK,
+  LOOK_TOKEN_PX,
   MAX_RESULT_CHARS,
   MAX_SNAPSHOT_CHARS,
   REPORT_CALL_S,
@@ -45,7 +53,7 @@ import {
 } from "./limits.ts";
 import { armScripts, runScriptCall, strayError, type ScriptHost, type ScriptOutcome } from "./mcp-script.ts";
 import { fs, os, underLauncher } from "./node.ts";
-import type { Page, PageActionReceipt } from "./page.ts";
+import { UNSPECIFIED_LIMIT_MS, type Page, type PageActionReceipt } from "./page.ts";
 import { Round, setRound } from "./round.ts";
 import { RpcClient, withSignal } from "./rpc.ts";
 import { formatScriptError, scriptFrames } from "./script-errors.ts";
@@ -63,14 +71,20 @@ export function reportWaitS(asked: number | undefined, spentMs: number, callS: n
 }
 
 type Json = Record<string, unknown>;
-type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+type TextBlock = { type: "text"; text: string };
+/** One block of a result, as MCP has it: text, or an image a client shows its model, the file's bytes in base64. */
+type Block = TextBlock | { type: "image"; data: string; mimeType: string };
+type ToolResult = { content: [TextBlock, ...Block[]]; isError?: boolean };
 /**
  * What a tool's run gives back: its text, or the text with a step that what
- * the call learned made truer. A script's also carries `isError`, since it
- * fails with its output, and `server`: the server's own lines, which go in
- * a content block of their own, where the script's output can't reach.
+ * the call learned made truer, and `blocks`: what follows the text, images
+ * and texts in the order the client gets them. A script's also carries
+ * `isError`, since it fails with its output, and `server`: the server's own
+ * lines, which go in a content block of their own, where the script's
+ * output can't reach.
  */
-type ToolOutcome = string | { step: string; text: string; isError?: boolean; server?: string[] };
+type Outcome = { step: string; text: string; blocks?: Block[]; isError?: boolean; server?: string[] };
+type ToolOutcome = string | Outcome;
 type Tool = {
   name: string;
   title: string;
@@ -192,6 +206,16 @@ function secretByName(...names: unknown[]): string | undefined {
 
 const REF = /^\s*(?:ref=|@)(\d+)\s*$/;
 
+/** What look_at_page's image keeps to, as page.look takes it (limits.ts says where each comes from). */
+const LOOK_LIMITS = {
+  edge: LOOK_MAX_EDGE,
+  tokens: LOOK_MAX_TOKENS,
+  square: LOOK_TOKEN_PX,
+  bytes: LOOK_MAX_BYTES,
+  qualities: LOOK_JPEG_QUALITIES,
+  shrink: LOOK_SHRINK,
+};
+
 /**
  * Whether a filled field keeps its text out of the snapshot, as a password
  * field does (or one that was, or one masked with -webkit-text-security):
@@ -234,6 +258,92 @@ function pointArg(args: Json, name: string): { x: number; y: number } | undefine
     throw new CallError(`${name} must be {x, y}: CSS pixels from the element's top left`);
   }
   return { x: p.x as number, y: p.y as number };
+}
+
+/** look_at_page's areas and the page. agy adds a summary of its own to a call's arguments (toolSummary). */
+const LOOK_ARGS = new Set(["element", "target", "rect", "full", "page", "toolSummary"]);
+const LOOK_AREAS =
+  "an element (element and target), a part of the page (rect: {x, y, width, height}) or the whole page (full: true); with none of them, it's what's in view";
+
+/** What look_at_page looks at, as page.look takes it: one area, or none for what's in view. */
+function lookArea(args: Json): { target?: string; rect?: Json; full?: true } {
+  const other = Object.keys(args).find((name) => !LOOK_ARGS.has(name));
+  if (other !== undefined) throw new CallError(`look_at_page takes no ${quoted(other)}: give ${LOOK_AREAS}`);
+  const element = str(args, "element", false);
+  const target = str(args, "target", false);
+  const rect = args.rect ?? undefined;
+  const full = args.full ?? false;
+  if (typeof full !== "boolean") throw new CallError("full must be true or false");
+  if (rect !== undefined) {
+    const { x, y, width, height } = rect as Json;
+    const numbers = [x, y, width, height].every((n) => typeof n === "number" && Number.isFinite(n));
+    if (!numbers || Object.keys(rect).length !== 4 || !((width as number) > 0 && (height as number) > 0)) {
+      throw new CallError("rect must be {x, y, width, height}: CSS pixels from the page's top left, with a width and a height above 0");
+    }
+  }
+  if ((element ?? target) !== undefined && !(element && target)) {
+    // Agents have named what a rect shows with element: their next call should drop it, not look for a target.
+    const alone = rect === undefined && !full ? "" : "; to look at a part of the page or the whole of it, give neither, only rect or full";
+    throw new CallError(`to look at an element, give both element, what the user reads, and target, its ref or a selector${alone}`);
+  }
+  if ([target !== undefined, rect !== undefined, full].filter(Boolean).length > 1) {
+    throw new CallError(`look at one thing at a time: ${LOOK_AREAS}`);
+  }
+  return { ...(target ? { target } : {}), ...(rect === undefined ? {} : { rect: rect as Json }), ...(full ? { full } : {}) };
+}
+
+/** What page.look returns: the image, and where on the page it is, in CSS pixels (docs/PROTOCOL.md). */
+type Look = {
+  mimeType: string;
+  base64: string;
+  width: number;
+  height: number;
+  k: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  sx: number;
+  sy: number;
+  element?: { w: number; h: number; x: number; y: number };
+  covered?: number;
+};
+
+/** A CSS length as a result says it, whole: what a click needs. */
+const px = (n: number) => String(Math.round(n));
+/** A point's `name` (x or y) of an image of `k` CSS pixels per pixel, as the page's length `from` further: "1.25*x + 40". */
+function mapped(name: string, k: number, from: number): string {
+  // A part of a pixel comes from the paint's rounding.
+  const offset = Math.abs(from) < 1 ? 0 : Math.round(from);
+  return `${k === 1 ? name : `${k}*${name}`}${offset ? ` ${offset < 0 ? "-" : "+"} ${Math.abs(offset)}` : ""}`;
+}
+
+/**
+ * What look_at_page says of its image: the area, by what the call asked for,
+ * its size, and how a point of it maps back to the page.
+ */
+function lookLines(look: Look, area: { target?: string; rect?: Json; full?: true }): string[] {
+  // Four decimals keep the far edge of the image within a tenth of a pixel.
+  const k = Number(look.k.toFixed(4));
+  const { element } = look;
+  const what = area.target ? "the element" : area.rect ? "that part" : area.full ? "the whole page" : "what's in view";
+  const x = (from: number) => mapped("x", k, from);
+  const y = (from: number) => mapped("y", k, from);
+  const lines = [
+    `The image shows ${what}: ${px(look.w)} x ${px(look.h)} CSS px from (${px(look.x)}, ${px(look.y)}) of the page, which is scrolled to (${px(look.sx)}, ${px(look.sy)}).`,
+    `It's ${look.width} x ${look.height} px: 1 image px = ${k} CSS px.`,
+  ];
+  if (element && (element.w - look.w > 1 || element.h - look.h > 1)) {
+    lines.push(`Only a part of the element's ${px(element.w)} x ${px(element.h)} CSS px shows: what holds it is scrolled, or cuts it off.`);
+  }
+  lines.push(
+    element
+      ? `For click, hover and drag on this element, the image's point (x, y) is position: { x: ${x(element.x)}, y: ${y(element.y)} }.`
+      : `The image's point (x, y) is (${x(look.x)}, ${y(look.y)}) of the page, and (${x(look.x - look.sx)}, ${y(look.y - look.sy)}) of the view, where a script's page.mouse clicks.`,
+  );
+  if (look.k > LOOK_READABLE_K) lines.push("This small, text is hard to read: look at parts of the page with rect.");
+  if (look.covered) lines.push(`${look.covered === 1 ? "An add-on's frame is" : `${look.covered} add-on frames are`} painted over in gray.`);
+  return lines;
 }
 
 /** The force argument, as the SDK's option: only when it's true. */
@@ -934,6 +1044,43 @@ const TOOLS: Tool[] = [
       return `${await where(page)}\n\n${cut ? text.slice(0, MAX_SNAPSHOT_CHARS) : text}${
         cut ? `\n\n(cut at ${MAX_SNAPSHOT_CHARS} characters: read a part with root: ref=N)` : ""
       }`;
+    },
+  },
+  {
+    name: "look_at_page",
+    title: "Look at page",
+    description:
+      "Look at the tab: returns an image of it to you, to judge how something looks (pictures, a video's frame, a canvas, the layout) or to find a point to click. It shows what's in view, or one of these: an element (element and target, always both), a part of the page (rect alone), the whole page (full: true alone). For what read_page gives no ref, such as a card or a picture, use rect: an image of the view or of the whole page tells you where it is. The text with the image says how a point of it maps to the page. It saves no file. If you call this tool from code, pass its result's image block on, or you won't see it. To read text and get refs, use read_page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        element: { ...ELEMENT_PARAM, description: `${ELEMENT_PARAM.description} Give it only with target, never with rect or full.` },
+        target: { ...TARGET_PARAM, description: `${TARGET_PARAM.description} Give it only with element: the image shows that element.` },
+        rect: {
+          type: "object",
+          properties: { x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" } },
+          required: ["x", "y", "width", "height"],
+          description: "The part of the page to show, in CSS pixels from the page's top left, in view or not.",
+        },
+        full: { type: "boolean", description: "Show the whole page, not only what's in view. A long page comes out small: look at its parts with rect." },
+        page: PAGE_PARAM,
+      },
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    step: (args) =>
+      args.element || args.target
+        ? `Look at ${quoted(args.element ?? args.target)}`
+        : args.rect
+          ? "Look at part of the page"
+          : args.full === true
+            ? "Look at the whole page"
+            : "Look at the page",
+    run: async (args, session) => {
+      const area = lookArea(args);
+      const page = session.page(args);
+      const look = await page[REQUEST]<Look>("page.look", "page.look", { ...area, limits: LOOK_LIMITS }, UNSPECIFIED_LIMIT_MS);
+      const text = [await where(page), ...lookLines(look, area)].join("\n");
+      return { step: stepFor("look_at_page", args), text, blocks: [{ type: "image", data: look.base64, mimeType: look.mimeType }] };
     },
   },
   {
@@ -1812,6 +1959,20 @@ function whenAborted(signal: AbortSignal): { canceled: Promise<typeof CANCELED>;
 }
 
 /**
+ * A result's content, built one way for every tool. The first block is text:
+ * the step, what's due before the rest (`lead`), the outcome's text and the
+ * `news`. The outcome's own blocks follow in their order. A script's output
+ * could say anything, so what the server says beside its step goes in a
+ * block of its own, the last.
+ */
+export function resultContent({ step, text, blocks = [], server }: Outcome, lead: string[], news: string[]): ToolResult["content"] {
+  const lines = (...all: string[]): TextBlock => ({ type: "text", text: all.join("\n") });
+  if (!server) return [lines(step, ...lead, text, ...news), ...blocks];
+  const own = [...lead, ...server, ...news];
+  return [lines(step, text), ...blocks, ...(own.length ? [lines(...own)] : [])];
+}
+
+/**
  * One tools/call's result. `signal` aborts when the client cancels the call
  * (handle sends no answer then): the call ends at once, and each runtime
  * call it made is canceled with it, so a wait ends in the runtime too.
@@ -1851,14 +2012,8 @@ export async function callTool(session: Session, name: string, args: Json, signa
     const outcome = await Promise.race([run, aborted.canceled]);
     if (outcome === CANCELED) return canceledResult;
     const lead = told(name === "finish");
-    if (typeof outcome === "string") return { content: [{ type: "text", text: [step, ...lead, outcome, ...news()].join("\n") }] };
-    if (!outcome.server) return { content: [{ type: "text", text: [outcome.step, ...lead, outcome.text, ...news()].join("\n") }] };
-    // A script's: its own text, then the server's lines in a block of their own.
-    const server = [...lead, ...outcome.server, ...news()];
-    return {
-      content: [{ type: "text", text: `${outcome.step}\n${outcome.text}` }, ...(server.length ? [{ type: "text" as const, text: server.join("\n") }] : [])],
-      ...(outcome.isError ? { isError: true } : {}),
-    };
+    const whole = typeof outcome === "string" ? { step, text: outcome } : outcome;
+    return { content: resultContent(whole, lead, news()), ...(whole.isError ? { isError: true } : {}) };
   } catch (error) {
     // Before a lost connection makes the accounts due again for the next one.
     const lead = told();

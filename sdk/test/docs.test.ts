@@ -132,7 +132,7 @@ describe("zenius docs", () => {
       /^Page\.fetch\n\n.*\{ ok, status, statusText, url, headers, body \}.*JSON\.parse\(response\.body\).*savedPath takes body's place/m,
       /Fetch credentials mode, "same-origin" by default: cookies go to another origin, even a subdomain, only with "include", and you get the answer only if that server allows it\./,
       /await import\("node:fs\/promises"\); require isn't defined/,
-      /In Zen's agent sidebar you can't view a screenshot a script saves.*don't promise the user a visual check/,
+      /In Zen's agent sidebar a screenshot a script saves is a file for the user, and you never see it\. To see a page yourself, end the script and call look_at_page/,
     ]) {
       assert.match(text, rule);
     }

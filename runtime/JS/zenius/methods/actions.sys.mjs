@@ -23,7 +23,7 @@ import {
   splitChord,
   hasKey,
 } from "chrome://userscripts/content/zenius/content/keys.sys.mjs";
-import { decide, parseTarget, subjectOf } from "chrome://userscripts/content/zenius/content/resolve.sys.mjs";
+import { decide, notFoundError, parseTarget, subjectOf } from "chrome://userscripts/content/zenius/content/resolve.sys.mjs";
 import {
   cancelChooser,
   cancelledChooserBrowser,
@@ -537,6 +537,47 @@ async function expandFrames(ctx, list, target, level, spot) {
     }
   }
   return out;
+}
+
+/**
+ * Find an element as the actions do, for a look at it (page.look,
+ * methods/observe.sys.mjs): a ref in its own frame, a selector in the page
+ * first, then in its frames. Once, without the actions' wait for one that
+ * may still come: a look says what's there now.
+ *
+ * @returns {Promise<object>} content's shownBox
+ */
+export async function findShown(ctx, rp, method, target) {
+  const parsed = parseTarget(target);
+  const base = { action: method, target, level: "shown" };
+  let refId = null;
+  try {
+    let where = { bc: rp.browsingContext, args: {} };
+    if (parsed.kind === "ref") {
+      where = refLocation(rp, parsed);
+      refId = where.refId;
+    }
+    const r = await ctx.content(where.bc, "actions#shownBox", { ...base, ...where.args });
+    if (!r.frames) {
+      return r;
+    }
+    const { bcId } = decide(parsed, await expandFrames(ctx, r.frames, target, base.level), base.level);
+    const bc = BrowsingContext.get(bcId);
+    if (!bc) {
+      throw notFoundError(parsed);
+    }
+    return await ctx.content(bc, "actions#shownBox", { ...base, only: true });
+  } catch (e) {
+    if (e?.code === "ZEN_REF_STALE" && refId) {
+      lazy.Refs.markStale(rp.browser, refId);
+    }
+    if (!isTransient(e)) {
+      throw e;
+    }
+    // The runtime's own word for a try worth repeating.
+    const { transient, ...data } = e.data;
+    throw new ZenError(e.code, e.message, data);
+  }
 }
 
 /**

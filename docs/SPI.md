@@ -130,7 +130,7 @@ export const methods = {
    | Access | Meaning | Methods |
    |---|---|---|
    | `mutate` | The agent must control the space; waits while a takeover prompt is open. | every method not listed below |
-   | `read` | The agent must control the space; never waits. | `pages.list`, `tabs.list`, `pages.userPage`, `spaces.open`, `page.info`, `page.url`, `page.title`, `page.snapshot`, `page.screenshot`, `page.events`, `page.waitFor*`, `download.path`, `download.failure` |
+   | `read` | The agent must control the space; never waits. | `pages.list`, `tabs.list`, `pages.userPage`, `spaces.open`, `page.info`, `page.url`, `page.title`, `page.snapshot`, `page.screenshot`, `page.look`, `page.events`, `page.waitFor*`, `download.path`, `download.failure` |
    | `task` | An agent task must be in progress, even one handed to the user. | `spaces.handOff`, `spaces.setState`, `script.begin` |
    | `none` | No gate (the method checks ownership itself, or is a tool). | `spaces.list`, `spaces.create`, `spaces.claim`, `spaces.takeOver`, `spaces.waitForControl`, `events.subscribe`, `calls.cancel`, `script.end`, `ui.state`, `browser.*`, `profiles.list`, `update.*`, `dev.*` |
 
@@ -310,7 +310,7 @@ Rules:
   `notePage(tab)`, so a user who opens the space lands on that page.
   These are Ego's: `pages.new` and the `page.*` methods in
   `ACTIVATING_PAGE_METHODS` (`service.sys.mjs`): navigation, `evaluate`,
-  `snapshot`, `screenshot`, page-side waits and every action. Metadata reads
+  `snapshot`, `screenshot`, `look`, page-side waits and every action. Metadata reads
   (`url`, `title`, `info`), `waitForURL`, `waitForEvent`, `events`, the
   dialog methods and `pages.adopt` leave the current Page alone. Add a new
   action method to that set.
@@ -3866,12 +3866,17 @@ holds the rules; use it rather than your own checks:
   the input layer's `contextsFrom` do. Do the same in any new frame walk.
 - Screenshots: `checkPaintable(method, browser, label)` refuses a page
   that holds the browser's own frame, shown or hidden. It returns the
-  outermost add-on frames. `page.screenshot` refuses the shot when there
-  are any, unless `setAddonPaintOver(true)` (methods/observe.sys.mjs),
-  off until the first update: then it paints over them in gray.
+  outermost add-on frames. `paintPage` (methods/observe.sys.mjs), which takes
+  the picture for `page.screenshot` and `page.look`, refuses it when there
+  are any, unless `setAddonPaintOver(true)`, off until the first update: then
+  it paints over them in gray.
+  - It asks the control gate again right before each paint, and once it's
+    painted (I3): when the user takes over while the call runs, the call ends
+    with `ZEN_TASK_SPACE_USER_IN_CONTROL`, and no picture shows their turn.
   - Content's `nav#frameBoxes({border, content})` gives each frame's box in
     the document that holds it, with that document's viewport size and
-    scroll.
+    scroll. A content box comes with the part of the frame that shows there
+    (`shown`), to which `page.look` cuts an element in it.
   - `addonAreas` maps an add-on frame's border box up through the frames
     that hold it, by offset and scale; a rotated, skewed or flipped frame
     gives its whole box. Screen coordinates can't do it: in a cross-site

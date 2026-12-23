@@ -35,6 +35,7 @@ export const RUNTIME_METHODS: Readonly<Record<string, readonly string[]>> = {
   "page.evaluate": ["page.evaluate"],
   "page.fetch": ["page.fetch"],
   "page.screenshot": ["page.screenshot"],
+  "page.look": ["zenius mcp's look_at_page"],
   "page.snapshot": ["page.snapshot"],
   "page.acceptDialog": ["page.acceptDialog"],
   "page.dismissDialog": ["page.dismissDialog"],

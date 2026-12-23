@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { after, before, test } from "node:test";
+import { IMAGE_BYTES } from "../fixtures/look-page.mjs";
 import { hubConnect, hubReady } from "../lib/hub-client.mjs";
 import { guardZeniusHome } from "../lib/scratch-home.mjs";
 import { setup } from "./lib.mjs";
@@ -773,6 +774,39 @@ test("hub.stop of a task the sidebar drives is the panel's Stop: its turn ends, 
   } finally {
     c.close();
     await cleanup([uid], space === null ? [] : [space]);
+  }
+});
+
+test("the agent's looks at its page reach the phone as steps alone: no frame has a look's image, as claude-agent-acp or as codex-acp sends it", async () => {
+  const c = await hub();
+  const uids = [];
+  const spaces = [];
+  try {
+    for (const [scenario, more] of [
+      ["look", []],
+      ["look-codex", ["Look at the page"]],
+    ]) {
+      const from = c.frames.length;
+      const uid = await chrome(`await S.openPanel(); return (await newChat("SCENARIO:" + arg)).uid;`, scenario);
+      uids.push(uid);
+      await c.call("hub.chat", { taskId: uid, watch: true });
+      const space = await chrome(`const conv = A.tasks.get(arg); await answered(conv, "The search form"); return A.zenRecord(conv).id;`, uid);
+      spaces.push(space);
+      await c.next((f, i) => i >= from && f.event === "hub.chat" && f.params.taskId === uid && f.params.change === "state" && f.params.busy === false, 10000);
+      const looks = ["Look at the page", 'Look at "Search"', "Look at part of the page", "Look at the whole page", ...more];
+      const { messages } = await c.call("hub.chat", { taskId: uid });
+      assert.deepEqual(messages.filter(m => m.role === "tool").map(m => [m.step, m.status]), [`Open ${new URL(www()).host}/flights.html`, ...looks].map(step => [step, "completed"]));
+      const { steps } = await c.call("hub.steps", { space });
+      // The runtime's own lines, which name an element as the page does.
+      assert.deepEqual(steps.filter(s => s.method === "page.look").map(s => [s.text, s.outcome]), looks.map(text => [text, "ok"]));
+      const frames = c.frames.slice(from);
+      assert.ok(frames.length > looks.length, "its changes came as events");
+      assert.deepEqual(frames.filter(f => IMAGE_BYTES.test(JSON.stringify(f))), []);
+      await c.call("hub.unwatch", { taskId: uid });
+    }
+  } finally {
+    c.close();
+    await cleanup(uids, spaces);
   }
 });
 

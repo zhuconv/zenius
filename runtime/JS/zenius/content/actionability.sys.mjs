@@ -263,6 +263,42 @@ function visibleScrollArea(rect, view) {
   };
 }
 
+/**
+ * The part of `el`'s box that shows in its document, wherever the view is:
+ * the box, cut to each ancestor that clips it, such as a scrolled list. Null
+ * when nothing is left. Only an ancestor among its containing blocks clips
+ * it, so a menu placed over a list isn't cut to the list. The root, and a
+ * body whose overflow is the view's, clip nothing here.
+ */
+export function shownPart(el) {
+  const doc = el.ownerDocument;
+  const root = doc.documentElement;
+  const style = e => doc.defaultView.getComputedStyle(e);
+  let { left, top, right, bottom } = el.getBoundingClientRect();
+  for (let at = el; ; ) {
+    const block = InspectorUtils.containingBlockOf(at);
+    // The root's is itself.
+    if (!block || block === at || block === root) {
+      break;
+    }
+    at = block;
+    const { overflowX, overflowY } = style(block);
+    if ((overflowX === "visible" && overflowY === "visible") || (block === doc.body && style(root).overflowX === "visible")) {
+      continue;
+    }
+    const clip = block.getBoxQuads({ box: "padding" })[0]?.getBounds();
+    if (clip && overflowX !== "visible") {
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+    }
+    if (clip && overflowY !== "visible") {
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+  }
+  return right > left && bottom > top ? { x: left, y: top, w: right - left, h: bottom - top } : null;
+}
+
 const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/;
 
 /**
@@ -510,8 +546,10 @@ export function coveredAt(el, point, interceptor, end) {
 }
 
 /**
- * Why the resolver filter rejects `el` for `level` ("visible" | "enabled" |
- * "pointer" | "pointer-enabled"), as Ego words it, or null when it passes.
+ * Why the resolver filter rejects `el` for `level` ("shown" | "visible" |
+ * "enabled" | "pointer" | "pointer-enabled"), as Ego words it, or null when
+ * it passes. "shown" is a look's (page.look), which sends no input: an inert
+ * element, such as the page behind a dialog, still shows.
  * A pointer level tests the action's own point: `spot.position`'s, else the
  * element's middle, so a position the cover leaves free passes. A covered
  * point's `data` names the cover and the point (coveredAt; `spot.end`: a
@@ -526,7 +564,7 @@ export function actionabilityBlocker(el, level, spot) {
   if (!el.isConnected) {
     return { text: "element is detached from the DOM" };
   }
-  if (el.closest?.("[hidden], [inert]")) {
+  if (level !== "shown" && el.closest?.("[hidden], [inert]")) {
     return { text: "element is hidden or inert" };
   }
   const view = el.ownerDocument?.defaultView;

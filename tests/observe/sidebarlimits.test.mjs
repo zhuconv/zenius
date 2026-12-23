@@ -334,6 +334,12 @@ test("the zenius-only hook: web search and fetch run in Chat and Work, but WebFe
   assert.equal(hook("work", "mcp__zenius__open", { url: "https://example.com/" }), "runs");
   assert.equal(hook("work", "ToolSearch", { query: "select:WebFetch" }), "runs");
   assert.match(hook("chat", "mcp__zenius__open"), /whose only tools are web search, web fetch, zenius's docs and offer_work, which offers the user Continue in Work for what Chat can't do/);
+  // The agent's look at its page runs as its reads do: at once in Work, and
+  // never in Chat.
+  for (const tool of ["read_page", "look_at_page"]) {
+    assert.equal(hook("work", `mcp__zenius__${tool}`, {}), "runs", tool);
+    assert.match(hook("chat", `mcp__zenius__${tool}`, {}), /whose only tools are web search, web fetch, zenius's docs and offer_work/, tool);
+  }
   // zenius's problem report tool comes with its server: a Work session's to
   // call, and never Chat's, whose zenius tools are its docs and offer_work.
   assert.equal(hook("work", "mcp__zenius__report_problem", { line: "page.click timed out on a visible button" }), "runs");
@@ -824,6 +830,7 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
      await A.send(chat, { question: "/browser open example.com" });
      const work = A.createTask({ harness: "gemini" });
      await A.send(work, { question: "PERMISSION:mcp_zenius_open" });
+     await A.send(work, { question: "PERMISSION:mcp_zenius_look_at_page" });
      await A.send(work, { question: "PERMISSION:mcp_other_open" });
      const { newestModels } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
      const model = chat.configOptions.find(o => o.id === "model");
@@ -930,6 +937,7 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
       ["mcp_zenius_open", "deny"],
       ["run_command", "deny"],
       ["mcp_zenius_open", "allow"],
+      ["mcp_zenius_look_at_page", "allow"],
       ["mcp_other_open", "deny"],
     ]
   );

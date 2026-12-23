@@ -3,6 +3,7 @@
 // the Zenius actor.
 // Portions adapted from citrolabs/ego-lite (MIT License).
 
+import { shownPart } from "chrome://userscripts/content/zenius/content/actionability.sys.mjs";
 import { watchConsole } from "chrome://userscripts/content/zenius/content/console.sys.mjs";
 import { elementsIn, diagnostics } from "chrome://userscripts/content/zenius/content/resolve.sys.mjs";
 import { resolveRef } from "chrome://userscripts/content/zenius/content/snapshot/registry.sys.mjs";
@@ -161,15 +162,19 @@ export function metrics(actor) {
 }
 
 /**
- * For page.screenshot, which paints over add-on frames (a password manager's
- * menu): where each child frame named by its BrowsingContext id sits in this
- * document's viewport, as the bounds of its "border" box (the add-on's frame
- * itself) or its "content" box (a frame on the way up to the top: where its
- * own viewport is). With this document's viewport size and scroll offsets,
- * which map a child's coordinates into its parent's.
+ * Where each child frame named by its BrowsingContext id sits in this
+ * document's viewport, for what page.screenshot and page.look bring up to
+ * the page through its frames: an add-on's frame they paint over (a password
+ * manager's menu), and the element a look shows. As the bounds of its
+ * "border" box (the add-on's frame itself) or its "content" box (a frame on
+ * the way up to the top: where its own viewport is). With this document's
+ * viewport size and scroll offsets, which map a child's coordinates into its
+ * parent's.
  *
  * `aligned` is false when a transform rotates, skews or flips the box: the
- * parent then covers that frame's whole box.
+ * parent then takes that frame's whole box. `shown`, with a "content" box, is
+ * the part of the frame this document shows, null for none: a scrolled list
+ * or a carousel around it may clip it (shownPart).
  *
  * @param {object} actor
  * @param {{border?: number[], content?: number[]}} args
@@ -204,7 +209,7 @@ export function frameBoxes(actor, { border = [], content = [] } = {}) {
       aligned &&=
         q.p1.y === q.p2.y && q.p2.x === q.p3.x && q.p3.y === q.p4.y && q.p4.x === q.p1.x && q.p1.x <= q.p2.x && q.p1.y <= q.p4.y;
     }
-    return { id, box, x: x0, y: y0, w: x1 - x0, h: y1 - y0, aligned };
+    return { id, box, x: x0, y: y0, w: x1 - x0, h: y1 - y0, aligned, ...(box === "content" ? { shown: shownPart(el) } : {}) };
   };
   return {
     vw: win.innerWidth,

@@ -58,7 +58,8 @@ Prompts are answered according to a keyword in the prompt text:
   SCENARIO:<name>  (the sidebar) a scripted browser task through the real
               `zenius mcp` (MOCK_ZENIUS_MCP, on ZENIUS_INSTANCE), each call
               reported as claude-agent-acp reports an MCP tool call:
-              flights, trip, prices, weather, handsteer (see SCENARIOS).
+              flights, trip, prices, weather, look, handsteer (see
+              SCENARIOS). look-codex reports its calls as codex-acp does.
               handsteer hands off, then waits for the user; a steer moves
               the running wait to the background as Claude Code 2.1.286
               and later does (issue #3): the call ends at once with Claude
@@ -352,6 +353,9 @@ def say(session, text, size=12, message=None):
 # --- The sidebar: scripted browser tasks through the real zenius MCP server ------
 
 WWW = os.environ.get("MOCK_WWW", "http://127.0.0.1:47231")
+# What look_at_page looks at, each way it takes: what's in view, an element,
+# a part of the page, the whole page.
+LOOKS = [{}, {"element": "Search", "target": "#search"}, {"rect": {"x": 0, "y": 0, "width": 480, "height": 160}}, {"full": True}]
 # The eval harness's renders: {message: keyword} (MOCK_ROUTES, in the docstring).
 ROUTES = json.loads(os.environ.get("MOCK_ROUTES") or "{}")
 SCENARIOS = {
@@ -434,6 +438,29 @@ SCENARIOS = {
         ("tool", "evaluate", {"code": "() => { document.head.append(document.createElement('style')); return 1; }"}),
         ("tool", "finish", {"keep": ["p1"]}),
         ("say", "Checked the article: it's open in your Agents space."),
+    ],
+    # The agent looks at its page, once each way (LOOKS). look-codex is the
+    # same as codex-acp reports it, with one more look, whose result is too
+    # large for it.
+    "look": [
+        ("say", "I'll look at the page itself."),
+        ("tool", "open", {"url": f"{WWW}/flights.html", "task": "Flight search page"}),
+        *[("tool", "look_at_page", args) for args in LOOKS],
+        ("say", "The search form sits right under a blue bar, on white."),
+    ],
+    "look-codex": [
+        ("say", "I'll look at the page itself."),
+        ("codex", "open", {"url": f"{WWW}/flights.html", "task": "Flight search page"}),
+        *[("codex", "look_at_page", args) for args in LOOKS],
+        ("codex-large", "look_at_page", {}),
+        ("say", "The search form sits right under a blue bar, on white."),
+    ],
+    # A look at an element that isn't there fails, as either adapter says it.
+    "look-missing": [
+        ("tool", "open", {"url": f"{WWW}/flights.html", "task": "Flight search page"}),
+        ("tool", "look_at_page", {"element": "Receipt", "target": "#receipt"}),
+        ("codex", "look_at_page", {"element": "Receipt", "target": "#receipt"}),
+        ("say", "There's no receipt on this page."),
     ],
     # The agent notes the account the user's tabs use on a site before it
     # signs in there as another of the user's accounts (note_account), and
@@ -595,9 +622,32 @@ def run_tool(session, name, args, hold=False, cut_name=None, bare=False, backgro
     if cut_name and started and len(started.group(1)) > cut_name:
         text = text[:started.start()] + f'Started the task "{started.group(1)[:cut_name - 1]}…". ' + text[started.end():]
     shown = f"```\n{text}\n```" if failed else text
+    images = [c for c in result.get("content", []) if c.get("type") == "image"]
     tool_update(session, call_id, full, args, status="failed" if failed else "completed",
-                content=[{"type": "content", "content": {"type": "text", "text": shown}}])
+                content=[{"type": "content", "content": c} for c in [{"type": "text", "text": shown}, *images]])
     return not failed
+
+
+def run_codex(session, name, args, large=False):
+    """One MCP tool call, reported as codex-acp 2.6.0 reports one: named in
+    rawInput, its result whole in rawOutput, an image's bytes too, with no
+    content, and completed when the server says it failed too. With large, as
+    it reports a result over its limit: one text block, the result's JSON cut
+    in the middle."""
+    tool_counter[0] += 1
+    call_id = f"call_{os.getpid()}_{tool_counter[0]}"
+    update(session, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"mcp.zenius.{name}",
+                     "kind": "other", "status": "in_progress",
+                     "rawInput": {"server": "zenius", "tool": name, "arguments": args}})
+    mcp = mcps.get(session) or mcps.setdefault(session, Mcp(zenius_specs.get(session)))
+    result = mcp.call("tools/call", {"name": name, "arguments": args}).get("result") or {}
+    if large:
+        whole = json.dumps(result, separators=(",", ":"))
+        half = len(whole) // 3
+        cut = f"{whole[:half]}...{len(whole) - 2 * half} chars truncated...{whole[-half:]}"
+        result = {"content": [{"type": "text", "text": cut}]}
+    update(session, {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
+                     "rawOutput": {"result": result, "error": None}})
 
 
 def run_gated(session, name, args, gate):
@@ -667,6 +717,8 @@ def run_scenario(session, name):
         elif kind == "tool":
             if not run_tool(session, step[1], step[2]) and session in cancelled:
                 return "cancelled"
+        elif kind in ("codex", "codex-large"):
+            run_codex(session, step[1], step[2], large=kind == "codex-large")
         elif kind == "hold":
             run_tool(session, step[1], step[2], hold=True)
             return "cancelled"

@@ -493,6 +493,14 @@ const TEXTS = {
   "page.evaluate": () => "Run code in the page",
   "page.fetch": p => `Fetch from ${shownOrigin(p.url) ?? "the web"}`,
   "page.screenshot": () => "Take a screenshot",
+  "page.look": (p, t) =>
+    p.target !== undefined
+      ? `Look at ${what(t, p.target)}`
+      : p.rect !== undefined
+        ? "Look at part of the page"
+        : p.full === true
+          ? "Look at the whole page"
+          : "Look at the page",
   "page.acceptDialog": () => "Accept the page's dialog",
   "page.dismissDialog": () => "Dismiss the page's dialog",
   "page.snapshot": p =>

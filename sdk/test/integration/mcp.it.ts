@@ -135,6 +135,7 @@ test("mcp: the tools are the browser's steps, a problem report and zenius's docs
     "open",
     "goto",
     "read_page",
+    "look_at_page",
     "click",
     "hover",
     "drag",
@@ -153,7 +154,9 @@ test("mcp: the tools are the browser's steps, a problem report and zenius's docs
     "docs",
   ]);
   for (const tool of result.tools) {
-    assert.match(tool.description, /^[A-Z][^.]*\.$/, `${tool.name}: one sentence`);
+    // look_at_page's takes a few: what the image is for, and what isn't.
+    if (tool.name !== "look_at_page") assert.match(tool.description, /^[A-Z][^.]*\.$/, `${tool.name}: one sentence`);
+    assert.ok(tool.description.length < 1024, `${tool.name}: well within what clients keep`);
     assert.equal(tool.inputSchema.type, "object");
     assert.ok(tool.title && tool.annotations.title === tool.title, tool.name);
   }

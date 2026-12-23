@@ -1195,6 +1195,37 @@ function ownerOrigin(owner) {
   return { x: o.x + top.x, y: o.y + top.y };
 }
 
+/**
+ * Where an element shows, for a look at it (page.look): its box in its own
+ * document's viewport, and the part of that box a scrolled or clipping part
+ * of the page leaves (shownPart), null for none. Found as the actions find
+ * theirs, but nothing scrolls, and it needs only to show. With its document's
+ * frame, view size and scroll, by which the parent places it in the page.
+ */
+export function shownBox(actor, args) {
+  const r = resolveTarget(actor, args);
+  if (r.frames) {
+    return { frames: r.frames };
+  }
+  const { el } = r;
+  const blocker = A.actionabilityBlocker(el, args.level);
+  if (blocker) {
+    throw new ZenError("ZEN_NOT_ACTIONABLE", `${args.action} failed: ${blocker.text}`, { reason: R.reasonOf(blocker.text) });
+  }
+  const view = el.ownerDocument.defaultView;
+  const box = el.getBoundingClientRect();
+  return {
+    bcId: view.browsingContext.id,
+    box: { x: box.x, y: box.y, w: box.width, h: box.height },
+    shown: A.shownPart(el),
+    vw: view.innerWidth,
+    vh: view.innerHeight,
+    sx: view.scrollX,
+    sy: view.scrollY,
+    step: stepName(el),
+  };
+}
+
 // ---------------------------------------------------------------- element actions
 
 const pending = new WeakMap();

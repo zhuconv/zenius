@@ -1,5 +1,5 @@
 // Observation (the observe layer): evaluate, waitForFunction, waitForSelector,
-// screenshot, info, events and the JS dialog answers.
+// screenshot, look, info, events and the JS dialog answers.
 // Portions adapted from citrolabs/ego-lite (MIT License).
 //
 // Semantics follow Ego (page-model.ts, driver/observe.ts).
@@ -32,6 +32,11 @@ import {
   unhandledPopups,
   toBase64,
 } from "chrome://userscripts/content/zenius/observe/common.sys.mjs";
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  findShown: "chrome://userscripts/content/zenius/methods/actions.sys.mjs",
+});
 
 setupObserve();
 
@@ -634,7 +639,23 @@ async function lookAcrossFrames(ctx, browser, target, state, deadline) {
 // Screenshots
 
 const SCREENSHOT_OPTIONS = new Set(["fullPage", "clip", "scale", "raw"]);
-const CLIP_KEYS = new Set(["x", "y", "width", "height", "scale"]);
+
+const finite = n => typeof n === "number" && Number.isFinite(n);
+const positive = n => finite(n) && n > 0;
+
+/** Is `r` {x, y, width, height}, in CSS pixels and of some size, with no other key but those of `more`? */
+function isArea(r, more = []) {
+  const keys = ["x", "y", "width", "height"];
+  return (
+    !!r &&
+    typeof r === "object" &&
+    Object.keys(r).every(k => keys.includes(k) || more.includes(k)) &&
+    finite(r.x) &&
+    finite(r.y) &&
+    positive(r.width) &&
+    positive(r.height)
+  );
+}
 
 function screenshotOptions(options) {
   // I5: the runtime writes no file an agent names; the client writes path.
@@ -656,37 +677,25 @@ function screenshotOptions(options) {
     throw new ZenError("ZEN_INVALID_ARGUMENT", "page.screenshot scale must be one of css");
   }
   const clip = options.clip;
-  if (clip !== undefined) {
-    const finite = n => typeof n === "number" && Number.isFinite(n);
-    const ok =
-      clip &&
-      typeof clip === "object" &&
-      Object.keys(clip).every(k => CLIP_KEYS.has(k)) &&
-      finite(clip.x) &&
-      finite(clip.y) &&
-      finite(clip.width) &&
-      clip.width > 0 &&
-      finite(clip.height) &&
-      clip.height > 0 &&
-      (clip.scale === undefined || (finite(clip.scale) && clip.scale > 0));
-    if (!ok) {
-      throw new ZenError("ZEN_INVALID_ARGUMENT", "page.screenshot clip must be clip");
-    }
+  if (clip !== undefined && !(isArea(clip, ["scale"]) && (clip.scale === undefined || positive(clip.scale)))) {
+    throw new ZenError("ZEN_INVALID_ARGUMENT", "page.screenshot clip must be clip");
   }
 }
 
 /**
- * PNG bytes of an ImageBitmap, or of its part `crop` ({sx, sy, sw, sh}),
- * encoded off the main thread. A part is copied through a 2d canvas: Gecko's
- * ImageBitmap crops lazily, and bitmaprenderer shows the whole source.
+ * A canvas of an ImageBitmap, or of its part `crop` ({sx, sy, sw, sh}), with
+ * the rects `cover` painted over, `shrink` times as large. A part is copied
+ * through a 2d canvas: Gecko's ImageBitmap crops lazily, and bitmaprenderer
+ * shows the whole source.
  */
-async function encodePNG(doc, bitmap, crop = null, cover = []) {
+function canvasOf(doc, bitmap, crop = null, cover = [], shrink = 1) {
   const canvas = doc.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
-  if (crop || cover.length) {
+  if (crop || cover.length || shrink < 1) {
     const c = crop ?? { sx: 0, sy: 0, sw: bitmap.width, sh: bitmap.height };
-    canvas.width = c.sw;
-    canvas.height = c.sh;
+    canvas.width = Math.max(1, Math.round(c.sw * shrink));
+    canvas.height = Math.max(1, Math.round(c.sh * shrink));
     const g = canvas.getContext("2d");
+    g.scale(canvas.width / c.sw, canvas.height / c.sh);
     try {
       g.drawImage(bitmap, c.sx, c.sy, c.sw, c.sh, 0, 0, c.sw, c.sh);
     } finally {
@@ -701,11 +710,18 @@ async function encodePNG(doc, bitmap, crop = null, cover = []) {
     canvas.height = bitmap.height;
     canvas.getContext("bitmaprenderer").transferFromImageBitmap(bitmap);
   }
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob(b => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png");
-  });
-  return new Uint8Array(await blob.arrayBuffer());
+  return canvas;
 }
+
+/** A canvas as an image file's Blob, encoded off the main thread: a PNG, or a JPEG of `quality` (0 to 1). */
+function encoded(canvas, type = "image/png", quality = undefined) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(b => (b ? resolve(b) : reject(new Error(`encoding ${type} failed`))), type, quality);
+  });
+}
+
+/** A Blob's bytes in base64, as a result carries them. */
+const base64Of = async blob => toBase64(new Uint8Array(await blob.arrayBuffer()));
 
 // ---------------------------------------------------------------------------
 // Add-on frames in a screenshot
@@ -892,10 +908,121 @@ async function assessFrames(service, top) {
 }
 
 /**
+ * Paint a tab's page: page.screenshot's and page.look's one way to a picture,
+ * with every check that picture needs, made for each paint. The parent
+ * paints (drawSnapshot), so a busy page doesn't block it.
+ *
+ * @param {object} ctx
+ * @param {{browser: Element, browsingContext: BrowsingContext, page: object}} rp  ctx.resolvePage's
+ * @param {string} method  the call, which the refusals name
+ * @param {object} what
+ * @param {DOMRect|null} what.rect  the part of the document to draw, in its
+ *   CSS pixels; null for the viewport as the user would see it
+ * @param {number} what.scale  the picture's pixels per CSS pixel
+ * @param {boolean} what.fullPage  `rect` is the whole document
+ * @returns {Promise<{bitmap: ImageBitmap, cover: object[], covered: number}>}
+ *   the picture, the rects to paint over in it, and for how many add-on frames
+ */
+async function paintPage(ctx, { space, browser, browsingContext, page }, method, { rect, scale, fullPage }) {
+  // The sign-in rules: the page's process assesses the document and refuses
+  // a sign-in result (the call's gate); a viewport shot makes no other call
+  // before its paint. Every frame is asked to assess its own document too,
+  // so the parent knows each sign-in result the paint would show.
+  await ctx.content(browsingContext, "signinguard#check", {});
+  await assessFrames(ctx.service, browsingContext);
+  const wgp = browsingContext.currentWindowGlobal;
+  if (!wgp) {
+    throw new ZenError("ZEN_PAGE_UNRESPONSIVE", "the page has no document to capture", { reason: "no_window_global" });
+  }
+  // The paint covers every frame: a sign-in result in any of them refuses
+  // the shot, checked before the paint and after it, and the paint must be
+  // of the document that was checked.
+  const signInChecked = () => {
+    const found = signInResultInTab(browsingContext);
+    if (found) {
+      const { message, data } = signInRefusal(method, found.flag, found.frame);
+      throw new ZenError("ZEN_SIGN_IN_PAGE", message, data);
+    }
+    if (browsingContext.currentWindowGlobal !== wgp) {
+      throw new ZenError("ZEN_PAGE_UNRESPONSIVE", "the page changed while the screenshot was painted: take it again", { reason: "context_destroyed" });
+    }
+  };
+  // I3: a picture shows nothing of the user's turn. The call's own gate was
+  // passed before the waits above, and a look may paint again, so the agent
+  // must control the task right before the paint. And after it: a busy page
+  // paints late, by when the user may have typed.
+  const controlled = () => ctx.spaces.gate(space, "read");
+  // I5: drawSnapshot paints the page's frames too, and the calls above
+  // waited: check the document it paints and every frame, then again after.
+  // An add-on's frames are painted over, placed before, during and after
+  // the paint (addonAreas).
+  const refused = why =>
+    new ZenError(
+      "ZEN_PAGE_NOT_WEB_CONTENT",
+      `${method} refused: an add-on's frame is in this page (${page.label}), and ${why}. Such a frame can show the user's own data, as a password manager's menu shows saved logins. page.snapshot still works: it leaves such frames out.`,
+      { method, page: page.label, frame: true }
+    );
+  // With painting over off, an add-on's frame in the page refuses the shot,
+  // shown or hidden: the page's script could show a hidden one for the
+  // paint. Checked before and after the paint, so one that comes meanwhile
+  // refuses it too.
+  const paintable = () => {
+    const frames = checkPaintable(method, browser, page.label);
+    if (frames.length && !addonPaintOver) {
+      throw new ZenError(
+        "ZEN_PAGE_NOT_WEB_CONTENT",
+        `${method} refused: an add-on's frame is in this page (${page.label}). A screenshot would paint it, and such a frame can show the user's own data, as a password manager's menu shows saved logins. It stays refused while the frame is in the page, even hidden. page.snapshot still works: it leaves such frames out.`,
+        { method, page: page.label, frame: true }
+      );
+    }
+    return frames;
+  };
+  for (let tries = 1; ; tries++) {
+    const frames = paintable();
+    signInChecked();
+    const before = await addonAreas(ctx, browsingContext, frames);
+    if (!before) {
+      throw refused("zenius couldn't find where it paints, to paint over it");
+    }
+    controlled();
+    // Full page draws position:fixed elements once, where they sit at
+    // scroll 0.
+    const painting = wgp.drawSnapshot(rect, scale, "white", { resetScrollPosition: fullPage });
+    const during = addonAreas(ctx, browsingContext, frames);
+    const bitmap = await painting.catch(e => {
+      // Gecko fails the paint of a document that goes meanwhile, and doesn't say why.
+      signInChecked();
+      throw e;
+    });
+    let still = false;
+    try {
+      controlled();
+      signInChecked();
+      const mid = await during;
+      const after = await addonAreas(ctx, browsingContext, paintable());
+      if (!mid || !after) {
+        throw refused("zenius couldn't find where it paints, to paint over it");
+      }
+      still = mid.key === before.key && after.key === before.key;
+    } catch (e) {
+      bitmap.close();
+      throw e;
+    }
+    if (still) {
+      const cover = coverRects(before.areas, { rect, scale, fullPage, sx: before.sx, sy: before.sy });
+      return { bitmap, cover, covered: before.areas.length };
+    }
+    bitmap.close();
+    if (tries >= COVER_TRIES) {
+      throw refused(`it moved while the screenshot was painted, ${COVER_TRIES} times, so zenius couldn't paint over it. Try again when the page is still`);
+    }
+  }
+}
+
+/**
  * Ego's captureScreenshot: CSS pixels whatever the devicePixelRatio; the
  * viewport at its scroll offset, the whole document for fullPage, or a clip
  * in document coordinates (its `scale` multiplies device pixels, as CDP's).
- * The parent paints the page (drawSnapshot), so a busy page doesn't block it.
  *
  * As in Ego, a shot shows what's on screen: the viewport has its scrollbars,
  * and so does a clip wholly inside the viewport, which is cut from the
@@ -904,7 +1031,8 @@ async function assessFrames(service, top) {
  * as Ego's Chromium draws beyond the viewport.
  */
 async function screenshot(ctx, params) {
-  const { browser, browsingContext, page } = ctx.resolvePage(params);
+  const rp = ctx.resolvePage(params);
+  const { browser, browsingContext } = rp;
   const options = params.options ?? {};
   screenshotOptions(options);
   const win = browser.ownerDocument.defaultView;
@@ -929,89 +1057,280 @@ async function screenshot(ctx, params) {
     const m = await metrics();
     rect = new win.DOMRect(0, 0, m.pw, m.ph);
   }
-  // The sign-in rules: the page's process assesses the document and refuses
-  // a sign-in result (the call's gate); a viewport shot makes no other call
-  // before its paint. Every frame is asked to assess its own document too,
-  // so the parent knows each sign-in result the paint would show.
-  await ctx.content(browsingContext, "signinguard#check", {});
-  await assessFrames(ctx.service, browsingContext);
-  const wgp = browsingContext.currentWindowGlobal;
-  if (!wgp) {
-    throw new ZenError("ZEN_PAGE_UNRESPONSIVE", "the page has no document to capture", { reason: "no_window_global" });
+  const { bitmap, cover, covered } = await paintPage(ctx, rp, "page.screenshot", { rect, scale, fullPage });
+  const canvas = canvasOf(browser.ownerDocument, bitmap, cut && cropOf(bitmap, cut, scale), cover);
+  return { mimeType: "image/png", base64: await base64Of(await encoded(canvas)), ...(covered ? { covered } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// Looks: an image for the agent itself
+//
+// page.look is zenius mcp's look_at_page: a screenshot the agent sees, so it
+// goes back small enough for a model to take as it is. Its client gives the
+// limits (sdk/src/limits.ts), and the page is painted at the scale that fits
+// them, not painted large and shrunk. With the image go the numbers that map
+// a point of it back to the page.
+
+const LOOK_LIMITS = ["edge", "tokens", "square", "bytes"];
+
+/**
+ * Gecko paints at no smaller scale, and takes a smaller one as this. So a
+ * page over 31,360 px tall, which needs one, is painted at this and shrunk
+ * the rest of the way: else its image would be over the limits, and the
+ * numbers that map its points wrong.
+ */
+const MIN_PAINT_SCALE = 0.05;
+/** The most pixels Gecko paints a side: a larger paint fails, and says nothing of why. */
+const MAX_PAINT_SIDE = 65_535;
+
+/** page.look's parameters, checked: one area at most, and the image's limits. */
+function lookParams({ target, rect, full, limits }) {
+  const invalid = why => new ZenError("ZEN_INVALID_ARGUMENT", `page.look ${why}`);
+  if (target !== undefined && (typeof target !== "string" || !target.trim())) {
+    throw invalid("target must be a ref or a selector");
   }
-  // The paint covers every frame: a sign-in result in any of them refuses
-  // the shot, checked before the paint and after it, and the paint must be
-  // of the document that was checked.
-  const signInChecked = () => {
-    const found = signInResultInTab(browsingContext);
-    if (found) {
-      const { message, data } = signInRefusal("page.screenshot", found.flag, found.frame);
-      throw new ZenError("ZEN_SIGN_IN_PAGE", message, data);
+  if (rect !== undefined && !isArea(rect)) {
+    throw invalid("rect must be {x, y, width, height}: CSS pixels from the document's top left, with a width and a height above 0");
+  }
+  if (full !== undefined && typeof full !== "boolean") {
+    throw invalid("full must be a boolean");
+  }
+  if ([target !== undefined, rect !== undefined, full === true].filter(Boolean).length > 1) {
+    throw invalid("takes one of target, rect and full");
+  }
+  if (
+    !limits ||
+    !LOOK_LIMITS.every(name => positive(limits[name])) ||
+    !(positive(limits.shrink) && limits.shrink < 1) ||
+    !Array.isArray(limits.qualities) ||
+    !limits.qualities.every(q => positive(q) && q <= 1)
+  ) {
+    throw invalid(`limits must give ${LOOK_LIMITS.join(", ")}, shrink (below 1) and qualities (JPEG's, up to 1)`);
+  }
+  return { target, rect, full: full === true, limits };
+}
+
+/** The part two boxes share, null for none. */
+function overlap(a, b) {
+  if (!a || !b) {
+    return null;
+  }
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const w = Math.min(a.x + a.w, b.x + b.w) - x;
+  const h = Math.min(a.y + a.h, b.y + b.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/**
+ * Where an element shows: its box brought up to the page through the frames
+ * that hold it, as addonAreas brings an add-on's frame, and cut to what each
+ * frame, and each scrolled part of a page, has in its view. A page may clip a
+ * frame in it the same way, such as one in a list or a carousel. What's
+ * clipped isn't painted anywhere: the page shows something else there, and a
+ * look never scrolls.
+ *
+ * @returns {Promise<{step: object, area: object|null, origin: object|null, w: number, h: number}>}
+ *   `area`: the part that shows, in the document's CSS pixels, null for
+ *   none; `origin`: the whole box's top left there, null when a frame on the
+ *   way is scaled or turned, so that no offset in the element fits; `w` and
+ *   `h`: the whole box's size
+ */
+async function elementArea(ctx, rp, target) {
+  const top = rp.browsingContext;
+  const found = await lazy.findShown(ctx, rp, "page.look", target);
+  const { box } = found;
+  const origin = { x: box.x, y: box.y };
+  let straight = true;
+  let shown = found.shown;
+  // The document `shown` is in the viewport of: its size there, and its scroll.
+  let holder = found;
+  for (let bc = BrowsingContext.get(found.bcId); shown && bc !== top; bc = bc.parent) {
+    const up = bc?.parent ? await ctx.content(bc.parent, "nav#frameBoxes", { content: [bc.id] }) : null;
+    const frame = up?.frames[0];
+    if (!frame || frame.missing) {
+      throw new ZenError("ZEN_PAGE_UNRESPONSIVE", "the element's frame went away: look again", { reason: "context_destroyed" });
     }
-    if (browsingContext.currentWindowGlobal !== wgp) {
-      throw new ZenError("ZEN_PAGE_UNRESPONSIVE", "the page changed while the screenshot was painted: take it again", { reason: "context_destroyed" });
+    if (frame.hidden) {
+      shown = null;
+      break;
     }
+    straight &&= frame.aligned && Math.abs(frame.w - holder.vw) < 1 && Math.abs(frame.h - holder.vh) < 1;
+    origin.x += frame.x;
+    origin.y += frame.y;
+    shown = overlap(mapUp(shown, frame, holder.vw, holder.vh), frame.shown);
+    holder = up;
+  }
+  const { sx, sy } = holder;
+  return {
+    step: found.step,
+    area: shown && { x: shown.x + sx, y: shown.y + sy, width: shown.w, height: shown.h },
+    origin: straight ? { x: origin.x + sx, y: origin.y + sy } : null,
+    w: box.w,
+    h: box.h,
   };
-  // I5: drawSnapshot paints the page's frames too, and the metrics above
-  // waited: check the document it paints and every frame, then again after.
-  // An add-on's frames are painted over, placed before, during and after
-  // the paint (addonAreas).
-  const refused = why =>
-    new ZenError(
-      "ZEN_PAGE_NOT_WEB_CONTENT",
-      `page.screenshot refused: an add-on's frame is in this page (${page.label}), and ${why}. Such a frame can show the user's own data, as a password manager's menu shows saved logins. page.snapshot still works: it leaves such frames out.`,
-      { method: "page.screenshot", page: page.label, frame: true }
-    );
-  // With painting over off, an add-on's frame in the page refuses the shot,
-  // shown or hidden: the page's script could show a hidden one for the
-  // paint. Checked before and after the paint, so one that comes meanwhile
-  // refuses it too.
-  const paintable = () => {
-    const frames = checkPaintable("page.screenshot", browser, page.label);
-    if (frames.length && !addonPaintOver) {
+}
+
+/**
+ * The part of an area (document coordinates) that's on the page: as far as
+ * the page scrolls, to the left too where it's written right to left. Null
+ * when none is, as for a skip link a site keeps far off the page: a paint
+ * there would be blank.
+ */
+function onPage({ x, y, width, height }, m) {
+  const x0 = Math.max(x, Math.min(0, m.w - m.pw));
+  const y0 = Math.max(y, 0);
+  const x1 = Math.min(x + width, Math.max(m.w, m.pw));
+  const y1 = Math.min(y + height, Math.max(m.h, m.ph));
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
+}
+
+/**
+ * The largest scale, at most one pixel per CSS pixel, at which an image of
+ * `width`x`height` CSS pixels fits: its longer side, and its visual tokens,
+ * one for each square it touches. A larger scale only ever makes both
+ * larger, so halving finds it.
+ */
+function scaleToFit(width, height, { edge, tokens, square }) {
+  const fits = scale => {
+    const w = Math.ceil(width * scale);
+    const h = Math.ceil(height * scale);
+    return Math.max(w, h) <= edge && Math.ceil(w / square) * Math.ceil(h / square) <= tokens;
+  };
+  if (fits(1)) {
+    return 1;
+  }
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < 40; i++) {
+    const middle = (low + high) / 2;
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+/** A canvas's first encoding of at most `bytes` bytes: PNG, which loses nothing, then JPEG by its qualities. Null when none is. */
+async function encodedWithin(canvas, { bytes, qualities }) {
+  for (const [type, quality] of [["image/png"], ...qualities.map(q => ["image/jpeg", q])]) {
+    const blob = await encoded(canvas, type, quality);
+    if (blob.size <= bytes) {
+      return blob;
+    }
+  }
+  return null;
+}
+
+/**
+ * page.look: what's in view, an element, a part of the page or all of it, as
+ * an image within `limits`. It shows what page.screenshot shows of the same
+ * area, by the same paint and checks, and the page never scrolls for it.
+ */
+async function look(ctx, params) {
+  const what = lookParams(params);
+  // Over the bytes at every quality, it looks again, smaller. The page may
+  // have scrolled, changed or gone to another by then, so each try finds
+  // the area afresh: the numbers are always its own picture's.
+  for (let part = 1; ; part *= what.limits.shrink) {
+    const image = await lookOnce(ctx, params, what, part);
+    if (image) {
+      return image;
+    }
+  }
+}
+
+/** One picture of a look, at `part` of the largest scale that fits its limits. Null when it's over the bytes. */
+async function lookOnce(ctx, params, { target, rect: asked, full, limits }, part) {
+  const rp = ctx.resolvePage(params);
+  // A later try reads the page anew, which may be the user's by now.
+  ctx.spaces.gate(rp.space, "read");
+  const { browser, browsingContext } = rp;
+  const win = browser.ownerDocument.defaultView;
+  const element = target === undefined ? null : await elementArea(ctx, rp, target);
+  if (element) {
+    // What the look found, for the task's step (input/steps.sys.mjs).
+    ctx.step = { target: element.step };
+    if (!element.area) {
       throw new ZenError(
-        "ZEN_PAGE_NOT_WEB_CONTENT",
-        `page.screenshot refused: an add-on's frame is in this page (${page.label}). A screenshot would paint it, and such a frame can show the user's own data, as a password manager's menu shows saved logins. It stays refused while the frame is in the page, even hidden. page.snapshot still works: it leaves such frames out.`,
-        { method: "page.screenshot", page: page.label, frame: true }
+        "ZEN_NOT_ACTIONABLE",
+        "page.look failed: the element is scrolled out of its frame's view, or of the part of the page that holds it, so none of it shows. Scroll to it, then look again",
+        { reason: "hidden" }
       );
     }
-    return frames;
-  };
-  for (let tries = 1; ; tries++) {
-    const frames = paintable();
-    signInChecked();
-    const before = await addonAreas(ctx, browsingContext, frames);
-    if (!before) {
-      throw refused("zenius couldn't find where it paints, to paint over it");
+  }
+  const m = await ctx.content(browsingContext, "nav#metrics", {});
+  let area = { x: m.sx, y: m.sy, width: m.w, height: m.h };
+  /** On screen: cut from the viewport's snapshot, as a screenshot's clip is. Else drawn from the document. */
+  let cut = null;
+  let drawn = false;
+  if (full) {
+    area = { x: 0, y: 0, width: m.pw || m.w, height: m.ph || m.h };
+    drawn = true;
+  } else if (element || asked) {
+    area = onPage(element?.area ?? asked, m);
+    if (!area) {
+      const size = `the page is ${Math.max(m.w, m.pw)} x ${Math.max(m.h, m.ph)} CSS pixels`;
+      throw element
+        ? new ZenError("ZEN_NOT_ACTIONABLE", `page.look failed: the element is off the page, where nothing shows: ${size}`, { reason: "hidden" })
+        : new ZenError("ZEN_INVALID_ARGUMENT", `page.look rect is off the page: ${size}`);
     }
-    // Full page draws position:fixed elements once, where they sit at
-    // scroll 0.
-    const painting = wgp.drawSnapshot(rect, scale, "white", { resetScrollPosition: fullPage });
-    const during = addonAreas(ctx, browsingContext, frames);
-    const bitmap = await painting;
-    let still = false;
-    try {
-      signInChecked();
-      const mid = await during;
-      const after = await addonAreas(ctx, browsingContext, paintable());
-      if (!mid || !after) {
-        throw refused("zenius couldn't find where it paints, to paint over it");
-      }
-      still = mid.key === before.key && after.key === before.key;
-    } catch (e) {
-      bitmap.close();
-      throw e;
-    }
-    if (still) {
-      const cover = coverRects(before.areas, { rect, scale, fullPage, sx: before.sx, sy: before.sy });
-      const bytes = await encodePNG(browser.ownerDocument, bitmap, cut && cropOf(bitmap, cut, scale), cover);
-      return { mimeType: "image/png", base64: toBase64(bytes), ...(before.areas.length ? { covered: before.areas.length } : {}) };
-    }
-    bitmap.close();
-    if (tries >= COVER_TRIES) {
-      throw refused(`it moved while the screenshot was painted, ${COVER_TRIES} times, so zenius couldn't paint over it. Try again when the page is still`);
+    if (onScreen(area, m)) {
+      cut = { x: area.x - m.sx, y: area.y - m.sy, width: area.width, height: area.height };
+    } else {
+      drawn = true;
     }
   }
+  if (drawn) {
+    // drawSnapshot takes whole CSS pixels, and rounds a part of one out.
+    const x = Math.floor(area.x);
+    const y = Math.floor(area.y);
+    area = { x, y, width: Math.ceil(area.x + area.width) - x, height: Math.ceil(area.y + area.height) - y };
+  }
+  const scale = scaleToFit(area.width, area.height, limits) * part;
+  const painted = Math.max(scale, MIN_PAINT_SCALE);
+  if (Math.max(area.width, area.height) * painted > MAX_PAINT_SIDE) {
+    throw new ZenError(
+      "ZEN_INVALID_ARGUMENT",
+      `page.look can't show ${Math.round(area.width)} x ${Math.round(area.height)} CSS pixels in one image: look at a smaller part, with rect`
+    );
+  }
+  // A paint has at least a pixel each way: at a small scale, a thin area
+  // takes in what's beside it.
+  const least = painted === 1 ? 1 : Math.floor(1 / painted) + 1;
+  const rect = drawn ? new win.DOMRect(area.x, area.y, Math.max(area.width, least), Math.max(area.height, least)) : null;
+  const { bitmap, cover, covered } = await paintPage(ctx, rp, "page.look", { rect, scale: painted, fullPage: full });
+  const crop = cut && cropOf(bitmap, cut, painted);
+  const canvas = canvasOf(browser.ownerDocument, bitmap, crop, cover, scale / painted);
+  const image = await encodedWithin(canvas, limits);
+  if (!image) {
+    // The next one would have no pixel left one way.
+    if (Math.min(canvas.width, canvas.height) * limits.shrink < 1) {
+      throw new ZenError("ZEN_INVALID_ARGUMENT", `page.look can't make an image of at most ${limits.bytes} bytes`);
+    }
+    return null;
+  }
+  // Where the image's own top left is: a cut starts at a pixel of the snapshot.
+  const x = crop ? m.sx + crop.sx / painted : area.x;
+  const y = crop ? m.sy + crop.sy / painted : area.y;
+  return {
+    mimeType: image.type,
+    base64: await base64Of(image),
+    width: canvas.width,
+    height: canvas.height,
+    k: 1 / scale,
+    x,
+    y,
+    w: rect?.width ?? area.width,
+    h: rect?.height ?? area.height,
+    sx: m.sx,
+    sy: m.sy,
+    // The whole element, and where in it the image starts.
+    ...(element?.origin ? { element: { w: element.w, h: element.h, x: x - element.origin.x, y: y - element.origin.y } } : {}),
+    ...(covered ? { covered } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,6 +1345,7 @@ export const access = {
   "page.waitForFunction": "mutate",
   "page.waitForSelector": "read",
   "page.screenshot": "read",
+  "page.look": "read",
   "page.info": "read",
   "page.events": "read",
   "page.acceptDialog": "mutate",
@@ -1037,6 +1357,7 @@ export const i5 = {
   "page.waitForFunction": "document",
   "page.waitForSelector": "document",
   "page.screenshot": "document",
+  "page.look": "document",
   "page.info": "outside",
   "page.events": "outside",
   "page.acceptDialog": "document",
@@ -1054,6 +1375,8 @@ export const methods = {
   "page.waitForSelector": waitForSelector,
 
   "page.screenshot": screenshot,
+
+  "page.look": look,
 
   "page.info": async (ctx, params) => {
     const { browser, browsingContext } = ctx.resolvePage(params);

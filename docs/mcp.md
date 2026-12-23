@@ -18,6 +18,7 @@ the same words (the SDK's error guide).
 | `open` | `Open shop.example.com/checkout` | Opens a page in a new tab of the agent's task. The first open starts a task of its own, named by `task`; a name another task has gets a number (`Tokyo flights 2`). |
 | `goto` | `Go to shop.example.com/checkout` | Loads a page in one of the task's tabs. |
 | `read_page` | `Read the page`, `Read the whole page`, `Read part of the page` | Returns what's in view of the tab as text, each element with a ref (`[ref=12]`); `full: true` reads the whole page, `root` one part. When there's more out of view, the text ends by saying so. |
+| `look_at_page` | `Look at the page`, `Look at "<element>"`, `Look at part of the page`, `Look at the whole page` | Returns an image of the tab to the agent, and saves no file: what's in view, or one of an element (`element` and `target`), a part of the page (`rect`, `{x, y, width, height}` in CSS pixels from the page's top left) or the whole page (`full: true`). It never scrolls the page. Its text says where the image is on the page and how a point of it maps back (below). |
 | `click` | `Click "<element>"` | Clicks an element, by its ref (`ref=12`) or a selector: at its middle, or at `position` (`{x, y}`, CSS pixels from its top left), such as one square of a board. When another element covers that point, the error names it and the point; `force: true` clicks there anyway, and that element takes the click, as it would a user's. |
 | `hover` | `Hover over "<element>"` | Moves the pointer over an element, as for a menu that opens on hover; `position` and `force` as for `click`. |
 | `drag` | `Drag "<element>" to "<to_element>"` | Presses on an element (`target`), moves to another (`to_target`) and releases there, as for a board's piece or a slider; `position` and `to_position` pick the points, and `force` as for `click`. |
@@ -42,6 +43,13 @@ error's code (such as `ZEN_SELECTOR_NOT_FOUND: …`) with the error guide's
 explanation and next step. The code is for the agent; the step stays the
 user's line.
 
+A result is a list of blocks, text first: the step, then what the call did
+and what the agent should hear (its downloads, say). What a tool adds to
+that text follows it in order, text or image, built the same way for every
+tool (`resultContent`). A script's result ends with the server's own lines
+in a block apart, which the script's output can't write. Today only
+`look_at_page` adds an image, one a call.
+
 The server runs one call at a time, in order: a task's steps depend on the
 ones before. A call its client cancels (MCP's `notifications/cancelled`, as
 Claude Code sends when the user interrupts it) ends at once, wherever it is
@@ -50,6 +58,33 @@ call starts. The runtime stops what the call was running too: a `wait`
 for the user or for a page ends in Zen as well, and its step reads
 stopped. An action still looking for its element ends without acting; one
 already under way finishes.
+
+## The agent's look at a page
+
+`look_at_page` is `page.look` (PROTOCOL.md), which takes the picture as
+`page.screenshot` does: under the same control gate, sign-in rules and
+add-on frame rules, by the same code.
+
+- **The image fits a model as it is**, since a client or model that shrinks
+  it would break the mapping: at most 1568 px on its longer side and 1568
+  visual tokens (a token is a square of 28 px), Claude's standard tier. It's
+  never larger than one pixel per CSS pixel. The numbers are in
+  `sdk/src/limits.ts`, and go to the runtime with each call.
+- **Its bytes** stay under a cap too (`LOOK_MAX_BYTES`, 500,000), since some
+  agents' clients re-encode or cut a larger result: a PNG if it fits, else a
+  JPEG at quality 0.85, 0.7, then 0.55, else a smaller image, by 0.75 a
+  step, tried the same way.
+- **Its text** gives the area on the page in CSS pixels, the page's scroll,
+  the image's size and its scale, as "1 image px = k CSS px", and how a point
+  of the image maps back. For an element that's the `position` which `click`,
+  `hover` and `drag` take. For the rest it's the point of the page, and of
+  the view, where a script's `page.mouse` clicks.
+- Above 3 CSS pixels a pixel, as for a long page, the text says to look at
+  parts with `rect`.
+- **An element's image** is its box. What a frame or a scrolled list around
+  it hides isn't painted anywhere, so the image has only the part they show,
+  and the text says so and maps from it. An element hidden whole is an
+  error that says to scroll to it.
 
 ## A task of its own
 
@@ -348,7 +383,10 @@ folders, and may use `page.fetch`; the runtime's URL rules hold for it.
 - No `dev.*` method, no zenius or Zen settings, no shell, no file system.
 - No file upload. It would let the agent send any local file to a site.
   Uploads come later, limited to files the user attached.
-- No screenshots (they're written to disk) and no `page.fetch`.
+- No screenshot files, and no `page.fetch`. `look_at_page` gives its image to
+  the agent alone, and zenius itself writes no file of it. The agent's own
+  CLI may keep one, as Claude Code does in its session's `tool-results`
+  folder.
 - Only `http` and `https` pages. `file:`, `data:` and browser URLs are
   refused before anything reaches Zen.
 

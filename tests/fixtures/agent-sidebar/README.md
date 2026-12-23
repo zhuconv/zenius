@@ -25,6 +25,9 @@ The mock's keywords that matter here:
 - `SCENARIO:trip` calls hand_off, then a wait for the user, so Needs you
   until the zenius task is handed back.
 - `SCENARIO:weather` opens, reads and finishes, so Done.
+- `SCENARIO:look` opens a page and looks at it each way `look_at_page`
+  takes, whose steps show no image. `SCENARIO:look-codex` is the same as
+  codex-acp reports it.
 - `QUESTION` ends its answer with a question, so Needs you.
 - `CHOICES` asks, lists the choices, then says what it does once the user
   picks (Needs you too).

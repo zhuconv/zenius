@@ -15,7 +15,7 @@ import { describe, it } from "node:test";
 import { guardHome } from "../../tests/lib/scratch-home.mjs";
 import { ZeniusError } from "../src/errors.ts";
 import { settleWithin } from "../src/feedback.ts";
-import { callTool, reportWaitS, Session, stepFor, toolList } from "../src/mcp.ts";
+import { callTool, handle, reportWaitS, resultContent, Session, stepFor, toolList } from "../src/mcp.ts";
 import { insideFolder } from "../src/mcp-script.ts";
 import { CLI } from "./helpers.ts";
 import { hookedNotice } from "../src/page.ts";
@@ -328,7 +328,7 @@ async function withSession(
   const session = new Session({});
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const result = await callTool(session, name, args);
-    return { text: result.content.map((part) => part.text).join("\n"), isError: result.isError };
+    return { text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), isError: result.isError };
   };
   const download = (id: string, state: string, more: Record<string, unknown> = {}) =>
     mock.emit("download", { space: session.task.id, page: "p1", download: id, url: "https://shop.example.com/r", suggestedFilename: "report.pdf", state, ...more });
@@ -342,6 +342,164 @@ async function withSession(
     await mock.stop();
   }
 }
+
+// The agent's look at its page. tests/observe/look.test.mjs has the image
+// itself, tests/ux/look-mcp.test.mjs the server with a real Zen.
+describe("zenius mcp look_at_page", () => {
+  const LOOK = { mimeType: "image/jpeg", base64: "aW1hZ2U=", width: 586, height: 376, k: 2, x: 0, y: 1200, w: 1172, h: 752, sx: 0, sy: 1200 };
+  const looked = async (args: Record<string, unknown>, answer: Record<string, unknown> = {}) => {
+    let result: Awaited<ReturnType<typeof callTool>> | undefined;
+    let asked: Record<string, unknown> | undefined;
+    await withSession(async ({ session, mock, download }) => {
+      mock.handle("page.look", (params) => {
+        asked = params;
+        return { ...LOOK, ...answer };
+      });
+      download("download-1", "started");
+      result = await callTool(session, "look_at_page", args);
+    });
+    const [first] = result!.content;
+    return { ...result!, asked, lines: first.text.split("\n") };
+  };
+
+  it("names what it looks at in the user's step", () => {
+    assert.equal(stepFor("look_at_page", {}), "Look at the page");
+    assert.equal(stepFor("look_at_page", { full: false }), "Look at the page");
+    assert.equal(stepFor("look_at_page", { element: "Search", target: "ref=4" }), 'Look at "Search"');
+    assert.equal(stepFor("look_at_page", { rect: { x: 0, y: 0, width: 5, height: 5 } }), "Look at part of the page");
+    assert.equal(stepFor("look_at_page", { full: true }), "Look at the whole page");
+  });
+
+  it("asks for one area within the limits, and returns its text, the task's news in it, then the image last", async () => {
+    const seen = await looked({});
+    assert.deepEqual(seen.asked!.limits, { edge: 1568, tokens: 1568, square: 28, bytes: 500_000, qualities: [0.85, 0.7, 0.55], shrink: 0.75 });
+    assert.deepEqual(
+      ["target", "rect", "full"].filter((name) => name in seen.asked!),
+      [],
+    );
+    assert.equal(seen.content.length, 2);
+    assert.deepEqual(seen.content[1], { type: "image", data: "aW1hZ2U=", mimeType: "image/jpeg" });
+    assert.deepEqual(seen.lines.slice(0, 1), ["Look at the page"]);
+    assert.match(seen.lines[1]!, /^p1: .*https:\/\/shop\.example\.com\//);
+    assert.deepEqual(seen.lines.slice(2, 5), [
+      "The image shows what's in view: 1172 x 752 CSS px from (0, 1200) of the page, which is scrolled to (0, 1200).",
+      "It's 586 x 376 px: 1 image px = 2 CSS px.",
+      "The image's point (x, y) is (2*x, 2*y + 1200) of the page, and (2*x, 2*y) of the view, where a script's page.mouse clicks.",
+    ]);
+    assert.match(seen.lines[5]!, /^p1 started downloading "report\.pdf"/);
+    assert.equal(seen.lines.length, 6);
+  });
+
+  it("says how a point of an element's image is click's position, and when only a part of the element shows", async () => {
+    const whole = await looked({ element: "Map", target: "ref=4" }, { k: 1, width: 300, height: 160, x: 200, y: 600, w: 300, h: 160, element: { w: 300, h: 160, x: 0, y: 0 } });
+    assert.equal(whole.asked!.target, "ref=4");
+    assert.equal(whole.lines[0], 'Look at "Map"');
+    assert.deepEqual(whole.lines.slice(2, 5), [
+      "The image shows the element: 300 x 160 CSS px from (200, 600) of the page, which is scrolled to (0, 1200).",
+      "It's 300 x 160 px: 1 image px = 1 CSS px.",
+      "For click, hover and drag on this element, the image's point (x, y) is position: { x: x, y: y }.",
+    ]);
+    const cut = await looked({ element: "Rows", target: "ref=4" }, { k: 1.25, x: 60, y: 1000, w: 200, h: 120, element: { w: 200, h: 600, x: 0, y: 50 } });
+    assert.deepEqual(cut.lines.slice(4, 6), [
+      "Only a part of the element's 200 x 600 CSS px shows: what holds it is scrolled, or cuts it off.",
+      "For click, hover and drag on this element, the image's point (x, y) is position: { x: 1.25*x, y: 1.25*y + 50 }.",
+    ]);
+    // In a scaled frame no offset in the element fits: the page's points do.
+    const scaled = await looked({ element: "Map", target: "ref=4" }, { k: 1 });
+    assert.match(scaled.lines[4]!, /^The image's point \(x, y\) is \(x, y \+ 1200\) of the page, and \(x, y\) of the view/);
+  });
+
+  it("says that a page drawn small is hard to read, and what was painted over", async () => {
+    const rect = { x: 10, y: 20, width: 30, height: 40 };
+    const part = await looked({ rect }, { k: 3 });
+    assert.deepEqual(part.asked!.rect, rect);
+    assert.match(part.lines[2]!, /^The image shows that part: /);
+    assert.ok(!part.content[0].text.includes("hard to read"));
+    const full = await looked({ full: true }, { k: 5.739795918, covered: 2 });
+    assert.equal(full.asked!.full, true);
+    assert.match(full.lines[2]!, /^The image shows the whole page: /);
+    assert.equal(full.lines[3], "It's 586 x 376 px: 1 image px = 5.7398 CSS px.");
+    assert.deepEqual(full.lines.slice(5, 7), ["This small, text is hard to read: look at parts of the page with rect.", "2 add-on frames are painted over in gray."]);
+  });
+
+  it("takes one area at most: anything else says what to give, and asks the runtime for nothing", async () => {
+    const rect = { x: 0, y: 0, width: 10, height: 10 };
+    for (const [args, why] of [
+      [{ element: "Map", target: "ref=4", full: true }, /look at one thing at a time: an element \(element and target\), a part of the page/],
+      [{ rect, full: true }, /look at one thing at a time/],
+      [{ element: "Map", target: "ref=4", rect }, /look at one thing at a time/],
+      [{ element: "Map" }, /give both element, what the user reads, and target, its ref or a selector$/],
+      [{ target: "ref=4" }, /give both element, what the user reads, and target, its ref or a selector$/],
+      // A rect named with element, as agents do: the refusal says to leave it out.
+      [{ element: "Target card", rect }, /give both element, .*; to look at a part of the page or the whole of it, give neither, only rect or full$/],
+      [{ element: "Page", full: true }, /give both element, .*; to look at a part of the page or the whole of it, give neither, only rect or full$/],
+      [{ rect: { ...rect, width: 0 } }, /rect must be \{x, y, width, height\}/],
+      [{ rect: { x: 0, y: 0 } }, /rect must be \{x, y, width, height\}/],
+      [{ rect: { ...rect, scale: 2 } }, /rect must be \{x, y, width, height\}/],
+      [{ rect: [0, 0, 10, 10] }, /rect must be \{x, y, width, height\}/],
+      [{ full: "yes" }, /full must be true or false/],
+      [{ selector: "#map" }, /look_at_page takes no "selector": give an element/],
+    ] as const) {
+      const failed = await looked(args);
+      assert.equal(failed.isError, true, JSON.stringify(args));
+      assert.match(failed.lines[1]!, why);
+      assert.equal(failed.asked, undefined);
+      assert.deepEqual(failed.content.map((part) => part.type), ["text"]);
+    }
+    // agy adds a summary of its own to every call.
+    assert.equal((await looked({ toolSummary: "Looking" })).isError, undefined);
+  });
+
+  it("is offered beside read_page, to look and not to change, but not in Chat", async () => {
+    const names = toolList().map((tool) => tool.name);
+    assert.equal(names[names.indexOf("read_page") + 1], "look_at_page");
+    const tool = toolList().find((entry) => entry.name === "look_at_page")!;
+    assert.deepEqual(tool.annotations, { title: "Look at page", readOnlyHint: true, openWorldHint: true });
+    for (const words of [
+      "returns an image of it to you",
+      "an element (element and target, always both)",
+      "For what read_page gives no ref, such as a card or a picture, use rect",
+      "It saves no file",
+      "use read_page",
+    ]) {
+      assert.ok(String(tool.description).includes(words), words);
+    }
+    // Of the tools that take an element, only this one works without: its schema says the two go together.
+    const { properties } = tool.inputSchema as { properties: Record<string, { description: string }> };
+    assert.match(properties.element!.description, /the user sees it as the step\. Give it only with target, never with rect or full\.$/);
+    assert.match(properties.target!.description, /Give it only with element: the image shows that element\.$/);
+    const chat = (await handle(new Session({}, { docsOnly: true }), { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: Array<{ name: string }> } };
+    assert.ok(chat.result.tools.length > 0 && !chat.result.tools.some((entry) => entry.name === "look_at_page"));
+  });
+});
+
+// What every tool's result is made of: a tool that adds blocks needs nothing
+// more of callTool, however many they are.
+describe("zenius mcp results", () => {
+  const image = (data: string) => ({ type: "image", data, mimeType: "image/png" }) as const;
+  const text = (words: string) => ({ type: "text", text: words }) as const;
+
+  it("keep a tool's blocks in its order, two images among text too, after the text with the step and what the agent should hear", () => {
+    const blocks = [image("Zmlyc3Q="), text("between them"), image("c2Vjb25k"), text("after both")];
+    assert.deepEqual(resultContent({ step: "Compare two pages", text: "Done.", blocks }, ["Switch back to a@example.com."], ["p1 started downloading"]), [
+      text("Compare two pages\nSwitch back to a@example.com.\nDone.\np1 started downloading"),
+      ...blocks,
+    ]);
+  });
+
+  it("keep the server's own lines last and apart from a script's, whatever comes between them", () => {
+    const server = ["Uploaded a file"];
+    const script = { step: "Run a script", text: "Returned: 1", server };
+    assert.deepEqual(resultContent(script, ["Switch back."], ["p1 downloaded"]), [text("Run a script\nReturned: 1"), text("Switch back.\nUploaded a file\np1 downloaded")]);
+    const blocks = [image("Zmlyc3Q="), text("between them"), image("c2Vjb25k")];
+    assert.deepEqual(resultContent({ ...script, blocks }, [], []), [text("Run a script\nReturned: 1"), ...blocks, text("Uploaded a file")]);
+    assert.deepEqual(resultContent({ ...script, server: [] }, [], []), [text("Run a script\nReturned: 1")]);
+  });
+
+  it("are one text block when a tool adds none", () => {
+    assert.deepEqual(resultContent({ step: 'Click "Go"', text: "Done." }, [], []), [text('Click "Go"\nDone.')]);
+  });
+});
 
 const TOO_MANY =
   "zenius refused a download from https://shop.example.com/big: the task holds 50 downloads, the most it may (zenius.observe.downloads.maxCount). Tell the user.";
@@ -958,7 +1116,7 @@ async function afterFinish(
   const session = new Session(env);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const result = await callTool(session, name, args);
-    return { text: result.content.map((part) => part.text).join("\n"), isError: result.isError };
+    return { text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), isError: result.isError };
   };
   try {
     await call("open", { url: "https://shop.example.com/" });

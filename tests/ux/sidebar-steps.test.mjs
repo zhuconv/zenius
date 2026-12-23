@@ -7,8 +7,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { IMAGE_BYTES } from "../fixtures/look-page.mjs";
 import { iso } from "./lib.mjs";
-import { chrome, dir, h, mockLog, promptWith, startSidebar, stopSidebar, useMock } from "./sidebar-lib.mjs";
+import { chrome, dir, h, mockLog, promptWith, startSidebar, stopSidebar, useMock, www } from "./sidebar-lib.mjs";
 
 before(async () => {
   await startSidebar();
@@ -1135,4 +1136,116 @@ test("editing a message sent mid-turn after the agent's own steps (issue #3: a s
   assert.deepEqual(out.after.roles, ["user", "assistant", "user", "assistant", "tool", "tool", "tool", "note", "user", "assistant"], JSON.stringify(out.after));
   assert.equal(out.after.note, "The agent went back before the last 3 steps and 2 messages above, and forgot them.");
   assert.match(out.after.last ?? "", /^Echo: Which account, work or personal\? I'm about to take a screenshot\./);
+});
+
+/** The mock's four looks at its page (its LOOKS), as the user reads them. */
+const LOOKS = ["Look at the page", 'Look at "Search"', "Look at part of the page", "Look at the whole page"];
+
+for (const [adapter, scenario, more] of [
+  ["claude-agent-acp", "look", []],
+  // Then one whose result was too large for codex-acp: a text of its JSON, cut in the middle.
+  ["codex-acp", "look-codex", ["Look at the page"]],
+]) {
+  test(`the agent's looks at its page, as ${adapter} reports them: a step each, worded the same while it runs and once it's done, and nothing of the image in the chat, its fold, the tasks file or the log`, async () => {
+    await useMock();
+    const out = await chrome(
+      `
+      const A = win.ucAgentSidebar.AgentService;
+      const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
+      const image = new RegExp(arg.image);
+      /** Every string in a value, however deep. */
+      const strings = (v, seen = new Set()) => {
+        if (typeof v === "string") return [v];
+        if (!v || typeof v !== "object" || seen.has(v)) return [];
+        seen.add(v);
+        return Object.values(v).flatMap(x => strings(x, seen));
+      };
+      const has = v => strings(v).some(s => image.test(s));
+      const logged = Cc["@mozilla.org/consoleAPI-storage;1"].getService(Ci.nsIConsoleAPIStorage);
+      Services.prefs.setBoolPref("uc.agent-sidebar.debug", true);
+      logged.clearEvents();
+      Services.console.reset();
+      await S.openPanel();
+      // What each update from the adapter made of the step, and whether it carried the image.
+      const took = [];
+      const real = A.takeToolUpdate;
+      A.takeToolUpdate = function (conv, tool, update) {
+        real.call(this, conv, tool, update);
+        if (tool.zen === "look_at_page") took.push({ id: tool.id, status: tool.status, step: tool.step, image: has(update) });
+      };
+      let conv;
+      try {
+        conv = A.tasks.get(await startWorkChat(win, { text: "SCENARIO:" + arg.scenario, source: "new" }));
+        await S.until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant" && conv.messages.at(-1).text.startsWith("The search form"), 60000);
+        await S.sleep(300);
+        await A.saveTasks();
+        const saved = (await IOUtils.readJSON(A.tasksPath())).tasks.find(t => t.uid === conv.uid);
+        const looks = conv.messages.filter(m => m.role === "tool" && m.zen === "look_at_page");
+        const shown = [...S.panelDoc().querySelectorAll(".steps > .step")];
+        return {
+          took,
+          looks: looks.map(m => ({ id: m.id, step: m.step, status: m.status, detail: m.detail })),
+          shown: shown.map(el => ({ text: el.textContent, status: el.dataset.status, folds: !!el.querySelector("details"), images: el.querySelectorAll("img, canvas, image").length })),
+          saved: saved.messages.filter(m => m.role === "tool").map(m => m.step),
+          kept: { chat: has(conv.messages), file: has(saved), panel: image.test(S.panelDoc().querySelector(".steps").outerHTML) },
+          logged: { events: logged.getEvents().length > 0, image: has(logged.getEvents()) || Services.console.getMessageArray().some(m => image.test(m.message)) },
+        };
+      } finally {
+        A.takeToolUpdate = real;
+        Services.prefs.clearUserPref("uc.agent-sidebar.debug");
+        if (conv) A.removeTask(conv);
+      }
+    `,
+      { scenario, image: IMAGE_BYTES.source }
+    );
+    const steps = [...LOOKS, ...more];
+    assert.deepEqual(out.looks.map(({ step, status, detail }) => [step, status, detail]), steps.map(step => [step, "completed", ""]));
+    for (const [i, { id }] of out.looks.entries()) {
+      const updates = out.took.filter(t => t.id === id);
+      assert.deepEqual([...new Set(updates.map(t => t.step))], [steps[i]], "the call's own words, then the server's: the same");
+      assert.notEqual(updates[0].status, "completed");
+      assert.equal(updates.at(-1).status, "completed");
+      assert.equal(updates.at(-1).image, true, "the adapter did send the image");
+    }
+    const open = `Open ${new URL(www()).host}/flights.html`;
+    assert.deepEqual(out.shown.map(s => s.text), [open, ...steps]);
+    assert.deepEqual(out.shown.map(({ status, folds, images }) => [status, folds, images]), [open, ...steps].map(() => ["done", false, 0]));
+    assert.deepEqual(out.saved, [open, ...steps]);
+    assert.deepEqual(out.kept, { chat: false, file: false, panel: false });
+    assert.equal(out.logged.image, false);
+  });
+}
+
+test("a look that runs shows running, and one at an element that isn't there failed, with the server's words folded under it, as either adapter reports it", async () => {
+  await useMock();
+  const out = await chrome(`
+    const A = win.ucAgentSidebar.AgentService;
+    const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
+    await S.openPanel();
+    const marks = () => [...S.panelDoc().querySelectorAll(".steps > .step")].map(el => [el.querySelector(".label").textContent, el.dataset.status, el.querySelector("details > pre")?.textContent ?? null]);
+    const res = {};
+    let conv;
+    try {
+      conv = A.tasks.get(await startWorkChat(win, { text: 'HOLDTOOL:look_at_page {"full": true}', source: "new" }));
+      await S.until(() => conv.busy && conv.messages.some(m => m.role === "tool" && m.status === "in_progress"), 30000);
+      await S.sleep(300);
+      res.running = marks();
+      A.cancel(conv);
+      await S.until(() => !conv.busy, 30000);
+      A.removeTask(conv);
+      conv = A.tasks.get(await startWorkChat(win, { text: "SCENARIO:look-missing", source: "new" }));
+      await S.until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant" && conv.messages.at(-1).text.startsWith("There's no receipt"), 60000);
+      await S.sleep(300);
+      res.failed = marks().slice(1);
+      return res;
+    } finally {
+      if (conv) A.removeTask(conv);
+    }
+  `);
+  assert.deepEqual(out.running, [["Look at the whole page", "running", null]]);
+  assert.equal(out.failed.length, 2);
+  for (const [step, status, fold] of out.failed) {
+    assert.deepEqual([step, status], ['Look at "Receipt"', "failed"]);
+    assert.match(fold, /^ZEN_SELECTOR_NOT_FOUND: page\.look: Selector #receipt matched 0 elements\n/);
+  }
 });

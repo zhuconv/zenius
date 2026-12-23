@@ -23,7 +23,7 @@ const CONSOLE_TOGGLES = new Set(["egoAutomated.disable", "egoAutomated.enable", 
 // it trails the script's timeout, or a generous fixed limit when the script
 // left the default to the runtime.
 const GRACE_MS = 10_000;
-const UNSPECIFIED_LIMIT_MS = 60_000;
+export const UNSPECIFIED_LIMIT_MS = 60_000;
 const WAIT_TIMEOUT_MS = 10_000;
 const URL_POLL_INTERVAL_MS = 100;
 
