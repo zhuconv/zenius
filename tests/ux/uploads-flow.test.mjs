@@ -78,7 +78,17 @@ const SCENE = `
     g.showTask(task());
     await until(() => V.conv() === task() && V.$("input"), "the task in the panel");
   };
-  const openCard = () => V.pdoc().querySelector(".msg.upload[data-state=open]");
+  // The open upload message's own card, painted open. The panel paints a
+  // settled card done only at its next render (panel.js, scheduleRender), so
+  // a card that settled a moment ago can still show open: it isn't the one a
+  // new call asks with. Cards come one per upload message, in order.
+  const openCard = () => {
+    const open = A.openUpload(task());
+    const cards = open ? [...V.pdoc().querySelectorAll(".msg.upload")] : [];
+    const uploads = task().messages.filter(m => m.role === "upload");
+    const card = cards.length === uploads.length ? cards[uploads.indexOf(open)] : null;
+    return card?.dataset.state === "open" ? card : null;
+  };
   const press = async action => {
     const b = await until(() => {
       const x = openCard()?.querySelector('button[data-action="' + action + '"]');
