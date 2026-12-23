@@ -384,9 +384,13 @@ folders, and may use `page.fetch`; the runtime's URL rules hold for it.
 - No file upload. It would let the agent send any local file to a site.
   Uploads come later, limited to files the user attached.
 - No screenshot files, and no `page.fetch`. `look_at_page` gives its image to
-  the agent alone, and zenius itself writes no file of it. The agent's own
+  the agent, and zenius itself writes no file of it. The agent's own
   CLI may keep one, as Claude Code does in its session's `tool-results`
-  folder.
+  folder. A hook that the agent's CLI runs after the tool gets the tool's
+  result too, a page's text or this image: your own hooks, and a trusted
+  project's, run for an agent in a terminal, and for Codex in Zen's
+  sidebar, a project's there only if the Zen profile lies in it
+  (agent-sidebar.md, The agents' limits).
 - Only `http` and `https` pages. `file:`, `data:` and browser URLs are
   refused before anything reaches Zen.
 

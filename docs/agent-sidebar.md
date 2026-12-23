@@ -510,10 +510,10 @@ tests in the same commit.
   alone; as it loads, its last turn's steps take it.
   - An image in a result, which `look_at_page` returns ("Look at the page",
     "Look at "Search"", "Look at part of the page", "Look at the whole
-    page"), is for the agent alone. The step takes the result's text and
-    nothing else (`resultText`), so no image shows in the chat, is saved
-    with it or reaches the phone. Nor does the JSON that codex-acp puts in
-    place of a result that's too large, cut in the middle.
+    page"), goes to the agent, not the chat. The step takes the result's
+    text and nothing else (`resultText`), so no image shows in the chat, is
+    saved with it or reaches the phone. Nor does the JSON that codex-acp
+    puts in place of a result that's too large, cut in the middle.
   - Claude Code's own words for a call it ended or moved are never a step's
     text (`harnessWords`; Claude Code 2.1.332's texts, and
     claude-agent-acp's `nonExecutionKind` `interrupted` or `cancelled`). The
@@ -1509,6 +1509,14 @@ config.json is only read.
   Codex's own warnings (such as one about a key in the user's
   `config.toml`) as notices, which the sidebar logs, and not as the start
   of an answer. An agent's error notice shows in the chat as a note.
+  Codex hooks run in its sessions as in a terminal: the user's own and a
+  project's, each one the user trusts in Codex, a project's only where
+  the Zen profile lies in a repository the user trusts; and an
+  organization's, as its policy says. A PostToolUse hook among them that
+  matches zenius's tools gets each tool's result, a page's text or
+  `look_at_page`'s image, whole. The sidebar turns Codex's plugins off, so
+  a plugin's hooks don't run in its chats and tasks. Claude Code's and
+  Gemini's sessions keep the user's own hooks out.
 - Gemini is a config.json agent whose command is named `agy` and whose
   first argument is `acp` (`adapterOf`); one process serves its Chat and
   Work sessions. Its limits hold whatever config.json says:
