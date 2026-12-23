@@ -267,11 +267,23 @@ test("the whole page, scrolled or not: every square at its place, at the scale t
 test("a view larger than the caps: within them, and no smaller than it must be", () =>
   env.inSpace("look large", async page => {
     const size = await env.chrome(`return [win.outerWidth, win.outerHeight];`);
-    const resize = async ([w, h]) => {
-      await env.chrome(`win.resizeTo(arg[0], arg[1]); for (let i = 0; i < 100 && win.outerWidth !== arg[0]; i++) await new Promise(r => win.setTimeout(r, 50)); return win.outerWidth;`, [w, h]);
+    await page.goto(`${pages.base}/squares`);
+    const usual = await page.call("page.info");
+    // The window takes its new size before the page's view does, and on a
+    // busy machine the view can lag well behind it: wait for the view itself,
+    // as page.info gives it, on both axes.
+    const resize = async ([w, h], ready) => {
+      await env.chrome(`win.resizeTo(arg[0], arg[1]); for (let i = 0; i < 100 && (win.outerWidth !== arg[0] || win.outerHeight !== arg[1]); i++) await new Promise(r => win.setTimeout(r, 50)); return [win.outerWidth, win.outerHeight];`, [w, h]);
+      let info = await page.call("page.info");
+      for (let i = 0; i < 100 && !ready(info); i++) {
+        await new Promise(r => setTimeout(r, 50));
+        info = await page.call("page.info");
+      }
+      return info;
     };
+    let back;
     try {
-      await resize([2400, 1500]);
+      await resize([2400, 1500], info => info.w > 2000 && info.h > 1200);
       await page.goto(`${pages.base}/squares`);
       const info = await page.call("page.info");
       assert.ok(info.w > 2000 && info.h > 1200, JSON.stringify(info));
@@ -288,8 +300,10 @@ test("a view larger than the caps: within them, and no smaller than it must be",
       const card = await look(page, { target: "#card" });
       assert.deepEqual([card.width, card.height, card.k], [CARD.w, CARD.h, 1]);
     } finally {
-      await resize(size);
+      back = await resize(size, info => info.w === usual.w && info.h === usual.h);
     }
+    // The tests after this one look at the usual view.
+    assert.deepEqual([back.w, back.h], [usual.w, usual.h], "the view is back to its usual size");
   }));
 
 test("the byte cap: noise goes from PNG to JPEG at each quality, then to a smaller image, and the numbers still hold", () =>
