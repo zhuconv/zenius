@@ -3,17 +3,19 @@
 // instance's log holds its latest start only, as the suites read it; the ones
 // before are in logs/<name>/, named by when each start began. No Zen runs: a
 // stand-in "zen" in a scratch install, under a ZENIUS_DEV_HOME and HOME of
-// the test's own, prints a line it's given and the runtime's ready line, then
-// waits.
+// the test's own, prints a line it's given, its umask and the runtime's ready
+// line, then waits.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { after, test } from "node:test";
 
+// The usual one, so that what's private below is so by the script.
+process.umask(0o022);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const script = join(repo, "scripts/zen-dev.sh");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "zdl-")));
@@ -32,7 +34,7 @@ writeFileSync(join(root, "Resources", "config.js"), "");
 // profile, whose folder is the instance's name.
 writeFileSync(
   join(app, "zen"),
-  `#!/bin/sh\necho "$STAND_IN_LINE"\necho "[zenius] window loaded, instance=$(basename "$2")"\nwhile :; do sleep 1; done\n`
+  `#!/bin/sh\necho "$STAND_IN_LINE"\necho "umask $(umask)"\necho "[zenius] window loaded, instance=$(basename "$2")"\nwhile :; do sleep 1; done\n`
 );
 chmodSync(join(app, "zen"), 0o755);
 
@@ -118,6 +120,30 @@ test("each start's log is kept, named by when that start began, and the ones bef
   assert.equal(kept("keep-check", `${stampOf(first)}.log.gz`), first);
   assert.equal(kept("keep-check", newer), second);
   assert.match(current("keep-check"), /third start's line/);
+});
+
+test("a dev Zen's logs are for the user alone, the latest start's and the kept ones, and Zen keeps its own umask", async () => {
+  // In a dev folder that isn't there yet, so zen-dev.sh makes all of it.
+  const name = "private-check";
+  const dev = join(root, "fresh-dev");
+  const folder = join(dev, "logs");
+  assert.equal(existsSync(dev), false);
+  assert.equal(process.umask(), 0o022);
+  const mode = path => (statSync(path).mode & 0o777).toString(8);
+  try {
+    for (const [i, cmd] of ["start", "restart", "restart"].entries()) {
+      const r = await zenDev(name, cmd, { ZENIUS_DEV_HOME: dev, STAND_IN_LINE: `${cmd} ${i}` });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(readFileSync(join(folder, `${name}.log`), "utf8"), new RegExp(`^${cmd} ${i}\numask 0022$`, "m"), "Zen's own umask");
+      const files = readdirSync(folder, { recursive: true }).filter(file => statSync(join(folder, file)).isFile()).sort();
+      assert.equal(files.length, i + 1, files.join(", "));
+      assert.equal(files.filter(file => file.endsWith(".gz")).length, Math.max(0, i - 1), files.join(", "));
+      assert.deepEqual(files.map(file => mode(join(folder, file))), files.map(() => "600"), `after ${cmd} ${i}: ${files.join(", ")}`);
+      assert.deepEqual([folder, ...(i ? [join(folder, name)] : [])].map(mode), Array(i ? 2 : 1).fill("700"), "the folders");
+    }
+  } finally {
+    await zenDev(name, "stop", { ZENIUS_DEV_HOME: dev });
+  }
 });
 
 test("two starts that began in one second keep both logs, and a log without a start line is named by when it was kept", async () => {

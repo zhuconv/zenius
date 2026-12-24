@@ -139,6 +139,46 @@ less install.sh
 bash install.sh             # or later: bash install.sh --uninstall
 ```
 
+**Updating.** When a new 0.x is out, such as 0.4.0 while you run 0.3.1,
+zen(ius) downloads it, checks it, and then offers it in a popup in Zen.
+**Quit and update** there quits Zen, installs the release with the choices
+you installed with, and opens Zen again once that's done. Without that click,
+as after **Not now**, it installs the next time you quit Zen, and Zen stays
+closed until you open it. Until then a dot on Zen's menu button marks it, and
+a row in that menu does what the button does. On a Mac those two show only
+while Zen's menu button is shown, and Zen hides it by default. Zen's settings
+have no switch for it: to show it, add `zen.view.mac.show-three-dot-menu` in
+`about:config` as a Boolean, `true`.
+
+If an update fails, you keep the version you had, and a popup tells you when
+there's something for you to do. Where trying again may not help, as when
+only your terminal has the proxy that npm needs, that popup also has the
+install command: copy it, paste it in that terminal, then quit Zen and run
+it. An update that was cut off, as by a power cut, can be finished from the
+popup, or taken back. Where zen(ius) can't install a release by itself, such
+as on Linux when systemd ends everything that Zen has started along with it,
+the popup has a command to copy instead.
+
+To update by hand, quit Zen fully (on a Mac, **Zen > Quit Zen**; on Linux,
+close every Zen window) and run 1.1's command again, with no flags: it keeps
+the choices you installed with, such as `--sandbox` or `--working-dir`. If an
+update was ready, your quit has started it already, and the command says that
+another install is under way: let that one finish, then run the command again
+if `zenius --version` still names the old release. If `zenius --version` ends
+in `sandboxed`, the installer needs Node 24 first on PATH, and without it
+stops before it changes anything. With Homebrew's:
+
+```bash
+curl -fsSL https://github.com/zhuconv/zenius/releases/latest/download/install.sh | PATH="$(brew --prefix node@24)/bin:$PATH" bash
+```
+
+Then open Zen again and run `zenius doctor`. A release can have steps of
+its own: [its notes](https://github.com/zhuconv/zenius/releases) say so.
+
+A patch, such as 0.3.2 while you run 0.3.1, comes only by hand: zen(ius)
+doesn't offer it. Versions up to 0.3.0 never look for a new one, so from one
+of those, update once by hand to be offered the next.
+
 **Going back to an earlier release.** First read the later releases'
 notes, since you give up what they fixed. Let running tasks finish, and
 resume any task your agent handed you: a task a later release saved comes
@@ -156,8 +196,12 @@ has it open, and backs up each profile file it replaces under
 on PATH, as for an update. These stay: the working folder with its files,
 `~/.zenius/config.json`, and a sandboxed `zenius` with its `--read-dir`. A
 release before 0.1.6 has no working folder and leaves the folder and
-`config.json` alone. Then open Zen and run `zenius doctor`. To return to
-the latest, run 1.1's command again.
+`config.json` alone. Then open Zen and run `zenius doctor`.
+
+From 0.3.1 on, zen(ius) remembers that you went back: the 0.x you left no
+longer installs when you quit Zen, only at a click on its row in Zen's menu.
+A newer 0.x comes as usual. To return to the latest at any time, run 1.1's
+command again.
 
 **1.2 Let your agent set it up**
 
@@ -264,10 +308,17 @@ makes it so. If you'd rather sign in yourself, say so in your task.
   of your own accounts. It hands you sharing with anyone else, or by a
   public link, unless you asked the sidebar's agent for it.
 
-zen(ius) has no account, no server of its own and no telemetry. Agents
-reach Zen through a Unix socket in your home folder, not over the network.
-What an agent reads from a page goes to that agent's model provider, as
-anything else it reads does.
+zen(ius) has no account, no server of its own and no telemetry. Once a day
+it asks GitHub for the number of its latest release. When that's a new 0.x,
+it downloads the release from there too, about 1.5 MB, before it offers it
+to you. These requests say nothing about you, not even which version you
+run; GitHub sees your IP address and Zen's usual headers, as any site does.
+When a release installs, npm gets the sidebar's two adapters again, as it did
+at your first install. To turn all of this off, set `zenius.update.check` to
+`false` in `about:config`; then you update by hand. Agents reach Zen through
+a Unix socket in your home folder, not over the network. What an agent reads
+from a page goes to that agent's model provider, as anything else it reads
+does.
 
 ## Highlights
 

@@ -6,6 +6,9 @@ export const PROTOCOL_VERSION = 1;
 /** Base URL of the runtime inside the profile (fx-autoconfig maps chrome/JS here). */
 export const BASE_URL = "chrome://userscripts/content/zenius/";
 
+/** The off switch of the daily check for a new version (modules/updatecheck.sys.mjs). */
+export const UPDATE_CHECK_PREF = "zenius.update.check";
+
 /**
  * dump() reaches stdout only when browser.dom.window.dump.enabled is set,
  * which dev profiles do and a daily profile doesn't, so logging stays silent
@@ -154,22 +157,33 @@ function refuseLinks(path, home) {
 }
 
 /**
- * Write JSON atomically with mode 0600: into a fresh temporary file made
+ * Write bytes atomically with mode 0600: into a fresh temporary file made
  * exclusively, so a link planted at its name fails the write instead of
  * taking it, then renamed over `path`, which replaces a link there instead
- * of writing through it.
+ * of writing through it. A write that fails, as on a full disk, leaves no part
+ * of it: that file is made empty first, so it's certainly this one's to remove.
+ *
+ * @param {string} path
+ * @param {Uint8Array} bytes
+ * @param {object} [opts]
+ * @param {boolean} [opts.flush]  the bytes are on disk, past a power cut, before
+ *   the file has its name: for one that something else is removed after
  */
-export async function writePrivateJSON(path, value) {
+export async function writePrivate(path, bytes, { flush = false } = {}) {
   const tmp = `${path}.${Math.random().toString(36).slice(2, 10)}.tmp`;
-  await IOUtils.writeJSON(tmp, value, { mode: "create" });
+  await IOUtils.write(tmp, new Uint8Array(), { mode: "create" });
   try {
     await IOUtils.setPermissions(tmp, 0o600);
+    await IOUtils.write(tmp, bytes, { flush });
     await IOUtils.move(tmp, path);
   } catch (e) {
     await IOUtils.remove(tmp, { ignoreAbsent: true }).catch(() => {});
     throw e;
   }
 }
+
+/** writePrivate, for a value as JSON. */
+export const writePrivateJSON = (path, value, opts) => writePrivate(path, new TextEncoder().encode(JSON.stringify(value)), opts);
 
 export function zenVersion() {
   return Services.appinfo.version;

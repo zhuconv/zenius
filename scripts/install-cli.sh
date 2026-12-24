@@ -7,6 +7,9 @@
 #   scripts/install-cli.sh --skill       also link ~/.claude/skills/zenius and
 #                                        ~/.agents/skills/zenius to the copy's Skill,
 #                                        where Claude Code and Codex find user skills
+#   scripts/install-cli.sh --skill-dir DIR
+#                                        link the Skill in DIR instead, whose path may hold
+#                                        spaces; once for each such folder
 #   scripts/install-cli.sh --sandbox     make ~/.local/bin/zenius itself a launcher that runs
 #                                        the CLI in a sandbox (bubblewrap on Linux, sandbox-exec
 #                                        on macOS), so every zenius command gets it; see
@@ -46,8 +49,14 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DEST=${ZENIUS_CLI_DIR:-${ZENIUS_HOME:-$HOME/.zenius}/cli}
+# With a slash at its end, what this puts beside the folder would go into it.
+while [[ $DEST == ?*/ ]]; do DEST=${DEST%/}; done
 BIN_DIR=${ZENIUS_BIN_DIR:-$HOME/.local/bin}
-read -r -a SKILL_DIRS <<<"${ZENIUS_SKILL_DIRS:-$HOME/.claude/skills $HOME/.agents/skills}"
+if [[ -n ${ZENIUS_SKILL_DIRS:-} ]]; then
+  read -r -a SKILL_DIRS <<<"$ZENIUS_SKILL_DIRS"
+else
+  SKILL_DIRS=("$HOME/.claude/skills" "$HOME/.agents/skills")
+fi
 BUNDLE=$ROOT/sdk/dist/zenius.mjs
 # The Node major the sandbox's canary passes on (24.22.2, on the Linux server and the Mac).
 # Under 23.5 the permission model doesn't check lstat or realpath, and some
@@ -58,13 +67,16 @@ SANDBOX_NODE_MAJOR=24
 # shellcheck source=working-folder.sh
 . "$ROOT/scripts/working-folder.sh"
 
-skill=0 uninstall=0 dry=0 sandbox=0 no_sandbox=0 working_dir= take_working=0 read_dir= read_set=0 take_read=0
+skill=0 skill_dirs=() take_skill=0 uninstall=0 dry=0 sandbox=0 no_sandbox=0 working_dir= take_working=0 read_dir= read_set=0 take_read=0
 # ${1+"$@"}: with no arguments, macOS's bash 3.2 under set -u calls "$@" unbound.
 for arg in ${1+"$@"}; do
   if ((take_working)); then working_dir=$arg take_working=0; continue; fi
   if ((take_read)); then read_dir=$arg read_set=1 take_read=0; continue; fi
+  if ((take_skill)); then skill_dirs+=("$arg") take_skill=0; continue; fi
   case $arg in
     --skill) skill=1 ;;
+    --skill-dir) skill=1 take_skill=1 ;;
+    --skill-dir=*) skill=1 skill_dirs+=("${arg#--skill-dir=}") ;;
     --working-dir) take_working=1 ;;
     --working-dir=*) working_dir=${arg#--working-dir=} ;;
     --output-dir | --output-dir=*)
@@ -93,6 +105,12 @@ if ((sandbox && no_sandbox)); then
   echo "install-cli.sh: --sandbox and --no-sandbox can't go together" >&2
   exit 2
 fi
+for dir in ${skill_dirs[@]+"${skill_dirs[@]}"}; do [[ -n $dir ]] || take_skill=1; done
+if ((take_skill)); then
+  echo "install-cli.sh: --skill-dir takes a folder" >&2
+  exit 2
+fi
+if ((${#skill_dirs[@]})); then SKILL_DIRS=("${skill_dirs[@]}"); fi
 
 # Make a change, unless this is a dry run.
 act() { if ((!dry)); then "$@"; fi; }
@@ -155,6 +173,32 @@ unlink_ours() {
 
 skill_links() { local dir; for dir in "${SKILL_DIRS[@]}"; do echo "$dir/zenius"; done; }
 
+# What earlier runs that were cut off left beside the copy, one path a line:
+# with "old" the copies they had put aside, the last installed first, and with
+# "new" those they hadn't finished. Each has its run's process id in its name,
+# and counts once there's no such process.
+cut_off() {
+  local path id found=
+  for path in "$DEST.$1."*; do
+    id=${path##*.}
+    [[ $path == "$DEST.$1.$id" && $id =~ ^[1-9][0-9]*$ && -d $path && ! -L $path ]] || continue
+    kill -0 "$id" 2>/dev/null && continue
+    if [[ $1 == old ]] && is_copy "$path" && { [[ -z $found ]] || [[ $path/install.json -nt ${found%%$'\n'*}/install.json ]]; }; then
+      found=$path${found:+$'\n'$found}
+    else
+      found=${found:+$found$'\n'}$path
+    fi
+  done
+  if [[ -n $found ]]; then printf '%s\n' "$found"; fi
+}
+drop_cut_off() {
+  local path
+  while IFS= read -r path; do
+    act rm -rf "$path"
+    report removed remove "$path, which an install that was cut off had left"
+  done < <(cut_off old; cut_off new)
+}
+
 if ((uninstall)); then
   unlink_ours "$BIN_DIR/zenius"
   while read -r path; do unlink_ours "$path"; done < <(skill_links)
@@ -164,7 +208,18 @@ if ((uninstall)); then
   elif [[ -e $DEST ]]; then
     echo "skip     $DEST isn't a zenius CLI copy; left alone" >&2
   fi
+  drop_cut_off
   exit 0
+fi
+
+# An install that was cut off between its two moves left no copy but the one
+# it had put aside, which may hold the only site learnings that the user's
+# agents added: that's the copy again.
+aside=$(cut_off old)
+aside=${aside%%$'\n'*}
+if [[ ! -e $DEST && ! -L $DEST && -n $aside ]] && is_copy "$aside"; then
+  act mv "$aside" "$DEST"
+  report restored restore "$DEST, which an install that was cut off had put aside"
 fi
 
 if [[ -e $DEST ]] && ! is_copy "$DEST"; then
@@ -282,14 +337,15 @@ launcher_text() {
   # The PATH's node by the path found, links kept, so an upgrade that moves
   # the link (Homebrew's opt/node@24) keeps the launcher working. A shim that
   # isn't node itself (asdf, volta) can't run in the sandbox: then the node
-  # it runs is pinned.
+  # it runs is pinned. So is the one that fnm's link leads to: that link is
+  # one shell's, on Linux in a folder that's gone once the user logs out.
   node_path=$(node -e '
     const fs = require("node:fs");
     const [found] = process.argv.slice(1);
     const real = fs.realpathSync(process.execPath);
     let same = false;
     try { same = found.startsWith("/") && fs.realpathSync(found) === real; } catch {}
-    process.stdout.write(same ? found : real);
+    process.stdout.write(same && !found.includes("/fnm_multishells/") ? found : real);
   ' "$(command -v node)")
   if [[ $platform == linux ]]; then
     for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
@@ -406,15 +462,17 @@ if ((!dry)); then
   # doctor's restore steps) where they sit in a checkout.
   cp -R "$ROOT/skill/zenius" "$stage/skill/zenius"
   cp -R "$ROOT/runtime/vendor/fx-autoconfig" "$stage/runtime/vendor/fx-autoconfig"
-  if [[ -d $DEST/skill/zenius/learnings ]]; then
-    for old in "$DEST"/skill/zenius/learnings/*/; do
+  # From the copy that's there, then from any that an install which was cut
+  # off had put aside: a run after that one may have made a copy without them.
+  while IFS= read -r previous; do
+    for old in "$previous"/skill/zenius/learnings/*/; do
       [[ -d $old ]] || continue
       id=$(basename "$old")
       [[ -e $stage/skill/zenius/learnings/$id ]] && continue
       cp -R "$old" "$stage/skill/zenius/learnings/$id"
       echo "kept     learnings/$id, added to the previous copy"
     done
-  fi
+  done < <(printf '%s\n' "$DEST"; cut_off old)
   node -e '
     const [file, version, commit, from] = process.argv.slice(1);
     const installedAt = new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -430,6 +488,8 @@ if ((!dry)); then
   fi
 fi
 report installed install "$DEST: zenius $describe"
+# Only now, with their learnings in the new copy.
+drop_cut_off
 
 # The working folder, in the config file the launcher reads at each start,
 # and made if missing.

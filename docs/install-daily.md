@@ -25,10 +25,13 @@ Until an agent connects, nothing the user can see:
   back after the restart.
 - **No other new controls.** Besides the agent's sidebar and a '>' row in
   the address bar (see "The agent's sidebar", below), zenius adds no
-  buttons, panels, menus or toolbar changes. The one exception is an
-  installer that waits for Zen's quit to update zenius: it can say so in
-  Zen's app menu, as Zen shows its own update (`docs/PROTOCOL.md`, "The
-  update prompt").
+  buttons, panels, menus or toolbar changes. The one exception is a newer
+  zenius: Zen's app menu can offer one, as it shows Zen's own update
+  (`docs/PROTOCOL.md`, "The update prompt"). An installer that waits for
+  Zen's quit to update zenius offers it there. Without one, zenius installed
+  from a release offers each new x.y there itself. Once the user has had that
+  popup, the release installs when Zen quits, and Zen opens again by itself
+  only after a click on Quit and update.
 - **At most one preference.** With `--disable-ipv6`, the install has Zen
   make no IPv6 lookups (`network.dns.disableIPv6`), which can end stalls on
   an IPv4-only network. The cost: a site reachable only over IPv6
@@ -51,7 +54,11 @@ Until an agent connects, nothing the user can see:
   - It uses about 4.7 MiB more memory in Zen's main process (2.7 MiB once
     Zen frees memory), and about 0.15 MiB in each tab's process.
   - With no agent connected it runs nothing: no timers, no wakeups, no
-    network.
+    network. zenius installed from a release adds one thing: a timer that
+    wakes at most once an hour, and once a day asks GitHub for the number of
+    zenius's latest release. A new x.y it then downloads, about 1.5 MB,
+    before it offers it. The user turns all of that off, updates at Zen's
+    quit too, with `zenius.update.check` in `about:config`.
 
   Measured with Zen 1.24.2b, headless on Linux.
 
@@ -430,8 +437,11 @@ CLI", in step 2) if the user's agents include Codex. Then go on with step 5.
 
 **Updating** to a newer release: stop every other Zen and ask the user to
 quit Zen, as in "Updating later" step 3. With zenius installed,
-`install.sh` won't run while Zen has the profile open. Then run the newer
-release's line without the choices:
+`install.sh` won't run while Zen has the profile open. If zenius had an
+update of its own ready, that quit starts it, and `install.sh` stops with
+`another install of zen(ius) is under way`: wait until that one is done, and
+see with `zenius --version` whether anything is left to update. Then run the
+newer release's line without the choices:
 
 ```bash
 curl -fsSL <the newer release's install.sh URL> | PATH="$(brew --prefix node@24)/bin:$PATH" bash -s
@@ -463,8 +473,9 @@ curl -fsSL <install.sh URL> | bash -s -- --uninstall
 ```
 
 It runs "Undo"'s steps 2 and 3 from `~/.zenius/release`, then removes
-`~/.zenius/agents` and `~/.zenius/release`. The rest of "Undo" holds as it
-is: the Codex rule, Ego Lite's Skill, and what stays behind.
+`~/.zenius/agents`, `~/.zenius/release`, and what zenius's own updates left in
+`~/.zenius/update/`. The rest of "Undo" holds as it is: the Codex rule, Ego
+Lite's Skill, and what stays behind.
 
 ## 1. Get the code
 

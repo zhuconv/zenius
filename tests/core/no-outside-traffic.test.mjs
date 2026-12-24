@@ -56,6 +56,7 @@ test("it covers each kind of outside service the rule names", () => {
     "browser.search.suggest.enabled",
     "browser.urlbar.quicksuggest.enabled",
     "extensions.update.enabled",
+    "zenius.update.check",
   ]) {
     assert.ok(names.includes(pref), pref);
   }

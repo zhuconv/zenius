@@ -1,16 +1,16 @@
 // zen-dev.sh signals only its own Zen. A pid file can be stale, and its pid
 // reused by any process, the user's daily Zen included (pids get recycled,
 // on the Mac too): stop, quit and status leave a process alone unless its
-// command line names the instance's dev profile. And once the instance's Zen
-// is gone, stop and quit remove the socket and registry entry a Zen ended by
-// a signal leaves, only the instance's own. No Zen runs here: the pid file
-// names stand-in processes, under a ZENIUS_DEV_HOME and ZENIUS_HOME of the
-// test's own.
+// command line is that of a Zen with the instance's dev profile. And once the
+// instance's Zen is gone, stop and quit remove the socket and registry entry a
+// Zen ended by a signal leaves, only the instance's own. No Zen runs here: the
+// pid file names stand-in processes, and a start runs a stand-in for Zen's
+// program, under a ZENIUS_DEV_HOME and ZENIUS_HOME of the test's own.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
@@ -24,6 +24,14 @@ symlinkSync(realHome, home);
 const name = "pidfile-check";
 const profile = join(home, "profiles", name);
 const zhome = join(home, "zenius");
+/** Zen's program: a shell that says what the runtime does once it's ready, then waits. */
+const zen = join(home, "app", "zen");
+mkdirSync(join(home, "app"));
+writeFileSync(join(home, "app", "application.ini"), "[App]\nVendor=Mozilla\nName=Zen\nVersion=9.9\nBuildID=1\n");
+writeFileSync(zen, `#!/bin/sh\necho "[zenius] window loaded, instance=${name}"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
+// On the Mac, start looks for fx-autoconfig's config.js in the bundle's Resources folder.
+mkdirSync(join(home, "Resources"));
+writeFileSync(join(home, "Resources", "config.js"), "");
 const children = [];
 
 after(() => {
@@ -37,16 +45,16 @@ after(() => {
 /**
  * A process that waits, with these arguments (after "--", so Node keeps them
  * for the script). With `lock`, it holds that file open, as Zen holds its
- * profile's .parentlock.
+ * profile's .parentlock. With `program`, its command line starts with that.
  */
 async function standIn(...args) {
   return standInWith({}, ...args);
 }
 
-async function standInWith({ lock = null }, ...args) {
+async function standInWith({ lock = null, program = process.execPath }, ...args) {
   const code = `${lock ? 'require("fs").openSync(process.env.STAND_IN_LOCK, "a");' : ""} setTimeout(() => {}, 300000)`;
   const env = lock ? { ...process.env, STAND_IN_LOCK: lock } : process.env;
-  const child = spawn(process.execPath, ["-e", code, "--", ...args], { stdio: "ignore", env });
+  const child = spawn(process.execPath, ["-e", code, "--", ...args], { stdio: "ignore", env, argv0: program });
   children.push(child);
   // Until its command line is the one given.
   await new Promise(resolve => setTimeout(resolve, 300));
@@ -60,7 +68,7 @@ function zenDev(cmd) {
     execFile(
       "bash",
       [script, name, cmd],
-      { encoding: "utf8", env: { ...process.env, ZENIUS_DEV_HOME: home, ZENIUS_HOME: zhome }, timeout: 30000 },
+      { encoding: "utf8", env: { ...process.env, HOME: home, ZEN_BIN: zen, ZENIUS_DEV_HOME: home, ZENIUS_DEV_WORKING_DIR: join(home, "work"), ZENIUS_HOME: zhome }, timeout: 30000 },
       (error, stdout, stderr) => resolve({ status: error ? (error.code ?? 1) : 0, stdout, stderr })
     );
   });
@@ -113,7 +121,7 @@ test("stop, quit and status leave alone a process the pid file names that isn't 
 });
 
 test("a profile's name never matches a longer one", async () => {
-  const longer = await standIn("--profile", `${profile}-2`);
+  const longer = await standInWith({ program: zen }, "--profile", `${profile}-2`);
   pidFileNames(longer.pid);
   const out = await zenDev("stop");
   assert.ok(alive(longer.pid), "stop signalled the Zen of another profile");
@@ -121,7 +129,8 @@ test("a profile's name never matches a longer one", async () => {
 });
 
 test("stop still stops the process whose command line names the profile, then removes its socket and registry entry", async () => {
-  const ours = await standIn("--profile", profile);
+  // Zen's folder can have a space, as on a Mac.
+  const ours = await standInWith({ program: join(home, "Zen Dev.app/Contents/MacOS/zen") }, "--profile", profile);
   const exited = new Promise(resolve => ours.once("exit", resolve));
   pidFileNames(ours.pid);
   const { reg, sock } = leftovers();
@@ -129,6 +138,48 @@ test("stop still stops the process whose command line names the profile, then re
   assert.match(out.stdout, /stopped/, out.stderr);
   await exited;
   assert.deepEqual([existsSync(reg), existsSync(sock)], [false, false], "the instance's registry entry and socket are gone");
+});
+
+test("an installer that works on the profile is no Zen: status, stop and quit don't count it, a start starts Zen beside it, and a reset leaves it at work", async t => {
+  // As an update of zenius runs the new release's installer, and that one its own install.sh.
+  const installers = [
+    ["install.sh", "--prepared", join(home, "prepared")],
+    ["release/scripts/install.sh", "--loader"],
+  ].map(([file, ...options]) => {
+    const path = join(home, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "read -r _\n");
+    return spawn("bash", [path, ...options, "--profile", profile], { stdio: ["pipe", "ignore", "ignore"] });
+  });
+  t.after(async () => {
+    // The tests after this one have the profile to themselves again.
+    await zenDev("stop");
+    for (const each of installers.filter(({ exitCode, signalCode }) => exitCode === null && signalCode === null)) {
+      await new Promise(resolve => each.once("exit", resolve).kill("SIGKILL"));
+    }
+  });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const assertAtWork = when => assert.deepEqual(installers.map(({ exitCode, signalCode }) => [exitCode, signalCode]), [[null, null], [null, null]], when);
+  assertAtWork("at first");
+  for (const cmd of ["status", "stop", "quit"]) {
+    rmSync(join(home, "run", `${name}.pid`), { force: true });
+    assert.match((await zenDev(cmd)).stdout, /not running/, cmd);
+    assertAtWork(cmd);
+  }
+  pidFileNames(installers[0].pid);
+  assert.match((await zenDev("stop")).stderr, new RegExp(`names pid ${installers[0].pid}, which is not ${name}'s Zen`));
+  assertAtWork("a stop, with its pid in the pid file");
+
+  const { stdout, stderr } = await zenDev("start");
+  const pid = Number(/^pidfile-check started \(pid (\d+)\)/m.exec(stdout)?.[1]);
+  assert.ok(pid && !installers.some(each => each.pid === pid), stdout + stderr);
+  assert.match((await zenDev("start")).stdout, new RegExp(`already running \\(pid ${pid}\\)`));
+  rmSync(join(home, "run", `${name}.pid`));
+  assert.match((await zenDev("status")).stdout, new RegExp(`running \\(pid ${pid}\\)`), "found without its pid file too");
+  assertAtWork("beside a Zen");
+  assert.match((await zenDev("reset")).stdout, /^pidfile-check stopped\npidfile-check profile removed$/m);
+  assert.match((await zenDev("status")).stdout, /not running/);
+  assertAtWork("a reset");
 });
 
 test("stop and quit remove what a Zen killed earlier left, once no Zen runs the profile", async () => {

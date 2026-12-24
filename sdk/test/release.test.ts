@@ -7,36 +7,14 @@
 // commit a change to the scripts before running this.
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, before, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { before, describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
-import { guardHome } from "../../tests/lib/scratch-home.mjs";
-
-const REPO = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
-const VENDOR = join(REPO, "runtime/vendor/fx-autoconfig");
-// curl, tar, sha256sum and git from the system; node from this test's own.
-const PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
-const MAC = process.platform === "darwin";
-
-const temporary: string[] = [];
-after(() => {
-  for (const dir of temporary) rmSync(dir, { recursive: true, force: true });
-});
-function scratch(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporary.push(dir);
-  return dir;
-}
-
-function run(command: string, args: string[], env: Record<string, string | undefined> = {}, cwd = REPO) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, PATH, ...env } });
-  return { code: result.status, out: `${result.stdout}${result.stderr}` };
-}
+import { makeCuts } from "../../tests/lib/cuts.mjs";
+import { BOOT, EARLIER, GONE, gone, jobOf, makeRun, RUNS, theRun, type Run } from "../../tests/lib/update-runs.mjs";
+import { hideMark, installed, MAC, machine as anyMachine, PATH, REPO, run, scratch, sha256, tree, until, type Machine } from "./release-lib.ts";
 
 /** The working folder's shared cases (tests/fixtures/working-folder.json): here, its hand-edited configs. */
 const FIXTURE = JSON.parse(readFileSync(join(REPO, "tests/fixtures/working-folder.json"), "utf8")) as {
@@ -45,7 +23,6 @@ const FIXTURE = JSON.parse(readFileSync(join(REPO, "tests/fixtures/working-folde
 /** config.json as the installers write it. */
 const naming = (folder: string) => `{\n  "workingFolder": "${folder}"\n}\n`;
 
-const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const version = JSON.parse(readFileSync(join(REPO, "sdk/package.json"), "utf8")).version as string;
 const name = `zenius-${version}`;
 // What the installers record from RELEASE, as from a checkout: git's short hash.
@@ -103,57 +80,8 @@ before(() => {
   built = run("bash", [join(REPO, "scripts/release.sh"), "--out", assets, "--url", `file://${assets}`, "--attach", demo, "--test-build"]);
 });
 
-/**
- * A fake HOME holding Zen's app (with fx-autoconfig's two files unless
- * `app: false`) and the profile Zen opens, per profiles.ini (with
- * fx-autoconfig's loader unless `loader: false`), where this platform's
- * installers look: a Zen.app (ZEN_APP) and ~/Library/Application Support/zen
- * on macOS, an app folder (ZEN_BIN) and ~/.zen on Linux. ZENIUS_APP_BIN
- * points install.sh's look for other running Zens at that app, not the
- * machine's own. Its npm is a stand-in that logs its folder and arguments to
- * `npmLog` and makes the two adapters' folders, or fails with NPM_FAIL=1, so
- * no test reaches the registry.
- */
-function machine(options: { app?: boolean; loader?: boolean } = {}) {
-  const home = scratch("zenius-release-home-");
-  const fakeBin = join(home, "fake-bin");
-  const npmLog = join(home, "npm.log");
-  mkdirSync(fakeBin);
-  writeFileSync(
-    join(fakeBin, "npm"),
-    `#!/bin/sh\n[ -z "$NPM_FAIL" ] || { echo "npm ERR! the stand-in fails" >&2; exit 1; }\nprintf '%s\\n%s\\n' "$PWD" "$*" >${JSON.stringify(npmLog)}\nmkdir -p node_modules/@agentclientprotocol/claude-agent-acp node_modules/@agentclientprotocol/codex-acp\n`,
-  );
-  chmodSync(join(fakeBin, "npm"), 0o755);
-  // The app folder is where fx-autoconfig's two files go: Zen.app's Resources on macOS.
-  const app = join(home, "Zen.app");
-  const appdir = MAC ? join(app, "Contents/Resources") : join(home, "zen-app");
-  const bin = MAC ? join(app, "Contents/MacOS/zen") : join(appdir, "zen");
-  mkdirSync(join(appdir, "defaults/pref"), { recursive: true });
-  mkdirSync(dirname(bin), { recursive: true });
-  writeFileSync(join(appdir, "application.ini"), "[App]\nName=Zen\n");
-  writeFileSync(bin, "#!/bin/sh\nexit 0\n");
-  chmodSync(bin, 0o755);
-  if (options.app !== false) {
-    copyFileSync(join(VENDOR, "program/config.js"), join(appdir, "config.js"));
-    copyFileSync(join(VENDOR, "program/defaults/pref/config-prefs.js"), join(appdir, "defaults/pref/config-prefs.js"));
-  }
-  const zenData = MAC ? join(home, "Library/Application Support/zen") : join(home, ".zen");
-  const profile = join(zenData, "Profiles/test.Default");
-  mkdirSync(join(profile, "chrome/JS"), { recursive: true });
-  if (options.loader !== false) cpSync(join(VENDOR, "profile/chrome/utils"), join(profile, "chrome/utils"), { recursive: true });
-  writeFileSync(join(zenData, "profiles.ini"), "[Profile0]\nName=Default\nIsRelative=1\nPath=Profiles/test.Default\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n");
-  const env = { HOME: home, PATH: `${fakeBin}:${PATH}`, ZEN_APP: MAC ? app : undefined, ZEN_BIN: MAC ? undefined : bin, ZENIUS_APP_BIN: bin, ZENIUS_HOME: join(home, ".zenius"), ZENIUS_CLI_DIR: undefined, ZENIUS_BIN_DIR: undefined, ZENIUS_SKILL_DIRS: undefined, ZENIUS_RELEASE_URL: undefined, ZENIUS_INSTALL_NO_BUILD: undefined, NPM_FAIL: undefined };
-  const installer = (args: string[] = [], more: Record<string, string> = {}, script = join(assets, "install.sh")) => {
-    guardHome({ ...process.env, ...env, ...more }, "release.test.ts");
-    return run("bash", [script, ...args], { ...env, ...more }, home);
-  };
-  /** Runs a command the install put in the fake HOME, such as ~/.local/bin/zenius. */
-  const command = (file: string, args: string[] = []) => {
-    guardHome({ ...process.env, ...env }, "release.test.ts");
-    return run(file, args, env, home);
-  };
-  return { home, appdir, profile, npmLog, installer, command, env };
-}
+/** A fake machine (release-lib.ts) for this release's installer. */
+const machine = (options: Parameters<typeof anyMachine>[1] = {}) => anyMachine(() => join(assets, "install.sh"), options);
 
 /**
  * The release's installer for a package with the sidebar's agents: the
@@ -204,6 +132,7 @@ describe("scripts/release.sh", () => {
       "scripts/install.sh",
       "scripts/install-cli.sh",
       "scripts/working-folder.sh",
+      "scripts/update-helper.sh",
     ]) {
       assert.ok(listing.includes(`${name}/${path}`), `the package has no ${path}`);
     }
@@ -364,6 +293,8 @@ describe("the release's install.sh", () => {
     for (const record of [join(m.home, ".zenius/cli/install.json"), join(m.profile, "chrome/JS/zenius/install.json")]) {
       assert.equal(JSON.parse(readFileSync(record, "utf8")).commit, short, record);
     }
+    // So the runtime looks for new versions: a checkout's install never does.
+    assert.equal(JSON.parse(readFileSync(join(m.profile, "chrome/JS/zenius/install.json"), "utf8")).from, "release");
     for (const dir of [".claude/skills", ".agents/skills"]) {
       assert.ok(lstatSync(join(m.home, dir, "zenius")).isSymbolicLink(), `${dir}/zenius links to the skill`);
     }
@@ -379,6 +310,64 @@ describe("the release's install.sh", () => {
     assert.ok(lstatSync(join(m.home, ".claude/skills/zenius")).isDirectory());
     assert.match(readFileSync(join(m.home, ".claude/skills/zenius/SKILL.md"), "utf8"), /npx's copy/);
     assert.ok(lstatSync(join(m.home, ".agents/skills/zenius")).isSymbolicLink());
+  });
+
+  it("keeps what npx skills put there for all of a user's projects, a copy in one folder and a link to that in the other, at an install and at an update", () => {
+    const m = machine();
+    const copy = join(m.home, ".agents/skills/zenius");
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, "SKILL.md"), "---\nname: zenius\ndescription: npx's copy\n---\n");
+    writeFileSync(join(m.home, ".agents/.skill-lock.json"), "{}\n");
+    mkdirSync(join(m.home, ".claude/skills"), { recursive: true });
+    symlinkSync("../../.agents/skills/zenius", join(m.home, ".claude/skills/zenius"));
+    const skills = () => [tree(join(m.home, ".agents")), tree(join(m.home, ".claude"))];
+    const before = skills();
+    for (const what of ["an install", "an update"]) {
+      const result = m.installer();
+      assert.equal(result.code, 0, `${what}: ${result.out}`);
+      assert.match(result.out, /keeping .*\.claude\/skills\/zenius, a link to the skill installed another way/, what);
+      assert.match(result.out, /keeping .*\.agents\/skills\/zenius, a copy of the skill installed another way/, what);
+      assert.deepEqual(skills(), before, what);
+      assert.equal(m.command(join(m.home, ".local/bin/zenius"), ["--version"]).code, 0, what);
+    }
+  });
+
+  it("installs in a home with a space in its name: the skill goes in both folders, and in the free one alone when npx skills left a link in the other", () => {
+    for (const taken of [false, true]) {
+      const m = machine({ user: "jo smith" });
+      const [claude, agents] = [".claude", ".agents"].map((dir) => join(m.home, dir, "skills/zenius"));
+      const npx = "../../.agents/skills/zenius";
+      if (taken) {
+        mkdirSync(dirname(claude), { recursive: true });
+        symlinkSync(npx, claude);
+      }
+      const result = m.installer();
+      assert.equal(result.code, 0, result.out);
+      const skill = join(m.home, ".zenius/cli/skill/zenius");
+      assert.equal(readlinkSync(claude), taken ? npx : skill);
+      assert.equal(readlinkSync(agents), skill);
+      for (const dir of [claude, agents]) assert.ok(existsSync(join(dir, "SKILL.md")), `${dir} leads to the skill`);
+      // It ran in the home: a path that was split at the space would be in one of these.
+      assert.ok(!existsSync(join(m.home, "smith")));
+      assert.deepEqual(readdirSync(dirname(m.home)), ["jo smith"]);
+      assert.equal(m.command(join(m.home, ".local/bin/zenius"), ["--version"]).code, 0);
+      assert.ok(!("skillDirs" in JSON.parse(readFileSync(join(m.home, ".zenius/install.json"), "utf8"))), "the defaults aren't on record");
+      const uninstalled = m.installer(["--uninstall"]);
+      assert.equal(uninstalled.code, 0, uninstalled.out);
+      assert.ok(!lstatSync(agents, { throwIfNoEntry: false }), "its link is gone");
+    }
+  });
+
+  it("refuses a skill folder with a tab or a line break in it before anything changes", () => {
+    for (const odd of ["\t", "\n"]) {
+      const m = machine();
+      const result = m.installer([], { ZENIUS_SKILL_DIRS: join(m.home, `a${odd}b`) });
+      assert.equal(result.code, 1, result.out);
+      assert.match(result.out, /ZENIUS_SKILL_DIRS has a tab, a line break or another control character in it/);
+      assert.match(result.out, /nothing has changed/);
+      assert.ok(!existsSync(join(m.home, ".zenius")), "nothing in ~/.zenius");
+      assert.ok(!existsSync(join(m.profile, "chrome/JS/zenius.uc.js")), "the profile is untouched");
+    }
   });
 
   it("installs nothing from a package whose SHA-256 doesn't match", () => {
@@ -426,7 +415,7 @@ describe("the release's install.sh", () => {
     assert.equal(result.code, 0, result.out);
     const agents = join(m.home, ".zenius/agents");
     assert.match(result.out, new RegExp(`installing the sidebar's agents \\(the ACP adapters for Claude Code and Codex\\) into ${agents}`));
-    assert.equal(readFileSync(m.npmLog, "utf8"), `${agents}\nci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error\n`);
+    assert.equal(readFileSync(m.npmLog, "utf8"), `${agents}.new\nci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error\n`);
     for (const file of ["package.json", "package-lock.json"]) {
       assert.equal(readFileSync(join(agents, file), "utf8"), readFileSync(join(m.home, ".zenius/release/runtime/agents", file), "utf8"), file);
     }
@@ -437,13 +426,57 @@ describe("the release's install.sh", () => {
     assert.ok(!existsSync(agents), "the agents are gone");
   });
 
+  it("links the sidebar's agents to the Node that fnm's link for the installing shell leads to, so they still have it after a logout; another link, such as Homebrew's, stays as it is", () => {
+    const m = machine();
+    const release = withAgents();
+    const nodeHome = realpathSync(dirname(dirname(process.execPath)));
+    const node = join(m.home, ".zenius/agents/node");
+    /** Installs from a shell whose PATH has Node through this link to its folder. */
+    const installThrough = (link: string) => {
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(nodeHome, link);
+      // The stand-in for npm stays the first one: that folder has the real one.
+      const path = `${join(m.home, "fake-bin")}:${link}/bin:/usr/bin:/bin`;
+      assert.equal(run("bash", ["-c", "command -v npm; command -v node"], { PATH: path }).out, `${join(m.home, "fake-bin/npm")}\n${link}/bin/node\n`);
+      const result = m.installer([], { ZENIUS_RELEASE_URL: release.url, PATH: path }, release.script);
+      assert.equal(result.code, 0, result.out);
+      return readlinkSync(node);
+    };
+    // As fnm 1.39.0 does it on Linux: one for each shell, in the folder that the system removes at the logout.
+    const runtimeFolder = join(m.home, "run");
+    assert.equal(installThrough(join(runtimeFolder, "fnm_multishells/4242_1766570000000")), join(nodeHome, "bin/node"));
+    rmSync(runtimeFolder, { recursive: true });
+    assert.equal(run(node, ["-p", "process.version"]).out, `${process.version}\n`, "it runs after the logout");
+    // Homebrew's leads to the next version after an upgrade.
+    const opt = join(m.home, "opt/node@24");
+    assert.equal(installThrough(opt), join(opt, "bin/node"));
+  });
+
   it("says what's left when npm ci fails for the sidebar's agents, and exits 1", () => {
     const m = machine();
     const release = withAgents();
     const result = m.installer([], { ZENIUS_RELEASE_URL: release.url, NPM_FAIL: "1" }, release.script);
     assert.equal(result.code, 1, result.out);
-    assert.match(result.out, /zen\(ius\) is installed, but not the sidebar's agents: npm ci failed in .*\.zenius\/agents \(above\)\. Run this again to retry/);
+    assert.match(result.out, /zen\(ius\) is installed, but not the sidebar's agents: npm ci failed \(above\)\. Run this again to retry/);
     assert.ok(existsSync(join(m.profile, "chrome/JS/zenius.uc.js")), "zen(ius) itself is installed");
+  });
+
+  it("puts new agents in the old ones' place only once they're complete: when npm ci fails halfway, those stay as they are", () => {
+    const m = machine();
+    const release = withAgents();
+    const install = (more = {}) => m.installer([], { ZENIUS_RELEASE_URL: release.url, ...more }, release.script);
+    assert.equal(install().code, 0);
+    const agents = join(m.home, ".zenius/agents");
+    writeFileSync(join(agents, "node_modules/installed-first"), "");
+    const before = tree(agents);
+    writeFileSync(m.npmDoes, 'mkdir -p node_modules/half; echo "npm error the stand-in stops halfway" >&2; exit 1\n');
+    const failed = install();
+    assert.equal(failed.code, 1, failed.out);
+    assert.deepEqual(tree(agents), before);
+    assert.ok(!existsSync(`${agents}.new`), "the half is gone");
+    rmSync(m.npmDoes);
+    assert.equal(install().code, 0);
+    assert.ok(!existsSync(join(agents, "node_modules/installed-first")), "the new ones are there");
   });
 
   // The launcher's line for the folder scripts may also read, as install-cli.sh
@@ -676,6 +709,9 @@ describe("the release's install.sh", () => {
       [["--uninstall", "--working-dir", join(m.home, "work")], /go with an install, not --uninstall/],
       [["--output-dir", join(m.home, "out")], /--output-dir is gone: scripts write their files in the working folder, which --working-dir sets \(~\/zenius-files by default\)/],
       [["--sandbox", "--output-dir", join(m.home, "out")], /--output-dir is gone/],
+      [["--prepare"], /--prepare takes a folder's absolute path/],
+      [["--prepared", "here"], /--prepared takes a folder's absolute path/],
+      [["--uninstall", "--prepare", join(m.home, "prepared")], /go with an install, not --uninstall/],
     ];
     for (const [args, reason] of cases) {
       const result = m.installer(args);
@@ -743,5 +779,302 @@ describe("the release's install.sh", () => {
     const uninstalled = m.installer(["--uninstall"]);
     assert.equal(uninstalled.code, 0, uninstalled.out);
     assert.ok(!existsSync(join(m.profile, "chrome/utils/boot.sys.mjs")), "the loader zen(ius) added is gone");
+  });
+
+  // What zenius's own update does by itself, in two parts (scripts/update-helper.sh).
+
+  it("--prepare does all that can fail in a folder of its own and changes nothing else, and --prepared installs from there without network, as the one-step install does", () => {
+    const release = withAgents();
+    const plain = machine();
+    assert.equal(plain.installer([], { ZENIUS_RELEASE_URL: release.url }, release.script).code, 0);
+
+    const m = machine();
+    const folder = join(m.home, "prepared");
+    const home = () => Object.fromEntries(Object.entries(tree(m.home)).filter(([path]) => !/^(prepared|npm\.log)(\/|$)/.test(path)));
+    const before = home();
+    const prepared = m.installer(["--prepare", folder], { ZENIUS_RELEASE_URL: release.url }, release.script);
+    assert.equal(prepared.code, 0, prepared.out);
+    assert.deepEqual(home(), before);
+    assert.deepEqual(readdirSync(folder).sort(), ["agents", "package.tar.gz", "ready"]);
+    assert.match(readFileSync(m.npmLog, "utf8"), new RegExp(`^${folder}/agents\nci `), "npm ran in there");
+
+    const offline = { ZENIUS_RELEASE_URL: "file:///nowhere/at/all", NPM_FAIL: "1" };
+    // It may be cut off, and then does all of it again.
+    for (const time of ["first", "second"]) {
+      const result = m.installer(["--prepared", folder], offline, release.script);
+      assert.equal(result.code, 0, `${time}: ${result.out}`);
+      assert.deepEqual(installed(m), installed(plain), time);
+      assert.deepEqual(readdirSync(folder).sort(), ["agents", "begun", "package.tar.gz", "ready"], time);
+    }
+  });
+
+  it("a preparation that fails leaves everything as it was, and one that isn't whole, or of another release, isn't installed from", () => {
+    const release = withAgents();
+    const m = machine();
+    assert.equal(m.installer([], { ZENIUS_RELEASE_URL: release.url }, release.script).code, 0);
+    const before = installed(m);
+    const folder = join(m.home, "prepared");
+    const part = (args: string[], more = {}) => m.installer(args, { ZENIUS_RELEASE_URL: release.url, ...more }, release.script);
+
+    const failed = part(["--prepare", folder], { NPM_FAIL: "1" });
+    assert.equal(failed.code, 1, failed.out);
+    assert.match(failed.out, /npm ci failed \(above\): nothing has changed/);
+    const again = part(["--prepare", folder]);
+    assert.equal(again.code, 1, again.out);
+    assert.match(again.out, /--prepare takes the path of a folder that isn't there yet/);
+    const unready = part(["--prepared", folder]);
+    assert.equal(unready.code, 1, unready.out);
+    assert.match(unready.out, /doesn't hold zen\(ius\) .* as --prepare leaves it: nothing has changed/);
+    writeFileSync(join(folder, "ready"), `version=${version} sha256=${"0".repeat(64)}\n`);
+    assert.match(part(["--prepared", folder]).out, /doesn't hold zen\(ius\) .* as --prepare leaves it: nothing has changed/);
+    assert.ok(!existsSync(join(folder, "begun")));
+    assert.deepEqual(installed(m), before);
+  });
+});
+
+describe("one install at a time (~/.zenius/install.lock)", () => {
+  const lockOf = (m: Machine) => join(m.home, ".zenius/install.lock");
+  /** A machine whose lock is there, a link that says `text`. */
+  function locked(text: string) {
+    const m = machine();
+    mkdirSync(join(m.home, ".zenius"));
+    symlinkSync(text, lockOf(m));
+    return m;
+  }
+
+  it("a run stops before anything, the download too, while another process has the lock, and names that one", () => {
+    const m = locked(`${process.pid} ${BOOT}`);
+    const before = tree(m.home);
+    for (const args of [[], ["--uninstall"]]) {
+      const result = m.installer(args, { ZENIUS_RELEASE_URL: "file:///nowhere/at/all" });
+      assert.equal(result.code, 1, result.out);
+      assert.equal(result.out, `zen(ius): another install of zen(ius) is under way (process ${process.pid}, in ${lockOf(m)}): nothing has changed. Run this again once that one is done\n`);
+      assert.deepEqual(tree(m.home), before);
+    }
+  });
+
+  it("two at once: the second one stops, and the first goes through", async () => {
+    const m = machine();
+    const release = withAgents();
+    const go = join(m.home, "go");
+    writeFileSync(m.npmDoes, `i=0; while [ ! -e "${go}" ] && [ "$i" -lt 1200 ]; do i=$((i + 1)); /bin/sleep 0.05; done\n`);
+    const first = m.installs([], { ZENIUS_RELEASE_URL: release.url }, release.script);
+    await until(() => existsSync(m.npmLog), "the first one doesn't come to npm");
+    const second = m.installer();
+    assert.equal(second.code, 1, second.out);
+    const [pid, mark] = readlinkSync(lockOf(m)).split(" ");
+    assert.equal(mark, BOOT);
+    assert.match(second.out, new RegExp(`is under way \\(process ${pid}, in `));
+    writeFileSync(go, "");
+    const { code, out } = await first;
+    assert.equal(code, 0, out);
+    assert.ok(!lstatSync(lockOf(m), { throwIfNoEntry: false }), "the lock is gone with it");
+  });
+
+  /** Whether an install takes the lock that says `text`. It names that process otherwise, and leaves the lock. */
+  function isFree(text: string, change: (m: Machine) => void = () => {}) {
+    const m = locked(text);
+    change(m);
+    const { code, out } = m.installer();
+    const left = lstatSync(lockOf(m), { throwIfNoEntry: false });
+    if (code === 0) {
+      assert.ok(!left, text);
+      return true;
+    }
+    assert.match(out, new RegExp(`is under way \\(process ${text.split(" ")[0]}, in .*nothing has changed`), text);
+    assert.equal(readlinkSync(lockOf(m)), text);
+    return false;
+  }
+
+  it("the lock of a process that has ended, or that's from before the computer's last start, is free", () => {
+    for (const text of [`${gone()} ${BOOT}`, `${process.pid} ${EARLIER}`, `${gone()} unknown`]) assert.ok(isFree(text), text);
+    assert.ok(!isFree(`${process.pid} unknown`), "one that couldn't tell its start of the computer is there as long as its process is");
+  });
+
+  it("where this start of the computer can't be told from another one, only a process that has ended frees the lock", { skip: MAC && "nothing takes the place of macOS's sysctl" }, () => {
+    for (const mark of [BOOT, EARLIER, "unknown"]) {
+      assert.ok(!isFree(`${process.pid} ${mark}`, hideMark), mark);
+      assert.ok(isFree(`${gone()} ${mark}`, hideMark), mark);
+    }
+  });
+
+  it("two that find the same old lock: the one whose new lock the other has replaced stops", () => {
+    const m = locked(`${gone()} ${BOOT}`);
+    // The other one comes between, in the second that this one waits before it looks again.
+    writeFileSync(join(m.home, "fake-bin/sleep"), `#!/bin/sh\nln -sfn "${process.pid} ${BOOT}" "${lockOf(m)}"\n`, { mode: 0o755 });
+    const result = m.installer();
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, new RegExp(`is under way \\(process ${process.pid}, in .*nothing has changed`));
+    assert.equal(readlinkSync(lockOf(m)), `${process.pid} ${BOOT}`);
+    assert.deepEqual(readdirSync(join(m.home, ".zenius")), ["install.lock"]);
+  });
+
+  it("something else at the lock's name stops an install before the download, and an uninstall, and stays as it is", () => {
+    const odd: Record<string, (at: string) => void> = {
+      "a link to somewhere": (at) => symlinkSync("/opt/somebody-else", at),
+      "an id without a mark": (at) => symlinkSync(`${process.pid}`, at),
+      "no id": (at) => symlinkSync(`0 ${BOOT}`, at),
+      "more than the two": (at) => symlinkSync(`${gone()} ${BOOT} more`, at),
+      "two ids": (at) => symlinkSync(`${gone()}\n${gone()} ${BOOT}`, at),
+      "two marks": (at) => symlinkSync(`${gone()} ${BOOT}\n${BOOT}`, at),
+      "a file": (at) => writeFileSync(at, `${gone()} ${BOOT}`),
+      "a folder": (at) => mkdirSync(at),
+    };
+    for (const [what, put] of Object.entries(odd)) {
+      const m = machine();
+      mkdirSync(join(m.home, ".zenius"));
+      put(lockOf(m));
+      const before = tree(m.home);
+      for (const args of [[], ["--uninstall"]]) {
+        const result = m.installer(args, { ZENIUS_RELEASE_URL: "file:///nowhere/at/all" });
+        assert.equal(result.code, 1, `${what}: ${result.out}`);
+        assert.equal(result.out, `zen(ius): ${lockOf(m)} isn't an install's, and it's where one keeps others out of its way: nothing has changed. Look at what it is, move it away, then run this again\n`, what);
+        assert.deepEqual(tree(m.home), before, `${what} ${args}`);
+      }
+    }
+  });
+
+  it("an install that was cut off between the two moves of a swap leaves the old folder beside it, which the next run starts from", () => {
+    const release = withAgents();
+    const m = machine();
+    const install = (args: string[] = [], more = {}) => m.installer(args, { ZENIUS_RELEASE_URL: release.url, ...more }, release.script);
+    assert.equal(install().code, 0);
+    const before = installed(m);
+    const cuts = makeCuts(join(m.home, "cuts"));
+    for (const [folder, next] of [["agents", ["an install", [], { NPM_FAIL: "1" }]], ["release", ["an uninstall", ["--uninstall"], {}]]] as const) {
+      const path = join(m.home, ".zenius", folder);
+      const cut = install([], { PATH: `${cuts.path}:${m.env.PATH}`, TMPDIR: m.home, ...cuts.env({ before: `mv ${path}.new ${path}` }) });
+      assert.equal(cut.code, null, cut.out);
+      assert.ok(cuts.wasCut(), "it came to that move");
+      assert.ok(!existsSync(path) && existsSync(`${path}.old`), folder);
+      const [what, args, more] = next;
+      const result = install([...args], more);
+      assert.equal(result.code, what === "an install" ? 1 : 0, `${what}: ${result.out}`);
+      if (what === "an install") assert.deepEqual(installed(m).agents, before.agents, "npm failed, and the old agents are back");
+      else assert.ok(!existsSync(join(m.profile, "chrome/JS/zenius.uc.js")), "the release that was put aside took zen(ius) out");
+      assert.ok(!existsSync(`${path}.old`), folder);
+    }
+  });
+});
+
+describe("what zenius's own updates keep in ~/.zenius/update", () => {
+  const read = (file: string) => Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => [line.split("=", 1)[0], line.slice(line.indexOf("=") + 1)]));
+  /** What an update has there for its install, and to go back. */
+  const FOLDERS = ["prepared", "undo.new", "undo"];
+  let runs = 0;
+  /** One install on record, with what `put` leaves beside its job and its script: a case of tests/lib/update-runs.mjs. */
+  function anUpdate(m: Machine, put: (run: Run) => void, of = version) {
+    const at = join(m.home, ".zenius/update", `run-${(++runs).toString(16).padStart(8, "0")}`);
+    put(makeRun(at, jobOf(of)));
+    return at;
+  }
+  /** One of each case, and what it is on this machine. */
+  const oneOfEach = (m: Machine, unmarked: boolean) =>
+    RUNS.map((each) => {
+      const at = anUpdate(m, each.put);
+      return { at, what: each.what, is: unmarked ? each.unmarked : each.is, before: tree(at), elsewhere: elsewhere(at) };
+    });
+  /** What a link in it leads to, or one with its name. */
+  const elsewhere = (at: string) => ["moved", "job", "journal", "result"].map((name) => tree(`${at}-${name}`));
+  const isThere = (at: string) => lstatSync(at, { throwIfNoEntry: false }) !== undefined;
+  /** What an install can write to: its job says which release it was, and no link has the place of a record. */
+  const canSettle = (at: string) => readFileSync(join(at, "job"), "utf8") !== "" && !lstatSync(join(at, "journal"), { throwIfNoEntry: false })?.isSymbolicLink();
+  /** One whose job can't be read loses its folders alone. */
+  const withoutFolders = (before: Record<string, string>) => Object.fromEntries(Object.entries(before).filter(([path]) => !FOLDERS.includes(path.split("/")[0])));
+  /** An install by hand settled it: its result says so, and its journal in the same words, and its folders are gone. */
+  function assertSettled(at: string, of: string, end: Record<string, string>, what: string) {
+    const said = { format: "1", run: basename(at), version: of, ...end, reason: "by-hand", end: "yes" };
+    assert.deepEqual(read(join(at, "result")), said, what);
+    const { pid, boot, step, ...journal } = read(join(at, "journal"));
+    assert.deepEqual(journal, said, `${what}: its journal says it too`);
+    assert.deepEqual(readdirSync(at).filter((name) => FOLDERS.includes(name) || name.endsWith(".new")), [], what);
+    assert.equal(lstatSync(join(at, "result")).mode & 0o777, 0o600, what);
+  }
+
+  for (const unmarked of MAC ? [false] : [false, true]) {
+    const where = unmarked ? "; this start of the computer can't be told from another one" : "";
+
+    it(`an install by hand settles each one that was cut off halfway, and leaves any other as it is${where}`, () => {
+      const m = machine();
+      if (unmarked) hideMark(m);
+      const all = oneOfEach(m, unmarked);
+      const { put } = theRun("cut: its process is gone");
+      const [older, newer] = [anUpdate(m, put, "0.0.1"), anUpdate(m, put, "99.0.0")];
+      const result = m.installer();
+      assert.equal(result.code, 0, result.out);
+      for (const { at, what, is, before, elsewhere: led } of all) {
+        if (is !== "cut") assert.deepEqual(tree(at), before, what);
+        else if (canSettle(at)) assertSettled(at, version, { outcome: "installed" }, what);
+        else assert.deepEqual(tree(at), withoutFolders(before), what);
+        assert.deepEqual(elsewhere(at), led, what);
+      }
+      assertSettled(older, "0.0.1", { outcome: "unchanged", fault: "outside" }, "an older one");
+      assertSettled(newer, "99.0.0", { outcome: "unchanged", fault: "outside" }, "a newer one");
+    });
+
+    it(`an uninstall takes each one away, but for one that may be at work, or whose records it can't read${where}`, () => {
+      const m = machine();
+      assert.equal(m.installer().code, 0);
+      if (unmarked) hideMark(m);
+      const all = oneOfEach(m, unmarked);
+      const result = m.installer(["--uninstall"]);
+      assert.equal(result.code, 0, result.out);
+      for (const { at, what, is, before, elsewhere: led } of all) {
+        assert.deepEqual(elsewhere(at), led, what);
+        if (["none", "other", "open", "unread"].includes(is)) assert.deepEqual(tree(at), before, what);
+        else if (is === "cut" && !what.includes("its records are empty")) assert.ok(!isThere(at), what);
+        else if (is === "cut") assert.deepEqual(tree(at), withoutFolders(before), what);
+        else assert.ok(!isThere(at), what);
+      }
+    });
+  }
+
+  it("cut off as it settles one, its journal says already that it's over, whatever is left of its copies", () => {
+    const m = machine();
+    const at = anUpdate(m, theRun("cut: its process is gone").put);
+    const cuts = makeCuts(join(m.home, "cuts"));
+    const cut = m.installer([], { PATH: `${cuts.path}:${m.env.PATH}`, TMPDIR: m.home, ...cuts.env({ before: `rm -rf ${at}/prepared *` }) });
+    assert.equal(cut.code, null, cut.out);
+    assert.ok(cuts.wasCut(), "it came to that");
+    const { outcome, reason, end } = read(join(at, "journal"));
+    assert.deepEqual([outcome, reason, end, existsSync(join(at, "undo")), existsSync(join(at, "result"))], ["installed", "by-hand", "yes", true, false]);
+    const before = tree(at);
+    assert.equal(m.installer().code, 0);
+    assert.deepEqual(tree(at), before, "the next install has nothing to settle");
+    assert.equal(m.installer(["--uninstall"]).code, 0);
+    assert.ok(!isThere(at));
+  });
+
+  it("an uninstall takes the downloads and the clicks too, and the check's own file, but nothing that isn't certainly theirs", () => {
+    const m = machine();
+    assert.equal(m.installer().code, 0);
+    const updates = join(m.home, ".zenius/update");
+    const withMore = anUpdate(m, (r) => r.started(GONE).empty("log", "prepare.out", "journal.new", "result.new", "tried").result({ outcome: "installed" }).write("notes.txt", "someone's own"));
+    /** A release that the updater downloaded, with its record. */
+    const downloaded = (folder: string, more: string[] = []) => {
+      mkdirSync(join(updates, folder));
+      for (const file of ["install.sh", `zenius-${folder.split("-")[0]}.tar.gz`, "ready.json", ...more]) writeFileSync(join(updates, folder, file), "");
+      writeFileSync(join(updates, `${folder}.json`), JSON.stringify({ folder }));
+    };
+    downloaded("0.4.0-0123abcd");
+    downloaded("0.5.0-0123abcd", ["notes.txt"]);
+    mkdirSync(join(updates, "0.6.0-0123abcd"));
+    writeFileSync(join(updates, "0.6.0-0123abcd.json"), JSON.stringify({ folder: "another" }));
+    writeFileSync(join(updates, "check.json"), "{}");
+    writeFileSync(join(updates, "click-0123abcd.json"), JSON.stringify({ click: "click-0123abcd", version: "0.4.0", at: 1, reopen: true }));
+    writeFileSync(join(updates, "click-ffffffff.json"), "someone's own");
+    // Of an install that couldn't be started, and of one on a full disk, where the click's marker took that name.
+    writeFileSync(join(updates, "failed-0123abcd.json"), JSON.stringify({ failed: "failed-0123abcd", version: "0.4.0", at: 1, reason: "not-started", error: "why" }));
+    writeFileSync(join(updates, "failed-11111111.json"), JSON.stringify({ click: "click-11111111", version: "0.4.0", at: 1, reopen: true }));
+    writeFileSync(join(updates, "failed-22222222.json"), JSON.stringify({ failed: "failed-0123abcd", version: "0.4.0", at: 1, reason: "not-started", error: "why" }));
+    writeFileSync(join(updates, "failed-ffffffff.json"), "someone's own");
+    writeFileSync(join(updates, "prompted.json"), "{}");
+
+    const result = m.installer(["--uninstall"]);
+    assert.equal(result.code, 0, result.out);
+    const left = ["0.5.0-0123abcd", "0.5.0-0123abcd.json", "0.6.0-0123abcd", "0.6.0-0123abcd.json", "click-ffffffff.json", "failed-22222222.json", "failed-ffffffff.json", "prompted.json", basename(withMore)];
+    assert.deepEqual(readdirSync(updates).sort(), left.sort());
+    assert.deepEqual(readdirSync(join(updates, "0.5.0-0123abcd")), ["notes.txt"]);
+    assert.deepEqual(readdirSync(withMore), ["notes.txt"]);
   });
 });

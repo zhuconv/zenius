@@ -8,12 +8,14 @@
 // prints what it's given and then waits forever.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
+// The usual one, so that what's private below is so by the script.
+process.umask(0o022);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const script = join(repo, "scripts/zen-dev.sh");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "zenius-stall-")));
@@ -28,8 +30,12 @@ writeFileSync(join(app, "application.ini"), "[App]\nVendor=Mozilla\nName=Zen\nVe
 mkdirSync(join(root, "Resources"));
 writeFileSync(join(root, "Resources", "config.js"), "");
 
+/** Another ZENIUS_DEV_HOME, with a logs folder in it from before logs were private. */
+const oldDev = join(root, "old-dev");
+
 after(async () => {
   for (const name of ["stall-check", "late-check", "watch-check"]) await zenDev(name, "stop");
+  await zenDev("old-check", "stop", oldDev);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -41,7 +47,7 @@ function standIn(lines) {
   chmodSync(join(app, "zen"), 0o755);
 }
 
-function zenDev(name, cmd) {
+function zenDev(name, cmd, dev = join(root, "dev")) {
   return new Promise(resolve => {
     execFile(
       "bash",
@@ -52,7 +58,7 @@ function zenDev(name, cmd) {
           ...process.env,
           HOME: home,
           ZEN_BIN: join(app, "zen"),
-          ZENIUS_DEV_HOME: join(root, "dev"),
+          ZENIUS_DEV_HOME: dev,
           ZENIUS_HOME: join(root, "zhome"),
           ZENIUS_START_WAIT_S: "2",
           ZENIUS_START_RETRIES: "3",
@@ -87,8 +93,33 @@ test("a start that stalls before the runtime's first line is retried once, and e
   if (process.platform === "linux") {
     const threads = first.match(/threads=(\S+)$/)[1];
     assert.match(readFileSync(threads, "utf8"), /^\d+ \S+ [A-Z] /m);
+    assert.equal(statSync(threads).mode & 0o777, 0o600, "the threads' file is for the user alone");
   }
+  assert.equal(statSync(crashLog).mode & 0o777, 0o600, "and so is the crash log");
   assert.equal((await zenDev("stall-check", "status")).status, 1, "the stalled stand-in is stopped");
+});
+
+test("a crash log from before logs were private becomes so, and keeps its lines; nothing else that's there changes", async () => {
+  const logs = join(oldDev, "logs");
+  mkdirSync(logs, { recursive: true });
+  chmodSync(logs, 0o755);
+  const before = { "startup-crashes.log": "2026-12-01T00:00:00Z old-check profile=kept signal=11\n    its last line\n", "another.log": "another instance's\n" };
+  for (const [name, text] of Object.entries(before)) {
+    writeFileSync(join(logs, name), text);
+    chmodSync(join(logs, name), 0o644);
+  }
+  standIn(["*** You are running in headless mode."]);
+  const r = await zenDev("old-check", "start", oldDev);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /old-check: its start stalled before the runtime loaded on 2 tries/);
+  const read = name => readFileSync(join(logs, name), "utf8");
+  const crashes = read("startup-crashes.log");
+  assert.ok(crashes.startsWith(before["startup-crashes.log"]), crashes);
+  assert.equal(crashes.slice(before["startup-crashes.log"].length).match(/^\S+ old-check profile=fresh.* stalled=2s /gm).length, 2, crashes);
+  assert.equal(read("another.log"), before["another.log"]);
+  const modes = Object.fromEntries(["", "startup-crashes.log", "old-check.log", "another.log"].map(name => [name, (statSync(join(logs, name)).mode & 0o777).toString(8)]));
+  assert.deepEqual(modes, { "": "755", "startup-crashes.log": "600", "old-check.log": "600", "another.log": "644" });
+  assert.equal((await zenDev("old-check", "status", oldDev)).status, 1, "the stand-in is stopped");
 });
 
 test("a start that stalls after the runtime's first line fails at once, and isn't counted as the browser's", async () => {

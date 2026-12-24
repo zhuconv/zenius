@@ -1,0 +1,87 @@
+{
+  "url": "https://api.github.com/repos/zhuconv/zenius/releases/495456925",
+  "assets_url": "https://api.github.com/repos/zhuconv/zenius/releases/495456925/assets",
+  "upload_url": "https://uploads.github.com/repos/zhuconv/zenius/releases/495456925/assets{?name,label}",
+  "html_url": "https://github.com/zhuconv/zenius/releases/tag/v0.3.0",
+  "id": 495456925,
+  "author": {
+    "login": "octocat",
+    "id": 1,
+    "type": "User"
+  },
+  "node_id": "RE_kwDOV20mG84diBKd",
+  "tag_name": "v0.3.0",
+  "target_commitish": "main",
+  "name": "zen(ius) 0.3.0",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-23T23:55:04Z",
+  "updated_at": "2026-12-24T01:07:23Z",
+  "published_at": "2026-12-24T01:07:23Z",
+  "assets": [
+    {
+      "url": "https://api.github.com/repos/zhuconv/zenius/releases/assets/931508592",
+      "id": 931508592,
+      "node_id": "RA_kwDOV20mG843hbFw",
+      "name": "install.sh",
+      "label": "",
+      "uploader": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User"
+      },
+      "content_type": "application/x-sh",
+      "state": "uploaded",
+      "size": 17030,
+      "digest": "sha256:d11d7185fbec48193e49f85f8fd6cb46c2c355fa9abb3894ac045d937ac0d5c0",
+      "download_count": 7,
+      "created_at": "2026-12-24T01:07:21Z",
+      "updated_at": "2026-12-24T01:07:22Z",
+      "browser_download_url": "https://github.com/zhuconv/zenius/releases/download/v0.3.0/install.sh"
+    },
+    {
+      "url": "https://api.github.com/repos/zhuconv/zenius/releases/assets/931508593",
+      "id": 931508593,
+      "node_id": "RA_kwDOV20mG843hbFx",
+      "name": "zenius-0.3.0.tar.gz",
+      "label": "",
+      "uploader": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User"
+      },
+      "content_type": "application/x-gtar",
+      "state": "uploaded",
+      "size": 1535649,
+      "digest": "sha256:205cfee74d5cd9f9fd08a026936865d3386dfd69ccd9d31e4a09ae694428b47f",
+      "download_count": 7,
+      "created_at": "2026-12-24T01:07:21Z",
+      "updated_at": "2026-12-24T01:07:22Z",
+      "browser_download_url": "https://github.com/zhuconv/zenius/releases/download/v0.3.0/zenius-0.3.0.tar.gz"
+    },
+    {
+      "url": "https://api.github.com/repos/zhuconv/zenius/releases/assets/931508598",
+      "id": 931508598,
+      "node_id": "RA_kwDOV20mG843hbF2",
+      "name": "zenius-0.3.0.tar.gz.sha256",
+      "label": "",
+      "uploader": {
+        "login": "octocat",
+        "id": 1,
+        "type": "User"
+      },
+      "content_type": "application/octet-stream",
+      "state": "uploaded",
+      "size": 86,
+      "digest": "sha256:de9823e9e188e7a7a2b01c568afc62c0410804d0b8fd542531d2c88cb2d20dcf",
+      "download_count": 5,
+      "created_at": "2026-12-24T01:07:21Z",
+      "updated_at": "2026-12-24T01:07:22Z",
+      "browser_download_url": "https://github.com/zhuconv/zenius/releases/download/v0.3.0/zenius-0.3.0.tar.gz.sha256"
+    }
+  ],
+  "tarball_url": "https://api.github.com/repos/zhuconv/zenius/tarball/v0.3.0",
+  "zipball_url": "https://api.github.com/repos/zhuconv/zenius/zipball/v0.3.0",
+  "body": "# zen(ius) 0.3.0 &mdash; Your agent can now see.\n\n**Bring your agent to your browser.**\n\nIf you want your agent to drive your browser while you keep working, this is for you. Especially for Zen and Arc users: zen(ius) runs in Zen, with the same UX and UI you already know.\n\n## What's new in 0.3.0\n\n## [trimmed]"
+}

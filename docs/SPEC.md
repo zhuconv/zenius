@@ -399,9 +399,13 @@ without taking focus from the user.
   or active workspace. It never focuses or raises a window, never moves
   keyboard focus away from the user's focused element, never moves the OS
   cursor, and never opens panels or popups over the user's view (download
-  panel, notifications). The update prompt isn't agent activity: it is an
-  installer's, and it shows only the release named in a file an agent in
-  the sandbox can't write (PROTOCOL, "The update prompt").
+  panel, notifications). The update prompt isn't agent activity (PROTOCOL,
+  "The update prompt"). It offers a newer zenius in Zen's app menu, and no
+  agent in the sandbox can put one up: either an installer waits to install
+  the release and names it in a file that such an agent can't write, or
+  zenius's own daily check has downloaded it. Of what GitHub answers that
+  check, only the release's number shows, x.y.z. zenius quits Zen for an
+  update only at the user's click.
 - **I2 Isolation.** The agent never operates user or unknown tabs unless it
   adopted or claimed them.
 - **I3 Control.** No browser-mutating agent call succeeds while its Space is
@@ -539,14 +543,14 @@ The docs name the parts of zenius by these areas.
 
 | Area | Code | Tests |
 |---|---|---|
-| The core | `runtime/JS/zenius.uc.js`; `modules/` (service, server, spaces, the pages registry, persistence, keep-alive, the parent backstops, the working folder, the self-check's runner); `methods/{browser,spaces,pages}.sys.mjs`; the actor pair; in `docs/PROTOCOL.md`, the frame format and the space and page methods | `tests/core/` |
+| The core | `runtime/JS/zenius.uc.js`; `modules/` (service, server, spaces, the pages registry, persistence, keep-alive, the parent backstops, the working folder, the self-check's runner, zenius's own updates); `methods/{browser,spaces,pages}.sys.mjs`; the actor pair; in `docs/PROTOCOL.md`, the frame format and the space and page methods | `tests/core/` |
 | The input layer | `content/{resolve,actionability,input}.sys.mjs`; `methods/actions.sys.mjs` (click, dblclick, hover, dragAndDrop, fill, selectOption, focus, press, setInputFiles, mouse.*, keyboard.*); `input/` (file-chooser interception, the typing sense, the hand-back guard, the link guards); action receipts | `tests/input/` |
 | The observe layer | `content/{nav,evaluate}.sys.mjs`; `observe/`; `methods/{navigation,observe,io}.sys.mjs` (goto, reload, waits, network idle, evaluate, fetch, screenshot, info, dialogs, downloads, events) | `tests/observe/`, `tests/observe-vectors/` |
 | The snapshot layer | `content/snapshot/`; `snapshot/`, the ref registry; `methods/snapshot.sys.mjs` | `tests/snapshot/` |
 | The SDK | `sdk/`: the `zenius` CLI, its MCP server (`zenius mcp`) and the sandboxed launcher; `skill/` | `sdk/test/`; `tests/security/`, the escape suite for I5 |
-| The UI | `ui/`; `methods/ui.sys.mjs` (cursor, takeover, panel, badges, notifications); `methods/update.sys.mjs` (the update prompt); `clipboard/`, the per-Space agent clipboard (the input layer builds the synthesized chords and `keyboard.paste` on it); the sidebar, the in-browser agent: `runtime/JS/agent-sidebar.uc.js` and `runtime/JS/agent-sidebar/` (its `vendor/` listed in `THIRD_PARTY.md`), and the '>' dispatch, `runtime/JS/agent-urlbar.uc.js` and `runtime/JS/agent-urlbar/` | `tests/ux/`, `tests/clipboard/`; the update prompt's real quit in `tests/core/` |
+| The UI | `ui/`; `methods/ui.sys.mjs` (cursor, takeover, panel, badges, notifications); `methods/update.sys.mjs` (the update prompt); `clipboard/`, the per-Space agent clipboard (the input layer builds the synthesized chords and `keyboard.paste` on it); the sidebar, the in-browser agent: `runtime/JS/agent-sidebar.uc.js` and `runtime/JS/agent-sidebar/` (its `vendor/` listed in `THIRD_PARTY.md`), and the '>' dispatch, `runtime/JS/agent-urlbar.uc.js` and `runtime/JS/agent-urlbar/` | `tests/ux/`, `tests/clipboard/`; the update's real quits and installs in `tests/core/` |
 | The eval harness | the fixture server, the golden snapshots, Ego's e2e suite as ported, the benchmarks and the live rounds; `docs/eval/` | `tests/fixtures/`, `tests/golden/`, `tests/e2e/`, `tests/bench/`, `tests/live/` |
-| Tooling | `scripts/`: dev profiles (`zen-dev.sh`), the installers, doctor, `test-all.sh` | `tests/unit/`, `tests/parse/`, `scripts/test-smoke.sh` |
+| Tooling | `scripts/`: dev profiles (`zen-dev.sh`), the installers, the script that installs an update once Zen has quit (`update-helper.sh`), doctor, `test-all.sh` | `tests/unit/`, `tests/parse/`, `scripts/test-smoke.sh`; the installers' and the update's in `sdk/test/` |
 
 Each runtime suite's `run.sh` starts a fresh headless dev Zen in a zenius
 home of its own, and `scripts/test-all.sh` runs every suite, the SDK's

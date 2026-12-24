@@ -2023,21 +2023,35 @@ the caller gets only the outcome.
 
 ### The update prompt
 
-For an installer that waits to install a newer release at Zen's next quit.
-While it waits, it can offer the release in Zen, through `zenius update
-offer <x.y.z>` (a command agents' help and the Skill don't list), and zenius
-shows it the way Zen shows its own pending update: Firefox's app-menu
-doorhanger at the menu button, "zenius <x.y.z> is ready", with Quit and
-update and Not now. After Not now, Zen's update badge sits on the menu
-button, and a row at the top of the app menu does what Quit and update
-does. While another doorhanger is up there (Zen's own update, say), the
-offer shows as that row, and as the badge once that doorhanger is put away.
-The doorhanger comes back a day after it last showed.
+Zen's app menu can offer a newer zenius the way it shows Zen's own pending
+update: Firefox's app-menu doorhanger at the menu button, "zenius <x.y.z> is
+ready", with Quit and update and Not now. After Not now, Zen's update badge
+sits on the menu button, and a row at the top of the app menu does what Quit
+and update does. The release installs once Zen has quit. It comes in one of
+two ways, never in both at once:
+
+- an installer that waits for Zen's next quit offers it while it waits
+  ("An installer that waits", next);
+- where none does, zenius gets a new x.y ready itself ("zenius's own
+  updates", after that).
+
+While another doorhanger is up there (Zen's own update, say), the offer shows
+as that row, and as the badge once that doorhanger is put away.
+
+On a Mac the badge and the row show only while Zen's menu button is shown.
+Zen hides it there in its default layout, Only Sidebar, unless the pref
+`zen.view.mac.show-three-dot-menu` is true. Zen's settings have no switch
+for that pref, and `about:config` doesn't list it: the user adds it there,
+as a Boolean, `true`. The doorhanger opens either way.
+
+**An installer that waits** offers its release through `zenius update offer
+<x.y.z>`, a command that agents' help and the Skill don't list. Its
+doorhanger comes back a day after it last showed.
 
 | Method | Params | Result |
 |---|---|---|
-| `update.offer` | `{version}` | `{shown}`: `"prompt"` (the doorhanger) or `"badge"` (the badge and the row). Offered again, a release already up stays as it is, but the doorhanger comes back once the day has passed. `ZEN_INVALID_ARGUMENT` when `version` isn't `x.y.z`, isn't newer than the runtime, or isn't the release `~/.zenius/update/pending.json` names |
-| `update.withdraw` | `{}` | `{removed}`: takes the doorhanger, the badge and the row away, and says whether they were up |
+| `update.offer` | `{version}` | `{shown}`: `"prompt"` (the doorhanger) or `"badge"` (the badge and the row). It takes the place of a release that zenius offers itself. Offered again, a release already up stays as it is, but the doorhanger comes back once the day has passed. `ZEN_INVALID_ARGUMENT` when `version` isn't `x.y.z`, isn't newer than the runtime, or isn't the release `~/.zenius/update/pending.json` names |
+| `update.withdraw` | `{}` | `{removed}`: takes the installer's release away, with its doorhanger, badge and row, and says whether that was up. One that zenius offers itself stays |
 
 - Only the release the installer names in `~/.zenius/update/pending.json`
   (`{"version": "<x.y.z>", ...}`) shows. The installer writes it while it
@@ -2064,6 +2078,190 @@ The doorhanger comes back a day after it last showed.
   now, and Zen opens again by itself in a few seconds."
 - `~/.zenius/update/prompted.json` keeps when the doorhanger last showed or
   was put off, for the day. It stays after a withdraw.
+
+**zenius's own updates.** Where no installer waits, zenius asks GitHub once a
+day for its latest release. A new x.y it downloads and checks, and only then
+offers. The release installs at Zen's next quit, through a script of its own,
+and Zen opens again by itself only after a click on Quit and update. No method
+belongs to any of this: a program that calls zenius can neither start an
+update nor take one away.
+
+- **Where it runs.** Only where zenius was installed from a release's
+  package, which the profile's `zenius/install.json` says (`"from":
+  "release"`): never from a checkout. And never on a home with an installer
+  that waits: `prompted.json` or `pending.json` in `~/.zenius/update/`, or a
+  valid `update.offer`, ends it until Zen's next start, which finds those
+  files again. A dev profile never asks GitHub. It asks the server that its
+  pref `zenius.dev.updateCheckURL` names, over `http:` on 127.0.0.1, ::1 or
+  localhost, or no one.
+- **The off switch.** The pref `zenius.update.check`, which `about:config`
+  lists as true. False ends the check and whatever it's at, takes an offer
+  that's up away at once, and lets no quit install a release. An installer's
+  offer isn't its business.
+- **When it asks.** Once in 24 hours at most, counted from the last attempt,
+  whatever came of that, over restarts too. The first attempt after a start
+  waits two minutes.
+- **What it asks.** One `GET` of
+  `https://api.github.com/repos/zhuconv/zenius/releases/latest`. When that
+  names a new x.y, one more of that release's own answer,
+  `.../releases/tags/v<x.y.z>`, and, unless they're here already, of its two
+  files, `install.sh` and `zenius-<x.y.z>.tar.gz`, from
+  `https://github.com/zhuconv/zenius/releases/download/v<x.y.z>/`. GitHub
+  redirects those two to `https://release-assets.githubusercontent.com`, and
+  zenius follows that one redirect, to that host alone. Every request says
+  `User-Agent: zenius`, `Accept-Language: *`, which stands in for the user's
+  languages, and `Accept`: `application/vnd.github+json` for the two answers,
+  `*/*` for the files. None has cookies or other credentials, a referrer, or
+  anything about this computer or its zenius. Zen adds its usual headers, as
+  to any site, such as `Sec-GPC` while that setting is on. An answer gets 30
+  seconds and 1 MiB at most, a file 10 minutes, 64 MiB, and not a byte more
+  than its release says.
+- **What it takes from the answers.** Of the daily one, the version alone:
+  `tag_name`, when it reads `v<x>.<y>.<z>`, each part 0 or a number from 1 to
+  9999 with no leading zero, and neither `draft` nor `prerelease` is true. Of
+  the release's own, that same version, and each file's size and SHA-256.
+  zenius makes every address itself, from the three numbers, but for that
+  redirect's. An attempt that fails changes nothing the user sees: what was
+  on offer stays, and the next attempt waits its day.
+- **When a release is ready.** Both files are on disk with those sizes and
+  SHA-256s, `install.sh` names this version and that package's SHA-256, and
+  the package is of this version too. The files are read again before each
+  doorhanger, at the click, and once more as Zen quits. Nothing of the
+  release runs before that.
+- **What a click needs.** The Node that the last install recorded, with its
+  npm, in a version that the release runs on; the release that runs, in
+  `~/.zenius/release/`, to go back to; `/bin/bash`; a mark that tells this
+  start of the computer from another one; and on Linux a Zen that isn't in a
+  systemd service that ends with it (`ExitType=main`, the default), since that
+  would end the script too. zenius asks the user's systemd for that setting.
+  KDE's launcher gives each app a service with `ExitType=cgroup`, and so does
+  systemd for what opens at login: those last until the script is done. Any
+  other answer, or none within 5 seconds, counts as `main`, and a service of
+  the system's does without asking. The release's script also has to take the
+  job that this zenius writes. Where one of these is missing, the offer has
+  the install command instead: "zenius <x.y.z> is out", with Copy command and
+  Not now. While an update of Zen's own waits for Zen's next start, nothing is
+  offered: that start drops fx-autoconfig's two files from Zen's app, and
+  zenius with them.
+- **What shows.** Only a newer x.y than the running zenius's, compared as
+  numbers: from 0.3.1, 0.4.0, 0.4.2 and 1.0.0 show, and 0.3.2 doesn't, not
+  even as the badge. The badge and the row stay until the user runs that x.y
+  or a newer one, over restarts too, and name its latest patch. The
+  doorhanger comes up once for each x.y, and never within 7 days of its last
+  time. One that has to wait comes up at the first start, or after the
+  first good answer, once those days are over. It never comes up over
+  another doorhanger, such as Zen's own update: it then waits for the next
+  start or good answer. When the Node on record is late with its version, it
+  waits for the next look, within the hour, since a click may work by then.
+  Its words are an installer's offer's, with "once that's done" in place of
+  "in a few seconds": npm gets the sidebar's agents meanwhile.
+- **What a quit installs.** After a click on Quit and update, the release
+  that the click was for. The click first looks whether a quit would still
+  install it. If not, Zen stays open, and the offer has the command, or goes.
+  Without a click, a release that's on offer for one installs too, but only
+  once a doorhanger has told the user that a quit installs that x.y: the
+  release's own, or one after a failure (below). An x.y whose doorhanger gave
+  the command alone waits for a click. So does a release that failed by its
+  own fault, and an x.y that the user has gone back from. Nothing installs
+  without a click while Zen's own update waits, or while an earlier install
+  may still be at work or was cut off, and nothing at all at a restart. Once
+  the user has copied the install command, nothing installs without a click
+  either, until Zen's next start: that command needs Zen closed, and would find
+  the quit's own install at work.
+- **The install.** The release's script, `scripts/update-helper.sh`, starts
+  once Zen's quit is final, in a process group of its own, so it outlives Zen.
+  It waits for Zen to end, and after a quit without a click 10 seconds more.
+  Then the release's `install.sh` does all that can fail in that script's own
+  folder, npm's part included, and what it replaces is copied. Only after that
+  does it change anything, without network. If it fails, the copies go back,
+  and the old release's installers put that one in the profile again. After a
+  click, Zen opens again whatever came of it.
+- **One install at a time.** `~/.zenius/install.lock` names the process that
+  installs, in a link that leads nowhere. An install by hand meanwhile stops
+  before it changes anything, and says which process that is. The script of a
+  click waits for the other one, up to 15 minutes, and that of a quit without
+  a click leaves it at that. A lock whose process has gone is free.
+- **After a failure**, the doorhanger says so once: "zenius <x.y.z> didn't
+  install", why, what to do, and where its log is. It comes at Zen's next
+  start. When Zen was open already as the install failed, or another
+  doorhanger was up, it comes at a later look, within the hour, whatever
+  GitHub answers. The row says the same until a newer release is out or an
+  install works. That's so for any failure after a click, Quit and finish
+  below included. After a quit without one, a failure by the release's own
+  fault is told as well. After any other, such as no network, the next quit
+  tries again. But every quit may end like that, as where the user quits Zen
+  only by shutting the computer down. So a second one in a row is told too,
+  for whatever patches of an x.y the two were, and whoever asked for them:
+  once for that x.y.
+- **Where neither a quit nor a click may ever do**, the doorhanger has the
+  install command to copy as well, as a third button. That's after any failure
+  where npm couldn't reach its registry or took too long, since only a terminal
+  may have the proxy that npm needs, and for any other reason outside the
+  release from the second failure in a row on, as on a computer that ends the
+  script each time. The row brings that doorhanger back. After a click's first
+  failure for such another reason the doorhanger comes without the command. If
+  the quit after it comes to nothing too, it comes once more, with it. A release
+  whose script failed by itself has the command in place of Quit and update,
+  which would only run that script again.
+- **A quit tries again after a click, too**, when the release itself wasn't
+  why, a click works here, and the user hasn't gone back from that x.y. The
+  words then say so: "zenius tries again when Zen quits, or now with Quit and
+  update." The row has them, and a quit does it, also while another doorhanger
+  still keeps this one back. It counts as the doorhanger for its x.y, but the
+  next x.y's needn't wait 7 days after it. One that came up with the command
+  alone says nothing of a quit. So if a click works later, a quit still
+  installs nothing, unless an earlier doorhanger had said that it does, or this
+  one is open at that look and takes the new words.
+- **An install that didn't finish** was cut off halfway, or it failed and the
+  old release couldn't be put back. The doorhanger says "zenius <x.y.z>
+  didn't finish installing" once in each run of Zen while that stands, at its
+  start or, as after a failure, at a later look. It has Quit and finish, Not
+  now, and Quit and put zenius <the old x.y.z> back. The first and the last
+  quit Zen, work from what's on disk, without network, and open Zen again.
+  Where they can't, since its records or its script aren't whole or no script
+  can run here, there's Copy command in their place: an install by hand
+  settles it. Until it's settled no other release is on offer. The row brings
+  the doorhanger back.
+- **When such a click comes to nothing**, the next doorhanger says that the
+  last try didn't work. If another try can help, it also says why, and has
+  the same three buttons: Zen was open again, Zen took too long to quit,
+  another install was under way, or something ended the script, as a logout
+  does. The same goes for a try that was cut off itself, as by a power cut:
+  the script has left no reason then, and the computer has started since.
+  After anything else it has Copy command.
+- **Going back.** The user goes back from a release by that last button, by
+  an older release's `install.sh` over an install that was cut off, or by one
+  after an update that worked. zenius remembers each of them. That x.y, and
+  any before it, then gets no doorhanger, only the badge and the row, and
+  installs only at a click. A newer one comes as usual.
+- **An installer comes first.** `update.offer` takes the place of a release
+  that zenius offers itself, under the offer's own rules, and neither that
+  one nor the check comes back before Zen's next start.
+
+Its files are in `~/.zenius/update/` (folders 0700, files 0600), each made
+once under a new name but for `check.json`. `<id>` is 8 hex digits.
+
+| Name | What it holds |
+|---|---|
+| `check.json` | `{"attemptedAt": <epoch ms>, "latest": "<x.y.z>", "popup": {"series": "<x.y>", "at": <epoch ms>, "how": "click"}, "told": {"name": "<name>", "command": "<x.y>"}, "ran": "<x.y.z>"}`: when the last attempt was; the version in the last good answer, and a new x.y only once it was ready; the newest x.y whose doorhanger came up, when a release's own last did (0 before the first: one after a failure doesn't count), and `"click"` when it said that a quit installs it, or `"command"`; the install that failed last and whose doorhanger came up, by its record's name below, and the x.y of the last one that failed for a reason outside its release and whose doorhanger had the install command; and the newest version that has run here, or that an install had brought in. Each field is read by itself: one that's missing, or not in this form, counts for nothing. `ran` tells an older zenius that the user has gone back to it, so it keeps its name and form in every later release |
+| `<x.y.z>-<id>/` | one download of a release: `install.sh`, `zenius-<x.y.z>.tar.gz`, and `ready.json`, which is written last and says what GitHub said of the two. `<x.y.z>-<id>.json` beside it says that zenius made the folder. Once no install may need a release any more, what's certainly zenius's own of it goes |
+| `click-<id>.json` | `{"click": "click-<id>", "version": "<x.y.z>", "at": <epoch seconds>, "reopen": true}`: one click on Quit and update, until its install has ended or its quit was called off |
+| `run-<id>/` | one install that Zen's quit started: `update-helper.sh`, its `job`, `started` (which process it is), `journal` (how far it is, and why the last click that was to go on with it came to nothing), `result` (how it ended) and `log`, for people. While it's at work also `prepared/`, which it installs from, and `undo/`, its copies to go back to. `tried` is the last click that was to go on with it |
+| `failed-<id>.json` | `{"failed": "failed-<id>", "version": "<x.y.z>", "at": <epoch seconds>, "click": "click-<id>", "reason": "<word>", "error": "<text>"}`: an install that couldn't be started, with `click` only after one. On a full disk it's the click's own file, under this name |
+
+`job`, `started`, `journal` and `result` have a line `name=value` for each
+thing they say, and `end=yes` for their last. The top of
+`scripts/update-helper.sh` says what the last two hold, and its reasons. The
+zenius that reads them can be older than the release whose script wrote them,
+so they keep their form in every later release (what 0.3.1 goes by is in
+`tests/fixtures/update-records-0.3.1.json`), and a run's folder never
+holds anything under another name than those here and in the list `IN_RUN` in
+`updaterun.sys.mjs`. At Zen's next start, once the app menu has what there is
+to tell, the records of an install that has ended go. The last failure's log
+stays, and so does what the menu and the quits still go by: the last failure
+itself, and until a newer x.y is on offer, the last two installs where the later
+one came to nothing for a reason outside its release. What stays loses its
+`prepared/` and `undo/`.
 
 ## Errors
 

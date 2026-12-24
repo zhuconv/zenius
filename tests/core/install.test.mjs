@@ -13,7 +13,9 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { connect } from "../../scripts/lib/rpc.mjs";
+import { makeCuts } from "../lib/cuts.mjs";
 import { guardHome, realPath } from "../lib/scratch-home.mjs";
+import { startUnreaped, writeLatePs } from "../lib/unreaped.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const RUNTIME = path.join(ROOT, "runtime/JS");
@@ -249,7 +251,8 @@ test("install copies the runtime, never links, and records it twice", () => {
   assert.deepEqual(fs.readdirSync(js).sort(), ["user.uc.js", "zenius", "zenius.uc.js", ...AGENT_TOP].sort());
 
   const local = readJSON(path.join(js, "zenius/install.json"));
-  assert.deepEqual(Object.keys(local).sort(), ["commit", "installedAt", "profile", "protocol", "runtimeVersion"]);
+  assert.deepEqual(Object.keys(local).sort(), ["commit", "from", "installedAt", "profile", "protocol", "runtimeVersion"]);
+  assert.equal(local.from, "checkout", "so the runtime never looks for new versions");
   assert.equal(local.runtimeVersion, RUNTIME_VERSION);
   assert.equal(local.protocol, PROTOCOL_VERSION);
   assert.equal(local.profile, p);
@@ -653,6 +656,59 @@ test("while Zen has the profile open, it changes zenius only with --while-runnin
   assert.equal(s.run(["--uninstall", "--profile", p]).status, 0);
 });
 
+const stateOf = pid => spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout;
+/** The lock of a Zen on Linux with this process id, as one that ended in a crash leaves it. */
+const leaveLock = (p, pid) => fs.symlinkSync(`127.0.0.1:+${pid}`, path.join(p, "lock"));
+/** A Zen that had profile `p` open and has ended, whose parent hasn't asked what became of it. */
+async function endedZen(t, p) {
+  const zen = await startUnreaped("true");
+  t.after(zen.end);
+  for (const end = Date.now() + 10000; !stateOf(zen.pid).startsWith("Z") && Date.now() < end; ) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.match(stateOf(zen.pid), /^Z/);
+  leaveLock(p, zen.pid);
+  return zen;
+}
+
+test("a Zen that has ended doesn't have the profile open, also while its parent hasn't asked what became of it", async t => {
+  const s = sandbox("ended");
+  const p = s.profile();
+  s.install(p);
+  const zen = await endedZen(t, p);
+  assert.match(s.run(["--profile", p, "--dry-run"]).out, /no running Zen has this profile open/);
+  for (const args of [["--profile", p], ["--uninstall", "--profile", p]]) {
+    const r = s.run(args);
+    assert.equal(r.status, 0, r.err);
+  }
+  assert.match(stateOf(zen.pid), /^Z/, "nothing had asked by then");
+});
+
+test("nor does one whose parent asks that just as install.sh looks", async t => {
+  const s = sandbox("ending");
+  const p = s.profile();
+  s.install(p);
+  const zen = await endedZen(t, p);
+  const bin = path.join(s.dir, "bin");
+  fs.mkdirSync(bin);
+  writeLatePs(bin, zen);
+  const r = s.run(["--profile", p], { env: { PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, r.err);
+  assert.equal(stateOf(zen.pid), "", "it went meanwhile");
+});
+
+test("nor does another user's process with that Zen's id, as after a restart", { skip: AS_ROOT && "root may signal every process" }, () => {
+  const s = sandbox("system");
+  const p = s.profile();
+  s.install(p);
+  leaveLock(p, 1);
+  assert.notEqual(stateOf(1), "", "ps shows it");
+  for (const args of [["--profile", p], ["--uninstall", "--profile", p]]) {
+    const r = s.run(args);
+    assert.equal(r.status, 0, r.err);
+  }
+});
+
 test("without --profile it takes the profile Zen opens, from profiles.ini", () => {
   const s = sandbox("ini");
   const zenDir =
@@ -982,6 +1038,7 @@ test("install puts zenius's agent scripts in place of an earlier sidebar and kee
   );
   assert.deepEqual(Object.keys(readJSON(path.join(js, "zenius/install.json"))).sort(), [
     "commit",
+    "from",
     "installedAt",
     "profile",
     "protocol",
@@ -1151,6 +1208,111 @@ test("Undo leaves a sidebar the user put there after zenius's", () => {
   assert.deepEqual({ script: snap(path.join(js, "agent-sidebar.uc.js")), folder: snap(path.join(js, "agent-sidebar")) }, theirs);
   assert.ok(!fs.existsSync(path.join(js, "agent-urlbar.uc.js")));
   assert.ok(!fs.existsSync(prior));
+});
+
+test("an install that's cut off while it swaps a script keeps its note, with the copy that the profile had before zenius: the next install takes nothing of zenius's for the user's own, and Undo gives that copy back", () => {
+  const s = sandbox("agent-cut");
+  const { p, js, users, prior } = usersProfile(s);
+  const theirs = users();
+  // Each install below brings other files than the last one's.
+  const newer = structuredClone(ZENIUS_AGENT);
+  newer["agent-sidebar.uc.js"] += "// newer\n";
+  newer["agent-sidebar"]["panel.mjs"] += "// newer\n";
+  const versions = [
+    { script: checkoutWith("agent", ZENIUS_AGENT), holds: ZENIUS_AGENT },
+    { script: checkoutWith("agent-newer", newer), holds: newer },
+  ];
+  const kept = s.run(["--profile", p], { script: versions[0].script }).out.match(OWN_SIDEBAR)?.[1];
+  assert.ok(kept);
+  const cuts = makeCuts(path.join(s.dir, "cuts"));
+  const cutOff = (script, where) => {
+    const cut = s.run(["--profile", p], { script, env: { PATH: `${cuts.path}:${process.env.PATH}`, ...cuts.env(where) } });
+    assert.equal(cut.status, null, `${where.before}: ${cut.err}`);
+    assert.ok(cuts.wasCut(), where.before);
+    // The sidebar's line is there, whether or not it says how zenius's copy looks.
+    const [note, ...more] = lines(fs.readFileSync(prior, "utf8")).filter(line => line.startsWith(`${p}\tagent-sidebar\t`));
+    assert.deepEqual([note?.split("\t")[2], more], [kept, []], where.before);
+  };
+  const noted = { before: `mv ${prior}.tmp-* ${prior}` };
+  const points = [
+    { ...noted, nth: 1 },
+    { before: `mv ${js}/agent-sidebar ${js}/.agent-sidebar-old-*` },
+    { before: `mv ${js}/.agent-sidebar-new-* ${js}/agent-sidebar` },
+    { before: `rm -rf ${js}/.agent-sidebar-old-*` },
+    { before: `rm -f ${js}/agent-sidebar.uc.js` },
+    { before: `cp */runtime/JS/agent-sidebar.uc.js ${js}/agent-sidebar.uc.js` },
+    { ...noted, nth: 2 },
+  ];
+  for (const [i, where] of points.entries()) {
+    const { script, holds } = versions[(i + 1) % 2];
+    cutOff(script, where);
+    const next = s.run(["--profile", p], { script });
+    assert.equal(next.status, 0, next.err);
+    assert.doesNotMatch(next.out, /the profile's own/, where.before);
+    assert.deepEqual(notes(prior).toSorted(), [[p, "agent-sidebar", kept], [p, "agent-urlbar", ""]], where.before);
+    assert.equal(fs.readFileSync(path.join(js, "agent-sidebar.uc.js"), "utf8"), holds["agent-sidebar.uc.js"], where.before);
+    assert.equal(fs.readFileSync(path.join(js, "agent-sidebar/panel.mjs"), "utf8"), holds["agent-sidebar"]["panel.mjs"], where.before);
+    assert.deepEqual(fs.readdirSync(js).filter(name => name.startsWith(".")), [], `${where.before}: what the cut left is gone`);
+  }
+  // Undo right after a cut.
+  cutOff(versions[0].script, points[5]);
+  const un = s.run(["--uninstall", "--profile", p], { script: versions[0].script });
+  assert.equal(un.status, 0, un.err);
+  assert.ok(un.out.includes(`put back the profile's own agent-sidebar from ${kept}`), un.out);
+  assert.deepEqual(users(), theirs);
+  assert.deepEqual(fs.readdirSync(js).sort(), ["agent-sidebar", "agent-sidebar.uc.js", "own-script.uc.js", "user.uc.js"]);
+});
+
+test("what a run that was cut off left in chrome/JS goes at an install and at Undo once its process is gone; nothing else of such a name does", () => {
+  const s = sandbox("cut-leftovers");
+  const p = s.profile();
+  const js = path.join(p, "chrome/JS");
+  s.install(p);
+  const gone = spawnSync("true").pid;
+  const theirs = [`.zenius-old-${process.pid}`, `.zenius-new-${gone}x`, `.zenius-old-0${gone}`, `.zenius-old-${gone}-more`, `.other-old-${gone}`, `.zenius-${gone}`];
+  for (const run of ["install", "Undo"]) {
+    const left = [`.zenius-old-${gone}`, `.zenius-new-${gone}`, ...AGENT_SCRIPTS.map(c => `.${c}-old-${gone}`)];
+    for (const name of [...left, ...theirs]) {
+      fs.mkdirSync(path.join(js, name, "modules"), { recursive: true });
+    }
+    // Neither a link nor a file is a folder that install.sh made.
+    fs.rmSync(path.join(js, `.zenius-new-${gone}`), { recursive: true });
+    fs.symlinkSync(s.home, path.join(js, `.zenius-new-${gone}`));
+    const r = s.run([...(run === "Undo" ? ["--uninstall"] : []), "--profile", p]);
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(fs.readdirSync(js).filter(name => name.startsWith(".")).sort(), [...theirs, `.zenius-new-${gone}`].sort(), run);
+    fs.unlinkSync(path.join(js, `.zenius-new-${gone}`));
+  }
+});
+
+test("install records the folders that the environment gives the zenius command and its skill, each by its absolute path, and refuses a control character in one before anything changes", () => {
+  const s = sandbox("folders");
+  const p = s.profile();
+  const cwd = process.cwd();
+  const recorded = env => {
+    const r = s.run(["--profile", p], { env: { PWD: cwd, ...env } });
+    assert.equal(r.status, 0, r.err);
+    return Object.fromEntries(Object.entries(readJSON(s.record)).filter(([name]) => /Dirs?$/.test(name)));
+  };
+  const all = { ZENIUS_BIN_DIR: "/opt/a b/bin", ZENIUS_CLI_DIR: '/opt/it\'s "cli"', ZENIUS_SKILL_DIRS: "/s/one  /s/* here/skills" };
+  const said = { binDir: "/opt/a b/bin", cliDir: '/opt/it\'s "cli"', skillDirs: `/s/one /s/* ${cwd}/here/skills` };
+  assert.deepEqual(recorded(all), said);
+  for (const [i, name] of Object.keys(all).entries()) {
+    const [key, value] = Object.entries(said)[i];
+    assert.deepEqual(recorded({ [name]: all[name] }), { [key]: value }, name);
+  }
+  assert.deepEqual(recorded({ ZENIUS_BIN_DIR: "bin", ZENIUS_CLI_DIR: "cli" }), { binDir: `${cwd}/bin`, cliDir: `${cwd}/cli` });
+  assert.deepEqual(recorded({}), {}, "a default isn't on record");
+
+  const before = snap(s.dir);
+  for (const name of Object.keys(all)) {
+    for (const odd of ["\t", "\n", "\u0001"]) {
+      const r = s.run(["--profile", p], { env: { [name]: `/opt/a${odd}/opt/b` } });
+      assert.equal(r.status, 1, `${name}: ${r.out}`);
+      assert.match(r.err, /ZENIUS_BIN_DIR, ZENIUS_CLI_DIR or ZENIUS_SKILL_DIRS has a tab, a line break or another control character in it/);
+      assert.deepEqual(snap(s.dir), before, name);
+    }
+  }
 });
 
 // The working folder: where the agent's downloads land, named in
@@ -1407,7 +1569,7 @@ test("with ZENIUS_HOME anywhere but ~/.zenius there's no default working folder:
   assert.ok(!fs.existsSync(path.join(s.home, "zenius-files")), "never ~/zenius-files");
 });
 
-test("in Zen: the installed runtime runs, and a reinstall loads at the next start without a cache purge", async t => {
+test("in Zen: the installed runtime runs, and a reinstall loads at the next start without a cache purge; only a release's looks for new versions", async t => {
   const dev = process.env.ZENIUS_DEV ?? path.join(ROOT, "scripts/zen-dev.sh");
   const name = `${process.env.ZENIUS_INSTANCE ?? "coretest"}-inst`;
   const zen = (...args) => {
@@ -1419,8 +1581,9 @@ test("in Zen: the installed runtime runs, and a reinstall loads at the next star
     return r.stdout.trim();
   };
   const s = sandbox("e2e");
-  // A tagged copy of this checkout's runtime, with install.sh beside it.
-  const release = tag => {
+  // A tagged copy of this checkout's runtime, with install.sh beside it, and
+  // with a commit the RELEASE file that a release's package has.
+  const release = (tag, commit) => {
     const dir = path.join(s.dir, tag);
     fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
     fs.copyFileSync(path.join(ROOT, "scripts/install.sh"), path.join(dir, "scripts/install.sh"));
@@ -1428,12 +1591,23 @@ test("in Zen: the installed runtime runs, and a reinstall loads at the next star
     fs.cpSync(RUNTIME, path.join(dir, "runtime/JS"), { recursive: true });
     const file = path.join(dir, "runtime/JS/zenius/modules/util.sys.mjs");
     fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/^(export const RUNTIME_VERSION = ").*(";)$/m, `$1${tag}$2`));
+    if (commit) {
+      fs.writeFileSync(path.join(dir, "RELEASE"), `version=${tag}\ncommit=${commit}\n`);
+    }
     return path.join(dir, "scripts/install.sh");
   };
   const version = async () => {
     const client = await connect(name);
     try {
-      return await client.call("browser.version");
+      const v = await client.call("browser.version");
+      // The check starts at idle, right after the hub's socket. On this dev
+      // profile, with no server of a test's named, it asks no one.
+      const checks = await client.call("dev.evalChrome", {
+        code: `for (const end = Date.now() + 20000; !service.hubServer && Date.now() < end; ) await new Promise(r => win.setTimeout(r, 50));
+               await new Promise(r => Services.tm.idleDispatchToMainThread(r, 10000));
+               return service.hubServer ? !!service.updateCheck : null;`,
+      });
+      return { ...v, checks };
     } finally {
       client.close();
     }
@@ -1452,14 +1626,18 @@ test("in Zen: the installed runtime runs, and a reinstall loads at the next star
     recursive: true,
   });
 
-  for (const tag of [`${RUNTIME_VERSION}-e2e1`, `${RUNTIME_VERSION}-e2e2`]) {
-    const r = s.run(["--profile", profile], { script: release(tag) });
+  for (const [tag, commit] of [
+    [`${RUNTIME_VERSION}-e2e1`, null],
+    [`${RUNTIME_VERSION}-e2e2`, "0123456789abcdef"],
+  ]) {
+    const r = s.run(["--profile", profile], { script: release(tag, commit) });
     assert.equal(r.status, 0, r.err);
     const { installedAt } = readJSON(path.join(profile, "chrome/JS/zenius/install.json"));
     zen("start");
     const v = await version();
     assert.equal(v.runtimeVersion, tag);
-    assert.deepEqual(v.install, { commit: "unknown", installedAt });
+    assert.deepEqual(v.install, { commit: commit ?? "unknown", installedAt });
+    assert.equal(v.checks, commit !== null);
     zen("quit");
     // installedAt counts seconds; keep the two installs apart.
     await new Promise(resolve => setTimeout(resolve, 1100));

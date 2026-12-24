@@ -62,6 +62,7 @@ import {
   BASE_URL,
   PROTOCOL_VERSION,
   RUNTIME_VERSION,
+  UPDATE_CHECK_PREF,
   deadline,
   ensurePrivateDir,
   hubDir,
@@ -139,6 +140,7 @@ const STATS_WINDOW = 512;
 const RECENT_CALLS = 20;
 const FEEDBACK_MODULE = "chrome://userscripts/content/zenius/modules/feedback.sys.mjs";
 const HUB_MODULE = "chrome://userscripts/content/zenius/modules/hub.sys.mjs";
+const UPDATE_CHECK_MODULE = "chrome://userscripts/content/zenius/modules/updatecheck.sys.mjs";
 /**
  * The most bytes a frame on the hub's socket takes, its newline included
  * (PROTOCOL.md "Hub"): the phone's images within hub.sys.mjs's limits fit in
@@ -379,7 +381,8 @@ class Service {
     this.#rebuilding = new Promise(resolve => (this.#endRebuild = resolve));
     lazy.setTimeout(() => this.#startRebuild(), REBUILD_WAIT_MS);
     this.spaces.onPersist = () => this.#store.save();
-    this.install = await readInstall();
+    const { install, released } = await readInstall();
+    this.install = install;
     if (this.#agentWorkAtStart()) {
       // A restored agent tab must not load before its guards.
       this.#ensureMethods("agent work at the start");
@@ -417,6 +420,10 @@ class Service {
     // user's own uses.
     Services.tm.idleDispatchToMainThread(() => this.#startSelfCheck(), 10000);
     Services.tm.idleDispatchToMainThread(() => this.#startHub(), 10000);
+    listUpdateSwitch();
+    if (released) {
+      Services.tm.idleDispatchToMainThread(() => this.#startUpdateCheck(), 10000);
+    }
     const methods = this.#methodsLoaded ? `${this.#methods.size} methods` : "methods at the first connection";
     log(`listening on ${paths.socket} (${methods}, dev=${this.dev}) in ${(now() - t0).toFixed(1)}ms`);
   }
@@ -584,8 +591,30 @@ class Service {
     return ChromeUtils.importESModule(HUB_MODULE).Hub;
   }
 
+  // --- The check for a new version (PROTOCOL.md, "The update prompt") ---
+  //
+  // A release's install looks once a day whether there's a newer one. An
+  // install from a checkout never does, so it doesn't load the module (I4).
+
+  /** @type {import("./updatecheck.sys.mjs").UpdateCheck|null} */
+  updateCheck = null;
+
+  #startUpdateCheck() {
+    if (this.updateCheck || !this.server) {
+      return;
+    }
+    try {
+      const { UpdateCheck } = ChromeUtils.importESModule(UPDATE_CHECK_MODULE);
+      this.updateCheck = new UpdateCheck();
+      this.updateCheck.start();
+    } catch (e) {
+      log("update check: it didn't start:", e.message);
+    }
+  }
+
   shutdown() {
     stopFollowingWindowSync();
+    this.updateCheck?.stop();
     this.hubServer?.close();
     this.hubServer = null;
     this.selfCheckServer?.close();
@@ -5137,16 +5166,28 @@ const ACTIVATING_PAGE_METHODS = new Set([
  * chrome/JS/zenius/install.json next to the modules. Read once at startup,
  * because a later install changes the files but not the code already
  * running; zenius doctor compares the two to tell whether Zen still runs an
- * earlier install. Null on dev profiles, which zen-dev.sh fills by copying.
+ * earlier install. `install` is null on dev profiles, which zen-dev.sh fills
+ * by copying. `released` is whether the installer came in a release's
+ * package, as its `from` says: a checkout's isn't one.
  *
- * @returns {Promise<{commit: string, installedAt: string}|null>}
+ * @returns {Promise<{install: {commit: string, installedAt: string}|null, released: boolean}>}
  */
 async function readInstall() {
   try {
     const path = PathUtils.join(PathUtils.profileDir, "chrome", "JS", "zenius", "install.json");
-    const { commit, installedAt } = await IOUtils.readJSON(path);
-    return { commit: String(commit ?? ""), installedAt: String(installedAt ?? "") };
+    const { commit, installedAt, from } = await IOUtils.readJSON(path);
+    return { install: { commit: String(commit ?? ""), installedAt: String(installedAt ?? "") }, released: from === "release" };
   } catch {
-    return null;
+    return { install: null, released: false };
+  }
+}
+
+/** The update check's switch gets its default on every install, so about:config lists it. */
+function listUpdateSwitch() {
+  try {
+    Services.prefs.getDefaultBranch("").setBoolPref(UPDATE_CHECK_PREF, true);
+  } catch (e) {
+    // The user gave it a value that isn't true or false: the check takes that as off.
+    log("update check: its pref has no default:", e.message);
   }
 }

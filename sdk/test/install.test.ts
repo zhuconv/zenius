@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { makeCuts } from "../../tests/lib/cuts.mjs";
 import { guardHome, realPath } from "../../tests/lib/scratch-home.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
@@ -58,9 +59,10 @@ function scratchEnv(home: string, extra: Record<string, string | undefined> = {}
   return guardHome({ ...process.env, HOME: home, ZENIUS_HOME: join(home, ".zenius"), ...extra }, "install.test.ts");
 }
 
-function install(home: string, args: string[] = [], options: { script?: string; build?: boolean; env?: Record<string, string> } = {}) {
+function install(home: string, args: string[] = [], options: { script?: string; build?: boolean; env?: Record<string, string>; cwd?: string } = {}) {
   const result = spawnSync("bash", [options.script ?? SCRIPT, ...args], {
     encoding: "utf8",
+    cwd: options.cwd,
     // Each install sets the working folder, ~/zenius-files unless
     // --working-dir says, in ~/.zenius/config.json: both in the scratch home.
     env: scratchEnv(home, {
@@ -285,6 +287,104 @@ describe("scripts/install-cli.sh", () => {
 
     assert.equal(install(home, ["--uninstall"]).code, 0);
     for (const path of ["bin/zenius", "claude/zenius", "agents/zenius", "cli"]) assert.equal(existsSync(join(home, path)), false, path);
+  });
+
+  it("--skill links the Skill in a home with a space in its name, and --skill-dir in each folder that it names instead", () => {
+    const top = scratch("zenius-install-");
+    const home = join(top, "jo smith");
+    const cwd = join(top, "here");
+    mkdirSync(home);
+    mkdirSync(cwd);
+    // Without ZENIUS_SKILL_DIRS, which is split at spaces.
+    const linked = (args: string[], dirs: string[]) => {
+      const result = install(home, args, { env: { ZENIUS_SKILL_DIRS: "" }, cwd });
+      assert.equal(result.code, 0, result.out);
+      for (const dir of dirs) assert.equal(readlinkSync(join(home, dir, "zenius")), join(home, "cli/skill/zenius"), dir);
+    };
+    linked(["--skill"], [".claude/skills", ".agents/skills"]);
+    linked(["--skill-dir", join(home, "my skills"), `--skill-dir=${join(home, "more")}`], ["my skills", "more"]);
+    assert.deepEqual([readdirSync(cwd), readdirSync(top).sort()], [[], ["here", "jo smith"]], "nothing elsewhere");
+    for (const args of [["--skill-dir"], ["--skill-dir", ""], ["--skill-dir="]]) {
+      const result = install(home, args);
+      assert.equal(result.code, 2, result.out);
+      assert.match(result.out, /--skill-dir takes a folder/);
+    }
+  });
+
+  it("takes ZENIUS_CLI_DIR with a slash at its end for that folder: nothing goes into it or stays beside it, at a first install and at the next", () => {
+    const home = scratch("zenius-install-");
+    const given = { env: { ZENIUS_CLI_DIR: `${home}/cli//` } };
+    for (const time of ["first", "next"]) {
+      const result = install(home, [], given);
+      assert.equal(result.code, 0, `${time}: ${result.out}`);
+      assert.equal(readlinkSync(join(home, "bin/zenius")), join(home, "cli/sdk/bin/zenius"), time);
+      assert.deepEqual(readdirSync(join(home, "cli")).sort(), ["install.json", "runtime", "sdk", "skill"], time);
+      assert.deepEqual(readdirSync(home).sort(), [".zenius", "bin", "cli", "zenius-files"], time);
+    }
+    assert.equal(install(home, ["--uninstall"], given).code, 0);
+    assert.ok(!existsSync(join(home, "cli")));
+  });
+
+  describe("cut off, as by a power cut", () => {
+    const LEARNING = "skill/zenius/learnings/my-site/manifest.json";
+    const MINE = '{ "mine": true }\n';
+    const beside = (home: string) => readdirSync(home).filter((name) => name.startsWith("cli."));
+    /** A home whose copy has a learning of the user's own, and whose last install was cut off between its two moves. */
+    function cutOff() {
+      const home = scratch("zenius-install-");
+      const copy = join(home, "cli");
+      assert.equal(install(home).code, 0);
+      mkdirSync(dirname(join(copy, LEARNING)));
+      writeFileSync(join(copy, LEARNING), MINE);
+      const cuts = makeCuts(join(home, "cuts"));
+      const cut = install(home, [], { env: { PATH: `${cuts.path}:${process.env.PATH}`, ...cuts.env({ before: `mv ${copy}.new.* ${copy}` }) } });
+      assert.equal(cut.code, null, cut.out);
+      assert.ok(cuts.wasCut(), "it came to its second move");
+      assert.ok(!existsSync(copy));
+      const [unfinished, aside, ...more] = beside(home).sort().map((name) => join(home, name));
+      assert.deepEqual(more, []);
+      assert.match(`${unfinished} ${aside}`, /\/cli\.new\.\d+ .*\/cli\.old\.\d+$/);
+      return { home, copy, aside: aside! };
+    }
+
+    it("the copy that it had put aside is the copy again at the next install, with what the user's agents had learned", () => {
+      const { home, copy } = cutOff();
+      const dry = install(home, ["--dry-run"]);
+      assert.match(dry.out, /^would restore .*\/cli, which an install that was cut off had put aside$/m);
+      assert.equal(beside(home).length, 2, "a dry run changes nothing");
+      const result = install(home);
+      assert.equal(result.code, 0, result.out);
+      assert.match(result.out, /^restored .*\/cli, which an install that was cut off had put aside$/m);
+      assert.match(result.out, /^kept {5}learnings\/my-site, added to the previous copy$/m);
+      assert.equal(readFileSync(join(copy, LEARNING), "utf8"), MINE);
+      assert.deepEqual(beside(home), []);
+    });
+
+    it("with a copy that was made since, without that learning, the next install brings it back from the one put aside", () => {
+      const { home, copy, aside } = cutOff();
+      cpSync(aside, copy, { recursive: true });
+      rmSync(join(copy, dirname(LEARNING)), { recursive: true });
+      const result = install(home);
+      assert.equal(result.code, 0, result.out);
+      assert.equal(readFileSync(join(copy, LEARNING), "utf8"), MINE);
+      assert.deepEqual(beside(home), []);
+    });
+
+    it("what it left goes at an install and at an uninstall, and nothing else of such a name does", () => {
+      const { home, copy, aside } = cutOff();
+      const id = aside.split(".").at(-1);
+      const others = ["cli.old.12x", "cli.old.0", `cli.old.0${id}`, `cli.new.${process.pid}`, `cli.old.${process.pid}`, `cli.old.${id}.more`, "cli.backup"];
+      for (const name of others) mkdirSync(join(home, name));
+      const ended = spawnSync("true").pid;
+      writeFileSync(join(home, `cli.old.${ended}`), "a file");
+      others.push(`cli.old.${ended}`);
+      assert.equal(install(home).code, 0);
+      assert.deepEqual(beside(home).sort(), [...others].sort());
+      cpSync(copy, aside, { recursive: true });
+      assert.equal(install(home, ["--uninstall"]).code, 0);
+      assert.deepEqual(beside(home).sort(), others.sort());
+      assert.ok(!existsSync(copy));
+    });
   });
 
   it("moves links an earlier install made into a checkout over to the copy", () => {
@@ -973,6 +1073,24 @@ describe("scripts/install-cli.sh --sandbox", () => {
     const gone = version();
     assert.equal(gone.status, 70, gone.stderr);
     assert.equal(gone.stderr, `zenius (sandboxed): the node it was installed with is gone (${pinned}): reinstall with scripts/install-cli.sh --sandbox\n`);
+  });
+
+  it("runs the node that fnm's link for the installing shell leads to, so it still runs after a logout, which takes that link away", { skip }, () => {
+    const home = scratch("zenius-install-");
+    const env = sandboxEnv(home);
+    const real = realpathSync(process.execPath);
+    // As fnm 1.39.0 does it on Linux: one for each shell, in the folder that the system removes at the logout.
+    const shell = join(home, "run/fnm_multishells/4242_1766570000000");
+    mkdirSync(dirname(shell), { recursive: true });
+    symlinkSync(dirname(dirname(real)), shell);
+    const result = install(home, ["--sandbox"], { env: { ...env, PATH: `${shell}/bin:${process.env.PATH}` } });
+    assert.equal(result.code, 0, result.out);
+    const bin = join(home, "bin/zenius");
+    assert.equal(/^NODE='(.*)'$/m.exec(readFileSync(bin, "utf8"))?.[1], real);
+    rmSync(join(home, "run"), { recursive: true });
+    const after = spawnSync(bin, ["--version"], { encoding: "utf8", cwd: home, env: scratchEnv(home, env) });
+    assert.equal(after.status, 0, after.stderr);
+    assert.match(after.stdout, /^zenius \d+\.\d+\.\d+ \(protocol 1, sandboxed\)$/m);
   });
 
   it("installs nothing when bubblewrap can't make a sandbox", { skip: linux ? false : "Linux only" }, () => {

@@ -27,12 +27,13 @@
 #                                   sdk/ (the CLI, its bundle built here, no
 #                                   tests), scripts/install.sh,
 #                                   install-cli.sh and working-folder.sh,
-#                                   which both source, LICENSE, LICENSES/,
-#                                   THIRD_PARTY.md, and RELEASE (the version
-#                                   and the commit's short hash, which the
-#                                   installers record, as git has none there),
-#                                   and nothing else: any other file in the
-#                                   staged tree, such as a platform's own
+#                                   which both source, update-helper.sh, which
+#                                   zenius's own update runs, LICENSE,
+#                                   LICENSES/, THIRD_PARTY.md, and RELEASE (the
+#                                   version and the commit's short hash, which
+#                                   the installers record, as git has none
+#                                   there), and nothing else: any other file in
+#                                   the staged tree, such as a platform's own
 #                                   metadata, stops the build, by name.
 #                                   Its entries name no one (uid and gid 0)
 #                                   and carry the commit's time, so a commit
@@ -126,7 +127,7 @@ fi
 # What the release needs to install and run: the installers, the runtime,
 # the CLI (with its sources, against which install-cli.sh checks that the
 # bundle is current), the skill, and the license files.
-packaged=(runtime sdk skill scripts/install.sh scripts/install-cli.sh scripts/working-folder.sh LICENSE LICENSES THIRD_PARTY.md)
+packaged=(runtime sdk skill scripts/install.sh scripts/install-cli.sh scripts/working-folder.sh scripts/update-helper.sh LICENSE LICENSES THIRD_PARTY.md)
 git -C "$ROOT" archive --format=tar "$sha" "${packaged[@]}" | tar -x -C "$tree"
 rm -rf "$tree/sdk/test" "$tree/sdk/scripts"
 

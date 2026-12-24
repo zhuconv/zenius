@@ -1,0 +1,12 @@
+{
+  "atWork": ["format=1", "run=run-0123abcd", "version=0.4.0", "pid=4343", "boot=01234567-89ab-cdef-0123-456789abcdef", "step=installing", "end=yes"],
+  "inVain": ["format=1", "run=run-0123abcd", "version=0.4.0", "pid=4343", "boot=01234567-89ab-cdef-0123-456789abcdef", "step=waiting", "fault=outside", "reason=zen-open", "end=yes"],
+  "over": ["format=1", "run=run-0123abcd", "version=0.4.0", "pid=4343", "boot=01234567-89ab-cdef-0123-456789abcdef", "step=restored", "outcome=restored", "fault=release", "reason=install", "end=yes"],
+  "result": ["format=1", "run=run-0123abcd", "version=0.4.0", "outcome=restored", "fault=release", "reason=install", "end=yes"],
+  "putBack": ["format=1", "run=run-0123abcd", "version=0.4.0", "outcome=restored", "fault=outside", "reason=put-back", "end=yes"],
+  "outcomes": ["installed", "restored", "unchanged"],
+  "faults": ["release", "outside"],
+  "halfDone": ["undo", "prepared/begun"],
+  "helps": ["zen-open", "zen-running", "busy", "stopped"],
+  "ways": ["finish", "restore"]
+}

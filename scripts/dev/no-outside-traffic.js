@@ -95,6 +95,11 @@ user_pref("extensions.htmlaboutaddons.recommendations.enabled", false);
 user_pref("browser.newtabpage.activity-stream.feeds.system.topstories", false);
 user_pref("browser.newtabpage.activity-stream.feeds.section.topstories", false);
 user_pref("browser.topsites.contile.enabled", false);
+// zenius's own daily look at GitHub for a new version. A dev profile never
+// asks GitHub anyway (modules/updatecheck.sys.mjs); this also covers a Zen
+// that a test starts with these prefs in a profile of another kind. A test of
+// the check turns it on, against a server of its own.
+user_pref("zenius.update.check", false);
 // No media plugins: a fresh profile otherwise downloads Widevine (22 MB) and
 // OpenH264 into the temporary folder soon after startup, and a Zen stopped
 // before it unpacks them leaves the download there. No test plays DRM media.

@@ -41,7 +41,9 @@
 #
 # Profile: --profile, else Zen's profiles.ini: its [Install…] Default= entry,
 # then the [Profile…] with Default=1. ZENIUS_HOME (default ~/.zenius) moves the
-# record and the backups, for tests.
+# record and the backups, for tests. ZENIUS_BIN_DIR, ZENIUS_CLI_DIR and
+# ZENIUS_SKILL_DIRS are install-cli.sh's; install records those that are set,
+# for the update that zenius installs by itself.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -178,7 +180,11 @@ profile_owner() {
   local pid=
   if [[ -L $1/lock ]]; then
     pid=$(readlink "$1/lock" | sed -n 's/.*:+\{0,1\}\([0-9][0-9]*\)$/\1/p')
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then pid=; fi
+    # A Zen that has ended has nothing open, though it's there as a zombie (Z)
+    # until its parent asks what became of it. ps first, and then kill -0: the
+    # other way round, one that goes in between would count as open. And kill -0
+    # says no to another user's process, which may have the id since a restart.
+    if [[ -z $pid || $(ps -o stat= -p "$pid" 2>/dev/null) == *Z* ]] || ! kill -0 "$pid" 2>/dev/null; then pid=; fi
   fi
   if [[ -z $pid && $(uname) == Darwin && -e $1/.parentlock ]] && command -v lsof >/dev/null 2>&1; then
     pid=$(lsof -t -- "$1/.parentlock" 2>/dev/null | head -1 || true)
@@ -476,6 +482,22 @@ drop_gemini_home() {
   fi
 }
 
+# What a run that was cut off left in chrome/JS: the folders in which it had
+# staged a copy (install, install_component), or put aside the one that was
+# there, whose backup it had made by then. They have that run's process id in
+# their names, and go once there's no such process.
+drop_cut_off() {
+  local name folder id
+  for name in zenius "${COMPONENTS[@]}"; do
+    for folder in "$JSDIR/.$name-new-"* "$JSDIR/.$name-old-"*; do
+      id=${folder##*-}
+      [[ $id =~ ^[1-9][0-9]*$ && -d $folder && ! -L $folder ]] || continue
+      [[ $folder == "$JSDIR/.$name-new-$id" || $folder == "$JSDIR/.$name-old-$id" ]] || continue
+      kill -0 "$id" 2>/dev/null || run rm -rf "$folder"
+    done
+  done
+}
+
 # What uninstall removes besides the runtime and the DNS pref, before the DNS
 # pref's restore, which then finds user.js as it ends up.
 drop_leftovers() {
@@ -483,6 +505,7 @@ drop_leftovers() {
   drop_staging
   drop_workspace
   drop_gemini_home
+  drop_cut_off
   drop_loader
 }
 
@@ -553,6 +576,23 @@ drop_loader() {
   say "  removed fx-autoconfig's loader, which --loader added: $(plural "$n" file)"
 }
 
+# RECORD's lines for the folders that the environment gives the zenius command
+# and its skill, each as an absolute path. A default has no line: the next
+# install picks its own.
+folder_lines() {
+  local bin=${ZENIUS_BIN_DIR:-} cli=${ZENIUS_CLI_DIR:-} skills='' dir
+  [[ $bin$cli${ZENIUS_SKILL_DIRS:-} != *[[:cntrl:]]* ]] ||
+    die "ZENIUS_BIN_DIR, ZENIUS_CLI_DIR or ZENIUS_SKILL_DIRS has a tab, a line break or another control character in it, which install.sh can't record"
+  # Space-separated, and no patterns.
+  set -f
+  for dir in ${ZENIUS_SKILL_DIRS:-}; do skills="$skills $(absolute "$dir")"; done
+  set +f
+  if [[ -n $bin ]]; then printf '  "binDir": %s,\n' "$(json_str "$(absolute "$bin")")"; fi
+  if [[ -n $cli ]]; then printf '  "cliDir": %s,\n' "$(json_str "$(absolute "$cli")")"; fi
+  if [[ -n $skills ]]; then printf '  "skillDirs": %s,\n' "$(json_str "${skills# }")"; fi
+}
+absolute() { case $1 in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+
 # What to check before anything changes: which profile, why that one, and
 # whether a Zen has it open.
 describe_target() {
@@ -601,15 +641,24 @@ noted_print() {
   [[ -f $COMP_PRIOR ]] || return 0
   P=$PROFILE C=$1 awk -F '\t' '$1 == ENVIRON["P"] && $2 == ENVIRON["C"] { print $4; exit }' "$COMP_PRIOR"
 }
+# COMP_PRIOR without this profile's line for script $1.
+other_components() {
+  [[ -f $COMP_PRIOR ]] || return 0
+  P=$PROFILE C=$1 awk -F '\t' '!($1 == ENVIRON["P"] && $2 == ENVIRON["C"])' "$COMP_PRIOR"
+}
 # Note script $1: the folder that keeps the copy it replaced ($2, empty when
 # the profile had none) and the fingerprint of zenius's copy ($3, once it's
-# in place).
+# in place). The new file takes the old one's place in one move, so a run
+# that's cut off never loses the line, and with it that folder.
 note_component() {
   if ((DRY)); then return 0; fi
   ensure_home
-  forget_component "$1"
-  printf '%s\t%s\t%s\t%s\n' "$PROFILE" "$1" "$2" "${3:-}" >>"$COMP_PRIOR"
-  chmod 600 "$COMP_PRIOR"
+  {
+    other_components "$1"
+    printf '%s\t%s\t%s\t%s\n' "$PROFILE" "$1" "$2" "${3:-}"
+  } >"$COMP_PRIOR.tmp-$$"
+  chmod 600 "$COMP_PRIOR.tmp-$$"
+  mv "$COMP_PRIOR.tmp-$$" "$COMP_PRIOR"
 }
 # What the profile holds of script $1, its .uc.js and its folder, as one
 # value: their names, link targets and contents. "none" when it has neither.
@@ -639,7 +688,7 @@ changed_since() {
 }
 forget_component() {
   if ((DRY)) || [[ ! -f $COMP_PRIOR ]]; then return 0; fi
-  P=$PROFILE C=$1 awk -F '\t' '!($1 == ENVIRON["P"] && $2 == ENVIRON["C"])' "$COMP_PRIOR" >"$COMP_PRIOR.tmp-$$"
+  other_components "$1" >"$COMP_PRIOR.tmp-$$"
   if [[ -s $COMP_PRIOR.tmp-$$ ]]; then
     chmod 600 "$COMP_PRIOR.tmp-$$"
     mv "$COMP_PRIOR.tmp-$$" "$COMP_PRIOR"
@@ -765,7 +814,11 @@ install() {
   [[ -n $version && -n $protocol ]] || die "can't read RUNTIME_VERSION and PROTOCOL_VERSION in $util"
   # A release's package has no git, and may sit inside another repo (a home
   # folder kept in git): its RELEASE file names its commit (scripts/release.sh).
+  # The record says which kind of install it is: the runtime looks for new
+  # versions only on a release's (modules/updatecheck.sys.mjs).
+  local from=checkout
   if [[ -f $ROOT/RELEASE ]]; then
+    from=release
     commit=$(sed -n 's/^commit=\([0-9a-f]\{7,40\}\)$/\1/p' "$ROOT/RELEASE")
     commit=${commit:-unknown}
   else
@@ -775,6 +828,8 @@ install() {
     fi
   fi
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  local folders
+  folders=$(folder_lines)
   # The working folder, checked before anything changes. It may neither
   # hold nor be inside the profile, or Zen's app.
   local working app
@@ -859,6 +914,7 @@ install() {
       printf '  "runtimeVersion": %s,\n' "$(json_str "$version")"
       printf '  "protocol": %s,\n' "$protocol"
       printf '  "commit": %s,\n' "$(json_str "$commit")"
+      printf '  "from": %s,\n' "$(json_str "$from")"
       printf '  "installedAt": %s,\n' "$(json_str "$now")"
       printf '  "profile": %s\n' "$(json_str "$PROFILE")"
       printf '}\n'
@@ -871,7 +927,11 @@ install() {
   run rm -f "$JSDIR/zenius.uc.js"
   run cp "$src/zenius.uc.js" "$JSDIR/zenius.uc.js"
   run rm -rf "$old"
+  # With no fingerprint while a script is swapped: a run that's cut off in the
+  # middle leaves zenius's own files there, which the next one would otherwise
+  # take for a copy that the user put in since (changed_since).
   for c in ${comps[@]+"${comps[@]}"}; do
+    note_component "$c" "$(noted_backup "$c")" ""
     install_component "$c"
     if ((!DRY)); then note_component "$c" "$(noted_backup "$c")" "$(fingerprint "$c")"; fi
   done
@@ -879,6 +939,7 @@ install() {
     uninstall_component "$c" "$(noted_backup "$c")"
     forget_component "$c"
   done
+  drop_cut_off
 
   if ((!DRY)); then
     ensure_home
@@ -896,6 +957,7 @@ install() {
       printf '  "profile": %s,\n' "$(json_str "$PROFILE")"
       printf '  "files": [\n%s\n  ],\n' "$files"
       if ((BACKED_UP)); then printf '  "backup": %s,\n' "$(json_str "$BACKUP")"; else printf '  "backup": null,\n'; fi
+      if [[ -n $folders ]]; then printf '%s\n' "$folders"; fi
       printf '  "runtimeVersion": %s,\n' "$(json_str "$version")"
       printf '  "protocol": %s,\n' "$protocol"
       printf '  "commit": %s,\n' "$(json_str "$commit")"
@@ -992,6 +1054,9 @@ uninstall_component() {
     if ((DRY)); then say "  would leave zenius's $c in place: the profile's own copy was kept in $orig, which is gone"; else say "  left zenius's $c in place: the profile's own copy was kept in $orig, which is gone"; fi
     return
   fi
+  # As at an install: cut off from here on, what's there is no copy of the
+  # user's.
+  note_component "$c" "$orig" ""
   if exists "$JSDIR/$c.uc.js"; then
     backup "$JSDIR/$c.uc.js"
     run rm -f "$JSDIR/$c.uc.js"

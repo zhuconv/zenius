@@ -32,6 +32,7 @@ export const methods = {
       throw e;
     }
   },
-  // `removed`: whether the prompt or the badge was up.
+  // `removed`: whether the waiter's release was on offer. One that zenius's
+  // own check offers stays.
   "update.withdraw": async () => ({ removed: updatePrompt.withdraw() }),
 };

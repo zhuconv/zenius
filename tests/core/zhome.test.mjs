@@ -4,7 +4,7 @@
 // place of the planter's choosing. The folders above its home may be links:
 // macOS's /tmp is one, and so may the user's home be.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -90,4 +90,26 @@ test("a record is written neither through a link at a temporary name nor into a 
     assert.equal(lstatSync(path).mode & 0o777, 0o600);
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), value);
   }
+});
+
+test("a record that can't be written whole, as on a full disk, leaves no part of itself, and the earlier one stays", async () => {
+  const { home } = homeAndElsewhere("full");
+  const record = join(home, "default.json");
+  writeFileSync(record, "earlier");
+  const r = await inZen(
+    `const io = Cu.getGlobalForObject(U.writePrivate).IOUtils;
+     const write = io.write;
+     // Three bytes of this record find room, and then there's none.
+     io.write = (path, bytes, ...rest) =>
+       path.startsWith(arg) && bytes.length ? write(path, bytes.subarray(0, 3), ...rest).then(() => { throw new Error("a test's disk is full"); }) : write(path, bytes, ...rest);
+     try {
+       await U.writePrivateJSON(arg, { a: 1 });
+     } finally {
+       io.write = write;
+     }`,
+    record
+  );
+  assert.equal(r, "threw: a test's disk is full");
+  assert.deepEqual(readdirSync(home), ["default.json"]);
+  assert.equal(readFileSync(record, "utf8"), "earlier");
 });

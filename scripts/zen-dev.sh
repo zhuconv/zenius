@@ -26,7 +26,9 @@
 # logs/<name>/, named by the time its start began (UTC), as
 # <YYYYMMDDTHHMMSSZ>.log; the ones before it are gzipped. An instance keeps
 # its newest ZENIUS_KEEP_LOGS (default 50), and none stays past 3 days,
-# whichever instance's it is.
+# whichever instance's it is. Every log is made for the user alone (600), and
+# so is a logs folder that this makes (700); one that's there keeps its mode.
+# Zen keeps the umask it's started with.
 #
 # On the Mac a dev Zen never runs the user's Zen.app itself, but a copy with
 # an identity of its own, made once per Zen version under
@@ -131,7 +133,8 @@ else
   ZEN=${ZEN_BIN:-$HOME/opt/zen-1.25b/zen}
 fi
 READY_MARK="[zenius] window loaded, instance=$NAME"
-mkdir -p "$DEV/profiles" "$DEV/run" "$DEV/logs"
+mkdir -p "$DEV/profiles" "$DEV/run"
+(umask 077 && mkdir -p "$DEV/logs")
 # On Linux, Zen's temporary folder is one of this instance's own, emptied
 # before each launch and removed at stop. Tests stop Zen at any moment, and
 # what it was downloading then (the intermediate certificates, 4 MB, soon
@@ -245,18 +248,28 @@ lock_pid() {
   if alive "$pid" && holds_lock "$pid"; then echo "$pid"; fi
 }
 
-# Is this pid this profile's main Zen? Its command line names the profile
-# (exact arguments, so "x" never matches "x-2"), or it holds the profile's
-# lock. A pid read from a file can be stale and reused by any process, the
-# user's daily Zen included, since pids get recycled: never signal one that
-# isn't ours.
+# Is a command line that of this profile's main Zen? In awk: p is the profile,
+# and from the command's first field. Zen's own program comes before its
+# options, by a path that may have spaces. An installer is given --profile too,
+# and one at work on this profile is no Zen: it isn't "already running", and
+# stop leaves it to its work. Exact arguments, so "x" never matches "x-2".
+ZENS_OWN='
+  function is_zen(from,   i, program) {
+    for (i = from; i <= NF && $i !~ /^-/; i++) program = $i
+    if (program !~ /(^|\/)zen(-bin)?$/ || index($0, "-contentproc")) return 0
+    for (; i < NF; i++) if ($i == "--profile" && $(i + 1) == p) return 1
+    return 0
+  }'
+
+# Is this pid this profile's main Zen? Its command line says so, or it holds
+# the profile's lock. A pid read from a file can be stale and reused by any
+# process, the user's daily Zen included, since pids get recycled: never
+# signal one that isn't ours.
 ours() {
   local pid=${1:-} args
   alive "$pid" || return 1
   args=$(ps -o command= -p "$pid" 2>/dev/null) || return 1
-  if [[ $args != *-contentproc* ]] && awk -v p="$PROFILE" '
-      { for (i = 1; i < NF; i++) if ($i == "--profile" && $(i + 1) == p) found = 1 }
-      END { exit !found }' <<<"$args"; then
+  if awk -v p="$PROFILE" "$ZENS_OWN"' is_zen(1) { found = 1 } END { exit !found }' <<<"$args"; then
     return 0
   fi
   [[ $(lock_pid) == "$pid" ]]
@@ -282,12 +295,8 @@ our_pid() {
 # profile the Mac build relaunches itself (new pid, parent 1), so the pid we
 # started is not always the one that runs.
 profile_pid() {
-  # Exact argv tokens, so profile "x" never matches profile "x-2".
   local pid
-  pid=$(ps -axo pid=,args= | awk -v p="$PROFILE" '
-    index($0, "-contentproc") == 0 {
-      for (i = 2; i < NF; i++) if ($i == "--profile" && $(i + 1) == p) { print $1; exit }
-    }')
+  pid=$(ps -axo pid=,args= | awk -v p="$PROFILE" "$ZENS_OWN"' is_zen(2) { print $1; exit }')
   # A safe-mode relaunch has no argv at all (the profile is in its
   # environment), but it holds the profile lock.
   [[ -n $pid ]] || pid=$(lock_pid)
@@ -1028,10 +1037,14 @@ launch() {
   keep_log
   expire_kept_logs
   # The start line, which keep_log names the file by once the next start
-  # moves it.
+  # moves it. A log that keep_log left, an empty one, would keep its mode.
   local how=headless
   [[ ${1:-} == --headed ]] && how=headed
-  printf '[zen-dev] started at %s: %s, %s, %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$how" "$(zen_build)" >"$LOG"
+  (
+    umask 077
+    rm -f "$LOG"
+    printf '[zen-dev] started at %s: %s, %s, %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$how" "$(zen_build)" >"$LOG"
+  )
   # What Zen starts (the sidebar's agents and their zenius servers) writes
   # its files in the instance's working folder, never the user's, and finds
   # this checkout's plain zenius first on PATH: an installed sandboxed
@@ -1106,14 +1119,17 @@ launch() {
 record_stall() {
   local pid=$1 file t
   file=$DEV/logs/$NAME-stall-$(date -u +%Y%m%dT%H%M%SZ).txt
-  if [[ $(uname) == Darwin ]]; then
-    command -v sample >/dev/null && sample "$pid" 2 -mayDie -file "$file" >/dev/null 2>&1 || true
-  elif [[ -d /proc/$pid/task ]]; then
-    for t in /proc/"$pid"/task/*; do
-      printf '%s %s %s %s\n' "${t##*/}" "$(cat "$t/comm" 2>/dev/null)" \
-        "$(sed 's/^.*) //' "$t/stat" 2>/dev/null | cut -d' ' -f1)" "$(cat "$t/wchan" 2>/dev/null)"
-    done >"$file" 2>/dev/null || true
-  fi
+  (
+    umask 077
+    if [[ $(uname) == Darwin ]]; then
+      command -v sample >/dev/null && sample "$pid" 2 -mayDie -file "$file" >/dev/null 2>&1 || true
+    elif [[ -d /proc/$pid/task ]]; then
+      for t in /proc/"$pid"/task/*; do
+        printf '%s %s %s %s\n' "${t##*/}" "$(cat "$t/comm" 2>/dev/null)" \
+          "$(sed 's/^.*) //' "$t/stat" 2>/dev/null | cut -d' ' -f1)" "$(cat "$t/wchan" 2>/dev/null)"
+      done >"$file" 2>/dev/null || true
+    fi
+  )
   if [[ -s $file ]]; then echo "$file"; fi
 }
 
@@ -1144,10 +1160,15 @@ expire() {
 # and work on retry. Count them here and retry once.
 # A start that stalls before the runtime loads is counted here too.
 record_crash() {
-  {
-    printf '%s %s profile=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$1" "$CRASH_WHAT"
-    tail -5 "$LOG" | sed 's/^/    /'
-  } >>"$CRASH_LOG"
+  (
+    umask 077
+    # One from before the logs were private keeps its lines.
+    [[ ! -f $CRASH_LOG ]] || chmod 600 "$CRASH_LOG"
+    {
+      printf '%s %s profile=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$1" "$CRASH_WHAT"
+      tail -5 "$LOG" | sed 's/^/    /'
+    } >>"$CRASH_LOG"
+  )
 }
 
 # The working folder's path keeps the config file's rule

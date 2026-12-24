@@ -5298,13 +5298,15 @@ the user to (`docs/mcp.md`).
 
 ## The update prompt
 
-An installer that waits to install a newer release at Zen's next quit can
-offer it in Zen (PROTOCOL, "The update prompt").
+Zen's app menu offers a newer zenius that installs once Zen has quit
+(PROTOCOL, "The update prompt"): the managed way, for an installer that waits
+for that quit, or the public way, zenius's own updates.
 
 - `ui/updateprompt.sys.mjs` holds one `UpdatePrompt` per process, as
   Firefox's `AppMenuNotifications` is one per process. Nothing in it runs
-  before the first `update.offer`. From then on it follows the browser
-  windows (`browser-delayed-startup-finished`) and the topic
+  before the first `update.offer`, or before zenius's own check has something
+  to show. From then on it follows the browser windows
+  (`browser-delayed-startup-finished`) and the topic
   `appMenu-notifications`.
 - It shows the release with `AppMenuNotifications.showNotification`, id
   `zenius-update`, so each window's `PanelUI` draws it as Zen draws its own
@@ -5314,6 +5316,13 @@ offer it in Zen (PROTOCOL, "The update prompt").
   id. A row at the top of the app menu's main view, after Zen's own update
   row. And a sheet that gives zenius's id Zen's update icon and badge, which
   Zen's styles name only for Firefox's update ids.
+- `PanelUI` answers a doorhanger's two buttons and no other, and nothing else
+  closes one (`noautohide`). So a third way out is a `moz-button` of zenius's
+  own in the doorhanger's `popupnotificationcontent`, and its click puts the
+  doorhanger away: the old release, after an install that didn't finish, or
+  the install command, after a failure that each later try may have too. The row
+  can offer no such choice. There it brings the doorhanger back, once the menu
+  is closed, since `PanelUI` puts a doorhanger away while the menu is open.
 - The row is made while the menu's views may still wait in their template
   (`appMenu-viewCache`), outside the document, and it moves into the
   document with them when the menu first opens. Until then a click on it
@@ -5324,24 +5333,111 @@ offer it in Zen (PROTOCOL, "The update prompt").
   app menu's row, and as the badge once that one is put away: PanelUI
   clears the badge while a doorhanger is open.
 - `methods/update.sys.mjs` serves `update.offer` and `update.withdraw`
-  (access and I5 class `none`). `zenius update offer|withdraw` calls them,
-  and agents' help and the Skill don't list it (`sdk/test/update.test.ts`).
-- Quit and update, and the row, call the notification's main action:
-  `pending.json` again (a waiter that stopped took it away: then the offer
-  goes, and Zen stays open), the marker, then
+  (access and I5 class `none`), for the managed way alone: `update.withdraw`
+  leaves a public release where it is, and a valid `update.offer` takes its
+  place. `zenius update offer|withdraw` calls them, and agents' help and the
+  Skill don't list it (`sdk/test/update.test.ts`).
+- Quit and update, and the row, call the notification's main action. What
+  each way does then is an `UpdateWay`: `remember` leaves the click's marker,
+  before any wait, so that a quit from there on is that click's; `waits` says
+  whether a quit would still install the release (a waiter that stopped took
+  `pending.json` away: then the offer goes, and Zen stays open); and `forget`
+  takes that very marker back. Then comes
   `canQuitApplication(undefined, "appmenu")` and
   `Services.startup.quit(eAttemptQuit)`, the app menu's Quit
   (`goQuitApplication` in `globalOverlay.js` wants the menu's event). Cmd-Q's
   source, `"shortcut"`, would add the confirmation that
-  `browser.warnOnQuitShortcut` asks for, which the click has answered. The
-  UI tests replace the quit (`updatePrompt.quitZen`) and the clock
-  (`updatePrompt.now`); `tests/core/update-quit.test.mjs` quits for real.
+  `browser.warnOnQuitShortcut` asks for, which the click has answered.
+- One click counts at a time, from whatever window, until its quit is settled.
+  When Zen is asked to quit in another way meanwhile, as by Cmd-Q, or a page
+  is being asked already, the click asks for no quit of its own: Firefox can't
+  ask a page twice, and Zen would go without that page's answer. That other
+  quit's end is the click's then (`otherQuit`, `quitGoes`). A page's question
+  that's gone can mean either answer, so the click is over only once ten looks
+  in a row, about half a second, have found no page being asked, no dialog of
+  Zen's over a window and no quit.
+- `quit()` gives nothing back, so `Services.startup.attemptingQuit` says
+  whether Zen is quitting, after a `quit()` that throws too. Gecko sets it
+  only once every window has agreed to close. When a page's "Stay" or a
+  download in progress has cancelled the quit, the marker goes: left behind,
+  it would make the user's own next quit look like the click. The UI tests
+  replace the quit (`updatePrompt.quitZen`) and the clock
+  (`updatePrompt.now`); `tests/core/update-quit.test.mjs` quits for real, and
+  cancels for real.
 - Zen 1.25b always reopens its windows at start, but keeps their unpinned
   tabs only when `browser.startup.page` is 3, its default, or right after a
   Zen update (`ZenSessionManager`), and
   `browser.sessionstore.resume_session_once` doesn't change that. So zenius
   changes no session pref, and its words promise the tabs only when that
   setting keeps them (`restoresTabs()`).
+- Both ways share the notification's id, elements, row and sheet, so only one
+  release is ever up (`updatePrompt.kind`, `"managed"` or `"public"`). A
+  public one's doorhanger counts as shown when `PanelUI` draws it
+  (`onRefresh`), which it does only in the window the user is in, and not
+  when it's asked for. One that's up isn't always open (`updatePrompt.isOpen`):
+  `PanelUI` keeps it back in full screen, in a minimized window and behind a
+  page's dialog, and opens it again after that. New words that it takes count
+  as shown only while it's open.
+
+The public way has four modules and a script:
+
+- `modules/updatecheck.sys.mjs`: one `UpdateCheck` per process
+  (`service.updateCheck`), which decides what's asked, shown and installed,
+  and when. The service loads it at idle, after the agents' socket, and only
+  for an install whose record says `"from": "release"`: any other holds
+  nothing of it (I4). The prompt's module loads only once there's a new x.y,
+  or an install on record. `updateready` and `updaterun` load then too, or at
+  the day's good answer, which looks for what can go from disk. Its one timer
+  waits an hour at most, since a timer stands still while the computer sleeps,
+  and the day is counted on the clock. It saves an attempt's time before the
+  request goes out, and makes no request whose time it can't save.
+- `modules/updatesource.sys.mjs`: every request goes out from here, with
+  every address, and what counts as an answer.
+- `modules/updateready.sys.mjs`: a release's files on disk (`ReadyRelease`),
+  and what a click needs of this computer (`look`). It runs the Node on
+  record and its npm for their versions, and where Zen is in a service of the
+  user's systemd, `systemctl` for that service's `ExitType`. It ends one that
+  hangs through Zen's own object for that process: each is in Zen's process
+  group, where a signal to more than that one could end Zen.
+- `modules/updaterun.sys.mjs`: the start of the script and the records of
+  what quits started (`UpdateRun`). `stateOf` reads them, by the same questions
+  in the same order as `state_of` in `scripts/release-install.sh`.
+  `tests/lib/update-runs.mjs` has the cases of both.
+- `scripts/update-helper.sh`: the new release's own script, which macOS's
+  bash 3.2 has to run too. `JOB_FORMAT` there goes up when its job has to say
+  more, or when a release needs a newer Node than 22.3: an older zenius then
+  offers that release by its command alone.
+
+What they rest on:
+
+- The install starts in a blocker of `AsyncShutdown.appShutdownConfirmed`, the
+  first step of Zen's end that nothing can call off. A restart comes with the
+  same notice, so `Services.startup.restarting` is asked there. Zen waits for
+  the start at most 20 seconds: Firefox takes a shutdown step that lasts a
+  minute for a crash.
+- `Subprocess` starts a shell that leaves the script behind
+  (`set -m; nohup ... &`), so that nothing of Zen's holds the script. Job
+  control gives it a process group of its own, and macOS has no `setsid`.
+- After a failure, the words about a quit and the quit itself ask one question,
+  whether a doorhanger has said that a quit installs that x.y, or is due to
+  (`#isAnnounced`), so the words promise only what the quit does. One that's up
+  can take those words later: they count once it's drawn with them. The check
+  also keeps in memory which doorhangers have come up: on a full disk
+  `check.json` can't be saved. That the install command was copied is in memory
+  alone, since it's over at Zen's next start.
+- A process is on record by its id and the mark of the computer's start that
+  it's from (`/proc/sys/kernel/random/boot_id`, or `kern.bootsessionuuid` on a
+  Mac), since an id alone may be another program's after a restart. Whether
+  it's still there, `ps` says first and `kill -0` last: a zombie has ended.
+- `zenius.dev.updateCheckURL` and `zenius.dev.updateCgroup` are read on a dev
+  profile only: the server that stands in for GitHub, and the file that stands
+  in for `/proc/self/cgroup`. The tests ask a server of their own
+  (`tests/fixtures/releases.mjs`), and replace the clock, the waits, the quit
+  (`updatePrompt.quitZen`) and the clipboard (`updatePrompt.copy`).
+  `tests/core/update-quit-public.test.mjs` quits for real, and
+  `tests/core/update-install.test.mjs` installs packages of the checkout into
+  scratch homes, with npm as a stand-in, and on a Mac `open` too. None reaches
+  a real host.
 
 ## Install layout
 
@@ -5383,14 +5479,21 @@ Written by `install.sh`. It writes copies, never links:
   (`my-script.uc.js`) or the sidebar's own data
   (`~/Library/Application Support/zenius-agent-sidebar/`).
 - `<profile>/chrome/JS/zenius/install.json`: `{runtimeVersion, protocol,
-  commit, installedAt, profile}`. `runtimeVersion` and `protocol` are
+  commit, from, installedAt, profile}`. `runtimeVersion` and `protocol` are
   `RUNTIME_VERSION` and `PROTOCOL_VERSION` from `modules/util.sys.mjs`.
   `commit` is the checkout's short hash (`-dirty` if `runtime/JS` has
-  changes), or `unknown` outside git. `installedAt` is UTC, to the second.
+  changes), or `unknown` outside git. `from` is `"release"` when the
+  installer came in a release's package, which has a `RELEASE` file, and
+  `"checkout"` otherwise: only a release's updates itself ("The update
+  prompt"). `installedAt` is UTC, to the second.
 - `~/.zenius/install.json` (mode 0600): `{profile, files, backup,
   runtimeVersion, protocol, commit, installedAt}`. `files` lists every file
   written, as absolute paths. `backup` is the folder holding what this
-  install replaced, or null. It's removed again by `--uninstall`.
+  install replaced, or null. `binDir`, `cliDir` and `skillDirs` are there
+  too, as absolute paths, when `ZENIUS_BIN_DIR`, `ZENIUS_CLI_DIR` or
+  `ZENIUS_SKILL_DIRS` (the last with a space between two) was set: an update
+  that zenius installs by itself uses the same folders. The file is removed
+  again by `--uninstall`.
 - `<profile>/user.js`, only with `--disable-ipv6`: two lines at its end, a
   comment and `user_pref("network.dns.disableIPv6", true);`, the one pref
   zenius sets: no IPv6 lookups in Zen. It's the user's choice for their own
@@ -5496,13 +5599,20 @@ daily profile):
 - `~/.zenius/hub/key`: the hub's key, which the hub's own setup writes: a
   regular file with no group or other permission bits, of at most 1 KB.
   The runtime reads it at each `hub.auth`, and never writes it.
-- `~/.zenius/update/` (0700), from an installer's first offer on
-  (PROTOCOL, "The update prompt"): the installer's `pending.json`, which
-  names the release it waits to install, and which the installer removes
-  when it stops waiting; the runtime's `prompted.json`, when the prompt last
-  showed or was put off, kept for the day's wait; `quit.json`, the marker a
-  click on Quit and update leaves for the installer, which removes it once
-  it has read it (a cancelled quit takes it back).
+- `~/.zenius/update/` (0700), from an installer's first offer on, or from
+  the first look for a new version (PROTOCOL, "The update prompt"). For the
+  managed way: the installer's `pending.json`, which names the release it
+  waits to install, and which the installer removes when it stops waiting;
+  the runtime's `prompted.json`, when the prompt last showed or was put off,
+  kept for the day's wait; `quit.json`, the marker a click on Quit and update
+  leaves for the installer, which removes it once it has read it (a cancelled
+  quit takes it back). For zenius's own updates: `check.json`, the releases
+  that were downloaded, and a record of each click and each install, which
+  PROTOCOL lists by name. An uninstall by the release's installer takes these,
+  as far as each says by its name and what's in it that it's zenius's.
+- `~/.zenius/install.lock`, while a release's installer or an update's script
+  is at work: a link that leads nowhere and says which process that is, and of
+  which start of the computer.
 - zenius follows no link below `~/.zenius`: a folder of its own that is a
   link stops the runtime from making it (no socket then, or no saved
   Spaces), and its records go to a fresh temporary file made exclusively,
@@ -5552,4 +5662,31 @@ checkout doesn't change what agents run. Rerun it to update the copy.
 It builds the bundle first when `sdk/node_modules` is there. Otherwise it
 installs only a bundle at least as new as the sources. It replaces only its
 own copy, and links that point to a zenius CLI or Skill. `--uninstall`
-removes the copy and those links.
+removes the copy and those links. `--skill-dir <folder>` links the Skill in
+that folder instead, whose path may hold spaces.
+
+### A release's installer
+
+A release's `install.sh` is `scripts/release-install.sh` with the version,
+the package's address and its SHA-256 filled in (`scripts/release.sh`). It
+unpacks the package into `~/.zenius/release`, runs that release's
+`install.sh` and `install-cli.sh`, and has npm get the sidebar's adapters into
+`~/.zenius/agents`, beside the old ones until they're complete. `node` in there
+links to the `PATH`'s Node where it was found, since Homebrew's link leads to
+the new version after an upgrade. fnm's is one shell's, and on Linux it's gone
+after a logout, so there it's the path that this one leads to. The sandboxed
+launcher keeps its Node by the same rule. One run at a time changes a home
+(`~/.zenius/install.lock`).
+
+An update runs it in two parts, both with `ZENIUS_RELEASE_URL` naming the
+package on disk:
+- `--prepare <folder>` does all that can fail in that folder, npm's part
+  included, and changes nothing else;
+- `--prepared <folder>` then installs from there, without network.
+
+A release brings no native program, and neither do the npm packages that it
+gets (`--omit=optional`). On a Mac, all that an update installs has macOS's
+quarantine mark, since Zen starts the script. Scripts and JavaScript run with
+it, but a native program that no known developer has signed is killed: it would
+work after an install by hand, and not after an update. A release that needs
+one has to take the mark off in its own `update-helper.sh`.

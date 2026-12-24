@@ -7,7 +7,8 @@
 // Zen's own quit (tests/core/update-quit.test.mjs quits for real), and after
 // the waiter stopped, the click takes the offer away instead. The words
 // promise the tabs only when Zen's setting brings them back. uninstall()
-// takes every part out again, as after() does.
+// takes every part out again, as after() does. A release from zenius's own
+// check comes in the same place (tests/ux/updatepublic.test.mjs).
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
@@ -61,8 +62,8 @@ const state = () =>
     };
   `);
 const readFile = name => chrome(`try { return await IOUtils.readJSON(PathUtils.join(arg.home, "update", arg.name)); } catch { return null; }`, { name });
-/** Withdrawn, with no record of an earlier prompt: the next offer is the first. */
-const fresh = () => chrome(`P.withdraw(); P.now = P.__now; await IOUtils.remove(PathUtils.join(arg.home, "update", "prompted.json"), { ignoreAbsent: true });`);
+/** As after a start of Zen, with no record of an earlier prompt: the next offer is the first. A test's quit that Zen went through with is over, too. */
+const fresh = () => chrome(`P.uninstall(); P.now = P.__now; await IOUtils.remove(PathUtils.join(arg.home, "update", "prompted.json"), { ignoreAbsent: true });`);
 /** Presses one of the doorhanger's buttons, as the user's click does. */
 const press = which => chrome(`await until(() => win.PanelUI.notificationPanel.state === "open"); popup()[arg.which].click(); await sleep(300);`, { which });
 
@@ -206,6 +207,40 @@ test("Quit and update leaves the marker, then quits as the app menu's Quit does;
   assert.deepEqual(quitting.prefs, [], "no session pref changes: Zen's own setting decides what comes back");
 });
 
+test("the user calls their own quit off while a click looks, and clicks again: what the first look finds at last changes nothing", async () => {
+  await fresh();
+  await chrome(`
+    P.calls = [];
+    P.quitZen = () => { P.calls.push(1); return true; };
+  `);
+  assert.deepEqual(await offer(VERSION), { shown: "prompt" });
+  const r = await chrome(`
+    const { pending } = P;
+    let find;
+    P.pending = () => new Promise(resolve => (find = resolve));
+    try {
+      AMN.callMainAction(win, P.current, false);
+      await until(() => find);
+    } finally {
+      P.pending = pending;
+    }
+    // "Quit Zen?", and they say no.
+    const request = Cc["@mozilla.org/supports-PRBool;1"].createInstance(Ci.nsISupportsPRBool);
+    Services.obs.notifyObservers(request, "quit-application-requested");
+    request.data = true;
+    await until(() => !P.quitting);
+    AMN.callMainAction(win, P.current, false);
+    await until(() => P.calls.length);
+    find(null); // as once the waiter has stopped
+    await sleep(200);
+    const file = PathUtils.join(arg.home, "update", "quit.json");
+    const { version } = await IOUtils.readJSON(file);
+    await IOUtils.remove(file);
+    return { calls: P.calls.length, shown: P.state().shown, quitting: P.quitting, marker: version };
+  `);
+  assert.deepEqual(r, { calls: 1, shown: "badge", quitting: true, marker: VERSION }, "the second click's quit goes on, and so does the offer");
+});
+
 test("Quit and update after the waiter stopped takes the offer away, and Zen stays open", async () => {
   // The waiter took its pending.json away but couldn't reach Zen to withdraw.
   await fresh();
@@ -219,10 +254,12 @@ test("Quit and update after the waiter stopped takes the offer away, and Zen sta
     await press("button");
     const r = await chrome(`
       await until(() => P.state().shown === "none");
-      await sleep(200);
+      // The click left it first of all, and takes it away once it's over.
+      const file = PathUtils.join(arg.home, "update", "quit.json");
+      for (const end = Date.now() + 5000; (await IOUtils.exists(file)) && Date.now() < end; ) await sleep(50);
       return {
         calls: P.calls.length,
-        marker: await IOUtils.exists(PathUtils.join(arg.home, "update", "quit.json")),
+        marker: await IOUtils.exists(file),
         badge: win.PanelUI.menuButton.getAttribute("badge-status"),
         row: row()?.hidden,
       };

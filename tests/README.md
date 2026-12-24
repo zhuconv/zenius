@@ -8,6 +8,8 @@ says which are whose. The eval harness's suites run against Ego Lite
 | Path | What | Run |
 |---|---|---|
 | `fixtures/server.mjs` | Ego's e2e fixture server (ported), `/zoo/` pages, golden DOM replays | `node tests/fixtures/server.mjs --port 8765` |
+| `fixtures/releases.mjs` | GitHub's answers about zenius's releases, and their files, from a server of the test's own on loopback, for zenius's own updates | |
+| `lib/update-runs.mjs` | the records that an update leaves in `~/.zenius/update/`, in each state that zenius and the release's installer tell apart. Its two files in `fixtures/`, the job that 0.3.1 writes and the records that it reads, never change: they hold for every later release. The same goes for `fixtures/update-check-0.3.1.json`, the check's own file as 0.3.1 writes it | |
 | `golden/` | Ego's snapshots of fixture pages and live sites (see `golden/README.md`) | `node tests/golden/capture.mjs --target ego` |
 | `e2e/` | Ego's real-browser e2e suite, 83 cases, plus the eval harness's own cases; on zenius, against a fresh headless dev instance | `tests/e2e/run.sh` |
 | `bench/` | latency benchmarks, 20 iterations, p50/p95 | `node tests/bench/bench.mjs --target ego` |

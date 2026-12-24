@@ -251,7 +251,9 @@ describe("the entry Skill", () => {
   it("the install reference names the skill directories install-cli.sh links, for Claude Code and Codex", () => {
     const reference = readFileSync(join(SKILL, "references/install.md"), "utf8");
     const script = readFileSync(join(REPO, "scripts/install-cli.sh"), "utf8");
-    assert.match(script, /ZENIUS_SKILL_DIRS:-\$HOME\/\.claude\/skills \$HOME\/\.agents\/skills\}/);
+    // Where ZENIUS_SKILL_DIRS names none.
+    const folders = /^else\n  SKILL_DIRS=\((.*)\)\nfi$/m.exec(script)?.[1];
+    assert.equal(folders, '"$HOME/.claude/skills" "$HOME/.agents/skills"');
     assert.ok(reference.includes("Claude Code reads `~/.claude/skills/<name>/SKILL.md`"), reference);
     assert.ok(reference.includes("Codex reads `~/.agents/skills/<name>/SKILL.md`"), reference);
     // On the Mac a bare `codex` can be the user's shell function.
