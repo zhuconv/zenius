@@ -371,7 +371,7 @@ export function systemctl(which) {
 }
 
 /** The lines of a file that a stand-in writes, none until it has. */
-const linesIn = file => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+export const linesIn = file => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
 
 /** Whether the process with this id runs. It has to be one process's own: 0, 1 and less stand for more than one. */
 export function runs(pid) {

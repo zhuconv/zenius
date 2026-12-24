@@ -5416,8 +5416,13 @@ What they rest on:
   the start at most 20 seconds: Firefox takes a shutdown step that lasts a
   minute for a crash.
 - `Subprocess` starts a shell that leaves the script behind
-  (`set -m; nohup ... &`), so that nothing of Zen's holds the script. Job
+  (`set -m; ( ... ) & echo "$!"`), so that nothing of Zen's holds the script. Job
   control gives it a process group of its own, and macOS has no `setsid`.
+  `nohup` starts it, once `nohup true` has shown that it can. macOS's can't where
+  it "can't detach from console", and a `PATH` may have none: the script then
+  starts without it, and ignores a hangup all the same. By `nohup` alone nothing
+  would start there, and zenius couldn't tell, since the shell has printed a
+  process id by then.
 - After a failure, the words about a quit and the quit itself ask one question,
   whether a doorhanger has said that a quit installs that x.y, or is due to
   (`#isAnnounced`), so the words promise only what the quit does. One that's up

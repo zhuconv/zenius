@@ -12,6 +12,7 @@
 // update-quit-public.test.mjs's. The release's script is a stand-in that notes
 // how it was started (tests/fixtures/releases.mjs).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -54,6 +55,7 @@ import {
   inZen,
   KDE_SERVICE,
   kept,
+  linesIn,
   look,
   mock,
   namesOf,
@@ -64,6 +66,8 @@ import {
   record,
   row,
   runs,
+  scratch,
+  script,
   setPref,
   start,
   startUpdates,
@@ -241,6 +245,64 @@ test("a quit with a release on offer starts its script once, apart from Zen, wit
   assert.deepEqual(record(readFileSync(inUpdate(home, run, "started"), "utf8")), { pid: String(pid), boot: BOOT, end: "yes" }, "which process it is");
   assert.equal(readFileSync(inUpdate(home, run, "update-helper.sh"), "utf8"), HELPER, "the script's very bytes");
   assert.deepEqual(readdirSync(inUpdate(home)).sort(), [...others, run].sort(), "nothing else is new");
+});
+
+test("nohup starts the script, and where that starts nothing, the script starts without it: its process is the one on record, leads a group, has whole arguments, and outlives a hangup", async t => {
+  // It notes how it was started, and then writes to "beats" in the home, for a minute at most.
+  const beating = `${HELPER}for ((i = 0; i < 600; i++)); do echo . >>"$(of home)/beats"; sleep 0.1; done\n`;
+  // What nohup does with what it's given, which it writes down. null: there's none.
+  const works = [`trap "" HUP`, `exec "$@"`];
+  const ways = {
+    "nohup works": works,
+    "nohup refuses, as macOS's does where it can't detach from the console": [`echo "nohup: can't detach from console" >&2`, "exit 127"],
+    "the PATH has no nohup": null,
+  };
+  let folders = 0;
+  for (const [what, nohup] of Object.entries(ways)) {
+    await t.test(what, async t => {
+      const folder = join(scratch, `nohup ${++folders}`);
+      const given = join(folder, "nohup.given");
+      if (nohup) {
+        script(join(folder, "nohup"), `printf '%s\\n' "$*" >>"$0.given"`, ...nohup);
+      } else {
+        // The other programs that zenius and this script use, and these alone.
+        mkdirSync(folder);
+        for (const name of ["cat", "ps", "sed", "sleep"]) {
+          symlinkSync(execFileSync("/bin/sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8" }).trim(), join(folder, name));
+        }
+      }
+      mock.files.set("0.4.0", releaseFiles("0.4.0", { inside: { "scripts/update-helper.sh": beating } }));
+      // A shell takes this name apart wherever it isn't quoted.
+      const plain = newHome(TOLD);
+      const home = `${plain}, it's  my *home`;
+      renameSync(plain, home);
+      await offered(home);
+      t.after(async () => {
+        for (const { pid } of helpers(home)) {
+          await endProgram(pid);
+        }
+      });
+      const usual = await chrome(`return Services.env.get("PATH");`);
+      t.after(() => chrome(`Services.env.set("PATH", arg);`, usual));
+      await chrome(`Services.env.set("PATH", arg);`, nohup ? `${folder}:${usual}` : folder);
+
+      await quit();
+      const { run, args, pid, group } = await started(home);
+      assert.equal(record(readFileSync(inUpdate(home, run, "started"), "utf8")).pid, String(pid), "the process on record is the script's");
+      assert.equal(group, pid, "it leads a group of its own");
+      assert.equal(args, 1);
+      const command = `/bin/bash ${inUpdate(home, run, "update-helper.sh")} ${inUpdate(home, run, "job")}`;
+      assert.equal(linesIn(given).includes(command), nohup === works, "nohup starts it where it can");
+
+      const beats = () => linesIn(join(home, "beats")).length;
+      await h.until(() => beats() > 0);
+      assert.equal(runs(pid), true);
+      process.kill(pid, "SIGHUP");
+      const before = beats();
+      // One more may have been under way.
+      await h.until(() => beats() > before + 3);
+    });
+  }
 });
 
 test("after Not now it's the same", async () => {

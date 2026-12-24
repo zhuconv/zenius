@@ -162,8 +162,15 @@ const MARK = ALWAYS.boot;
  * (set -m) gives it a process group of its own: Zen's quit sends that nothing,
  * and macOS has no setsid command. It's the one start in the updater that does
  * so. The Node that updateready.sys.mjs asks has to end along with Zen.
+ *
+ * nohup has to show first that it can start anything here. macOS's starts
+ * nothing where it "can't detach from console", and a PATH may have none. The id
+ * is printed by then, and this ends well all the same, so zenius would take the
+ * script for started. Where nohup fails, the script starts without it, and
+ * ignores a hangup, since the shell that becomes it does. Each way is an exec, so
+ * the script's id is the printed one.
  */
-const LAUNCH = `set -m; nohup ${BASH} "$@" </dev/null >/dev/null 2>&1 3>&- & echo "$!"`;
+const LAUNCH = `set -m; (nohup true && exec nohup ${BASH} "$@"; trap "" HUP; exec ${BASH} "$@") </dev/null >/dev/null 2>&1 3>&- & echo "$!"`;
 /** Prints the mark of this start of the computer, and then the id and the state of each of these processes that's there, as runs_still in scripts/release-install.sh has it. */
 const LOOK = `${BOOT}
 for id in "$@"; do
