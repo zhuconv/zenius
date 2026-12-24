@@ -2499,9 +2499,9 @@ els.unarchive.addEventListener("click", unarchive);
 // --- Renaming a task ---------------------------------------------------------
 // More's Rename task, or a double-click on the header's name, turns the name
 // into a field. Enter, or a click outside, keeps what it says, and an empty
-// one gives the task its own name back (AgentService.renameTask,
-// ownTaskName); Esc leaves the name as it was. A task another program
-// drives keeps its name.
+// one gives the task its own name back, the one round one settled
+// (AgentService.renameTask, ownTaskName); Esc leaves the name as it was. A
+// task another program drives keeps its name.
 
 function renamable() {
   return conv?.kind === "work" && !conv.external;
@@ -2546,8 +2546,8 @@ function startRename() {
 /**
  * The header's name again, the field's words kept if `keep`. A name left as
  * it was renames nothing, as in All tasks: it would make the name it shows
- * the user's own, which the agent's title for the session, coming later,
- * would never change, and a question cut short would keep its "…".
+ * the user's own, which round one would no longer settle
+ * (AgentService.settleName), and a question cut short would keep its "…".
  */
 function endRename({ keep = false, render = true } = {}) {
   const edit = renaming;

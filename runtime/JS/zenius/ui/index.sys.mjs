@@ -9,6 +9,7 @@
 
 import {
   applyWindow as applyBadges,
+  clipBadge,
   setSpaceBadge,
   spaceBadge,
   stateWords,
@@ -48,6 +49,7 @@ import { isTabVisible } from "chrome://userscripts/content/zenius/ui/visibility.
 import { reportRefused } from "chrome://userscripts/content/zenius/observe/refusals.sys.mjs";
 import { isDevicePrompt, watchPermissionPrompts } from "chrome://userscripts/content/zenius/ui/permissions.sys.mjs";
 import { isAgentInput, Takeover } from "chrome://userscripts/content/zenius/ui/takeover.sys.mjs";
+import { displayNameOf } from "chrome://userscripts/content/zenius/modules/spaces.sys.mjs";
 import { log } from "chrome://userscripts/content/zenius/modules/util.sys.mjs";
 import {
   addBackgroundTab,
@@ -421,7 +423,7 @@ class UiController {
   /** Each window's watch of an agent's task (ui/watch.sys.mjs). */
   #watches = new Watches({
     isTaskTab: (id, tab) => this.#isTaskTab(id, tab),
-    nameOf: id => this.#peek(id)?.name ?? "",
+    nameOf: id => displayNameOf(this.#peek(id)),
     changed: (win, change) => this.#watchChanged(win, change),
   });
 
@@ -1133,6 +1135,17 @@ class UiController {
       this.#onJoinedTab(rec, params);
       return;
     }
+    if (event === "taskNamed") {
+      // The name the user sees changed (the core's setDisplayName): the
+      // cards of a hold name the task too.
+      const tab = this.#ui(id).noticeTab;
+      if (tab) {
+        this.#redrawControlNotice(rec, tab);
+      }
+      this.#renderJoined(rec);
+      this.#refreshBadge(rec);
+      return;
+    }
     if (event !== "spaceChanged" && event !== "spaceCreated") {
       return;
     }
@@ -1216,7 +1229,7 @@ class UiController {
     forgetCursor(tab);
     // The name now: a finish() drops its record in the same call.
     const rec = typeof spaceId === "number" ? this.#peek(spaceId) : null;
-    const name = rec?.name ?? "";
+    const name = displayNameOf(rec);
     // And whether the agent made its document, for a Keep: the observe layer
     // forgets that with the task. It was the agent's page.
     if (rec) {
@@ -1343,7 +1356,7 @@ class UiController {
       return false;
     }
     const k = this.#keptCode.get(browser.browserId) ?? { docs: new Set(), dismissed: new Set(), reminded: new Set(), card: null, kept: false };
-    Object.assign(k, { task: rec.id, name: rec.name ?? "", tab });
+    Object.assign(k, { task: rec.id, name: displayNameOf(rec), tab });
     if (ended) {
       k.ended = ended;
     }
@@ -1766,7 +1779,7 @@ class UiController {
    */
   #needsUser(rec, source) {
     const card = controlCard(rec, source, [...this.#ui(rec.id).promptWhat.values()].at(-1));
-    const name = isolate(rec.name);
+    const name = isolate(displayNameOf(rec));
     // The page its card is on (#onOwnership set it just before).
     const site = heldSite(this.#ui(rec.id).noticeTab?.linkedBrowser);
     const where = `${name ? ` in ${name}` : ""}${site ? `, on ${site}` : ""}`;
@@ -1778,7 +1791,7 @@ class UiController {
     const text = source === "permission" ? `The ${card.detail}.` : rec.stateText || "It's waiting for you in its Space.";
     this.#ui(rec.id).notified ||= this.#notify(
       `zenius-handoff-${rec.id}`,
-      `An agent needs you: ${rec.name}`,
+      `An agent needs you: ${displayNameOf(rec)}`,
       text,
       () => this.goToTask(rec),
       String(rec.id)
@@ -3198,7 +3211,7 @@ class UiController {
 
   /** The joined page's card. */
   #showJoinedNotice(rec, tab) {
-    showNotice(tab, JOINED_NOTICE, joinedCard(rec.name ?? "", { resume: () => this.#handBack(rec) }));
+    showNotice(tab, JOINED_NOTICE, joinedCard(displayNameOf(rec), { resume: () => this.#handBack(rec) }));
   }
 
   /** Draw the cards of the pages that joined the task during this hold again. */
@@ -4043,7 +4056,7 @@ class UiController {
     // for the user keeps its label only to show it again on Resume agent.
     const cursor = ui.currentTab ? cursorState(ui.currentTab) : null;
     const action = cursor && !cursor.hidden ? cursor.label : "";
-    return { state, text: rec.stateText ?? "", action, name: rec.name };
+    return { state, text: rec.stateText ?? "", action, name: displayNameOf(rec) };
   }
 
   #refreshBadge(rec) {
@@ -4052,7 +4065,7 @@ class UiController {
     }
     const next = this.badgeFor(rec);
     // The task's tabs show the same state as its badge and panel row.
-    setTaskTag(rec.id, next ? { state: next.state, name: rec.name ?? "" } : null);
+    setTaskTag(rec.id, next ? { state: next.state, name: next.name } : null);
     const last = this.#taskBadges.get(rec.id);
     if (next) {
       this.#taskBadges.set(rec.id, next);
@@ -4100,40 +4113,54 @@ class UiController {
    * @param {string} uuid
    */
   #refreshSharedBadge(uuid) {
-    const waiting = [];
-    for (const rec of this.service?.spaces.records?.() ?? []) {
-      if (rec.kind === "task" && rec.uuid === uuid && !rec.gone) {
-        const badge = this.#taskBadges.get(rec.id);
-        if (badge?.state === "needs-user") {
-          waiting.push({ rec, badge });
-        }
-      }
-    }
-    let info = null;
-    // `text` compares badges; `label` is what shows, each name isolated.
-    if (waiting.length === 1) {
-      const { rec, badge } = waiting[0];
-      info = {
-        state: "needs-user",
-        text: [rec.name, badge.text].filter(Boolean).join(", "),
-        label: [isolate(rec.name), isolate(badge.text)].filter(Boolean).join(", "),
-        action: "",
-        name: rec.name,
-      };
-    } else if (waiting.length > 1) {
-      info = {
-        state: "needs-user",
-        text: `${waiting.length} tasks: ${waiting.map(w => w.rec.name).join(", ")}`,
-        label: `${waiting.length} tasks: ${waiting.map(w => isolate(w.rec.name)).join(", ")}`,
-        action: "",
-        name: "",
-      };
-    }
+    const info = this.#sharedBadge(uuid, displayNameOf);
     const prev = spaceBadge(uuid);
     if ((!info && !prev) || (info && prev && info.state === prev.state && info.text === prev.text)) {
       return;
     }
     setSpaceBadge(uuid, info);
+  }
+
+  /**
+   * What the Agents Space's badge says of the tasks there that need the
+   * user, each by the name `nameOf` gives: the one the user sees, or its own
+   * for a client (describe).
+   *
+   * @param {string} uuid
+   * @param {(rec: object) => string} nameOf
+   * @returns {import("chrome://userscripts/content/zenius/ui/badges.sys.mjs").BadgeInfo|null}
+   */
+  #sharedBadge(uuid, nameOf) {
+    const waiting = [];
+    for (const rec of this.service?.spaces.records?.() ?? []) {
+      if (rec.kind === "task" && rec.uuid === uuid && !rec.gone) {
+        const badge = this.#taskBadges.get(rec.id);
+        if (badge?.state === "needs-user") {
+          waiting.push({ name: nameOf(rec), text: badge.text });
+        }
+      }
+    }
+    if (!waiting.length) {
+      return null;
+    }
+    // `text` compares badges; `label` is what shows, each name isolated.
+    if (waiting.length === 1) {
+      const [{ name, text }] = waiting;
+      return {
+        state: "needs-user",
+        text: [name, text].filter(Boolean).join(", "),
+        label: [isolate(name), isolate(text)].filter(Boolean).join(", "),
+        action: "",
+        name,
+      };
+    }
+    return {
+      state: "needs-user",
+      text: `${waiting.length} tasks: ${waiting.map(w => w.name).join(", ")}`,
+      label: `${waiting.length} tasks: ${waiting.map(w => isolate(w.name)).join(", ")}`,
+      action: "",
+      name: "",
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -4154,7 +4181,7 @@ class UiController {
       }
       rows.push({
         id: rec.id,
-        name: rec.name,
+        name: displayNameOf(rec),
         state: badge.state,
         detail: rowDetail(badge),
         ownership: rec.ownership,
@@ -4289,12 +4316,21 @@ class UiController {
   }
 
   // -------------------------------------------------------------------------
-  // For tests
+  // For tests and tools
 
-  /** @param {object} rec */
+  /**
+   * What ui.state answers: what the user sees of the Space, except that each
+   * task goes by its own name. Any client may ask, and the name the user
+   * sees (displayNameOf) may be their own question. So this task's badge and
+   * card, and the Agents Space's badge, which names every task that waits
+   * for the user, take the name off the record.
+   *
+   * @param {object} rec
+   */
   describe(rec) {
     const ui = this.#ui(rec.id);
     const prompt = this.takeover.promptState(rec.id);
+    const taskBadge = this.#taskBadges.get(rec.id);
     return {
       space: rec.id,
       ownership: rec.ownership,
@@ -4303,10 +4339,10 @@ class UiController {
       reason: rec.reason ?? null,
       // The Space's badge: in the Agents Space it's shared, and shows only
       // a task that needs the user. The task's own state is taskBadge.
-      badge: spaceBadge(rec.uuid),
-      taskBadge: this.#taskBadges.has(rec.id) ? { ...this.#taskBadges.get(rec.id) } : null,
+      badge: this.#badgeForClient(rec),
+      taskBadge: taskBadge ? { ...taskBadge, name: rec.name } : null,
       prompt: prompt && { typed: prompt.typed, inputs: prompt.inputs },
-      controlNotice: ui.noticeTab ? noticeText(ui.noticeTab, CONTROL_NOTICE) : null,
+      controlNotice: ui.noticeTab ? noticeText(ui.noticeTab, CONTROL_NOTICE, isolate(rec.name)) : null,
       controlNote: ui.noticeTab ? noteLine(noticeElement(ui.noticeTab, CONTROL_NOTICE)) : null,
       controlMore: ui.noticeTab ? (noticeElement(ui.noticeTab, CONTROL_NOTICE)?.querySelector(".zenius-card-note-more")?.textContent ?? null) : null,
       controlAfter: ui.noticeTab ? (noticeElement(ui.noticeTab, CONTROL_NOTICE)?.querySelector(".zenius-card-after")?.textContent ?? null) : null,
@@ -4328,6 +4364,19 @@ class UiController {
       })(),
     };
   }
+
+  /**
+   * The badge that shows on the Space of `rec`, with each task's own name in
+   * it. A Space of the user's that an agent claimed has one name.
+   */
+  #badgeForClient(rec) {
+    const badge = spaceBadge(rec.uuid);
+    if (!badge || rec.kind !== "task") {
+      return badge;
+    }
+    const own = this.#sharedBadge(rec.uuid, task => task.name);
+    return own && clipBadge(own);
+  }
 }
 
 /** "<browserId>:<prompt id>"; prompt ids may contain colons. */
@@ -4344,7 +4393,7 @@ const ENDS_SENTENCE = /[.!?…。！？][\s"'”’»)\]）」』\u2069]*$/u;
 /**
  * The control pill's text: who has control, and why (also the card tests').
  *
- * @param {{stateText?: string, reason?: string}} rec  the task's
+ * @param {{name?: string, displayName?: string|null, stateText?: string, reason?: string}} rec  the task's
  * @param {"agent"|"user"|"permission"} source  who handed control over
  * @param {string} [promptWhat]  what a permission prompt asks for
  */
@@ -4359,7 +4408,7 @@ export function controlCard(rec, source, promptWhat) {
   // The state text is the agent's own words, and the card says so: a bare
   // "Log in to continue" doesn't say who asks. They go in the small
   // text, uncapped, which the '?' opens; the title row names the task.
-  return { title: "Agent needs you", detail: isolate(rec.name), note: agentSays(rec.stateText) || undefined, tone: "attention" };
+  return { title: "Agent needs you", detail: isolate(displayNameOf(rec)), named: true, note: agentSays(rec.stateText) || undefined, tone: "attention" };
 }
 
 /**

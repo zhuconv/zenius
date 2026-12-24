@@ -379,9 +379,10 @@ export class Directory {
   /**
    * Rename: the row's name becomes a field, as the header's Rename makes
    * its name one. Enter, or a click outside, keeps what it says, and an
-   * empty one gives the task its own name back (AgentService.renameTask,
-   * ownTaskName; labelTask, the sidebar's name only, for a task another
-   * program drives); Esc leaves the name as it was. The IME's own keys
+   * empty one gives the task its own name back, the one round one settled
+   * (AgentService.renameTask, ownTaskName; labelTask, the sidebar's name
+   * only, for a task another program drives); Esc leaves the name as it
+   * was. The IME's own keys
    * only compose. The list waits while the field is out, so a task
    * changing meanwhile keeps it.
    */
@@ -422,7 +423,7 @@ export class Directory {
   /**
    * The row's name again, the field's words kept if `keep`. A name left as
    * it was renames nothing: it would make the name it shows the user's own,
-   * which a task's later names never change.
+   * which round one would no longer settle (AgentService.settleName).
    */
   endRename({ keep = false } = {}) {
     const edit = this.renaming;

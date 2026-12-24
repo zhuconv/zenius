@@ -10,6 +10,7 @@ steps go through this checkout's own `zenius mcp` to the test's instance.
 | `config.mjs` | Writes a sidebar config with only the mock: `mock` (looks like codex-acp) and `mockclaude` (like claude-agent-acp) |
 | `mock_agent.py` | The mock ACP agent; its docstring lists the prompt keywords |
 | `serve.mjs`, `www/` | The pages, on 127.0.0.1:47231 |
+| `saved-0.3.0.json` | What 0.3.0's own save code left of a few tasks and chats, with the names it showed for each: `tests/ux/names.test.mjs` loads them |
 | `fixture-tasks.mjs` | Writes `agent-sidebar-tasks.json` into a profile before its Zen starts: Needs you ×2, Done ×3, fixed ages |
 | `chrome.mjs` | Runs chrome JS in a dev Zen (dev.evalChrome) with `scene.js`'s helpers first |
 | `scene.js` | The helpers, `S`: `until` (throws at its timeout, naming what it waited for; `{ soft: true }` gives the last value instead), `openTab`, `openPanel`, `ask`, `state` |
@@ -38,6 +39,12 @@ The mock's keywords that matter here:
   name in open's result at 60 characters, as an older `zenius mcp` did.
 - `OPENASK:<name>` opens with `<name>` as the task's name, then ends its
   answer with a question, so Needs you with its zenius task linked.
+- `SCENARIO:round-one`, then `SCENARIO:round-two` in the same chat, are two
+  rounds with a zenius task each. Round one works until the file
+  `gate-round-one` is written in the logs folder, then finishes and keeps no
+  tab. Round two's open starts another task and hands it off. The chat keeps
+  round one's name.
+- `ROUND:<name>` is such a round in one go, with `<name>` as its task's name.
 
 ## A run
 

@@ -4,8 +4,9 @@
 // session_info_update; agy's comes from its session list, which
 // tests/observe/sidebarlimits.test.mjs covers), else the first question cut
 // short. A task's Rename comes first, then the name its agent gave its
-// zenius task. The agents are the sidebar's mock (tests/fixtures/agent-sidebar),
-// on loopback only.
+// first zenius task. Round one settles the name: nothing the agent does later
+// changes it. What 0.3.0 saved keeps the names it showed. The agents are the
+// sidebar's mock (tests/fixtures/agent-sidebar), on loopback only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -678,4 +679,200 @@ test("an edit of a chat's earlier question keeps the chat's name: Claude Code ti
   assert.deepEqual(out.kept, kept, "a title keeps a mark inside it, another word or case, and a mark glued to a word");
   assert.equal(out.cut, nearCut, "the marks go before the 80-character cut");
   assert.deepEqual(out.task, { title: "Picnic plan", name: "Picnic plan" }, "a task the file kept with a mark comes back without it");
+});
+
+test("round one settles a chat's name, and only the user's Rename changes it after, for a Work task and for a Chat: the agent's title settles it once round one's turn has ended, which it had come before or comes after, as Codex's does; with no title by the user's second message, that message settles it on the first question cut short; a later title and a compaction leave it; an emptied Rename gives it back; and it's saved, and back with the task or the chat", async () => {
+  const titles = { first: `Tokyo flights ${run}`, late: `Osaka trains ${run}`, mine: `My trip ${run}` };
+  const out = await chrome(
+    `
+    await S.openPanel();
+    const res = {};
+    const made = [];
+    const uids = [];
+    const back = [];
+    const take = A.takeSessionTitle;
+    // Each title a task's agent sends, with the name and what's settled as it came.
+    const came = [];
+    A.takeSessionTitle = function (conv, title) {
+      take.call(this, conv, title);
+      came.push({ uid: conv.uid, busy: conv.busy, name: conv.kind === "work" ? M.taskName(conv) : M.earlierEntry(conv).name, settled: conv.settledName });
+    };
+    const titlesOf = conv => came.filter(c => c.uid === conv.uid).map(({ uid, ...rest }) => rest);
+    const named = conv => ({ name: M.taskName(conv), settled: conv.settledName });
+    try {
+      g.setMode("work");
+      const newTask = async () => {
+        const conv = await g.newTask();
+        made.push(conv);
+        return conv;
+      };
+      // The title comes during round one's turn (Claude Code's timing).
+      const during = await newTask();
+      await A.send(during, { question: arg.long + " TITLE:" + arg.first });
+      await S.until(() => header().name === M.taskName(during), 5000);
+      res.during = { came: titlesOf(during), after: named(during), header: header().name };
+      await A.send(during, { question: "COMPACT and go on TITLE:" + arg.late });
+      res.compacted = { ...named(during), latest: during.sessionTitle, step: during.messages.some(m => m.role === "tool" && m.title === "Compact conversation") };
+      A.renameTask(during, arg.mine);
+      await A.send(during, { question: "And back TITLE:" + arg.late + " again" });
+      res.renamed = named(during);
+      await S.until(() => header().name === arg.mine, 5000);
+      A.renameTask(during, "");
+      await S.until(() => header().name !== arg.mine, 5000);
+      res.emptied = { ...named(during), header: header().name };
+      // After it (Codex's), once the time between the two has been seen: the
+      // agent holds its title until this file is there.
+      const after = await newTask();
+      await A.send(after, { question: arg.long + " GATETITLE:" + arg.first });
+      res.open = named(after);
+      await IOUtils.writeUTF8(arg.gate, "");
+      await S.until(() => after.sessionTitle, 10000);
+      res.after = { came: titlesOf(after), after: named(after) };
+      await A.send(after, { question: "And the return AFTERTITLE:" + arg.late });
+      await S.until(() => after.sessionTitle === arg.late, 5000);
+      res.later = named(after);
+      // Never, by the second message.
+      const none = await newTask();
+      await A.send(none, { question: arg.long });
+      res.untitled = named(none);
+      await A.saveTasks();
+      const saved = async uid => (await IOUtils.readJSON(A.tasksPath())).tasks.find(t => t.uid === uid);
+      const restore = async (conv, extra = {}) => {
+        const task = A.restoreTask(JSON.parse(JSON.stringify({ ...(await saved(conv.uid)), uid: "restored-" + conv.uid, zen: null, ...extra })));
+        back.push(task);
+        return task;
+      };
+      // Saved in round one, still open: back, a title still names it.
+      const early = await restore(none);
+      res.early = named(early);
+      A.takeSessionTitle(early, arg.first);
+      res.earlyTitled = named(early);
+      await A.send(none, { question: "And the return TITLE:" + arg.late });
+      res.cut = { came: titlesOf(none), after: named(none), tip: M.taskTip(none) };
+      await A.saveTasks();
+      res.back = [named(await restore(during)), named(await restore(none))];
+
+      // A Chat's name, by the same rule. It has no zenius task and no Rename.
+      g.setMode("chat");
+      const row = async uid => {
+        await openDirectory();
+        await S.until(() => shownRow(uid), 3000);
+        const name = shownRow(uid).name;
+        g.closeDirectory();
+        return name;
+      };
+      const chats = {};
+      for (const [key, first] of [["titled", "Which prices went up TITLE:" + arg.first], ["untitled", arg.long]]) {
+        const tab = await openTab(arg.www + "/names/settle-" + key + "-" + arg.run + ".html");
+        made.push(tab);
+        const chat = await ask(tab, first);
+        uids.push(chat.uid);
+        const once = chat.settledName;
+        await ask(tab, "And which went down TITLE:" + arg.late);
+        await A.saveChats();
+        const kept = (await IOUtils.readJSON(A.chatsPath())).chats.find(c => c.uid === chat.uid);
+        const copy = A.restoreChat(JSON.parse(JSON.stringify({ ...kept, uid: "restored-" + chat.uid })));
+        back.push(copy);
+        chats[key] = { once, settled: chat.settledName, row: await row(chat.uid), latest: chat.sessionTitle, back: M.earlierEntry(copy).name };
+        // New chat: the next question starts round one again.
+        A.reset(chat);
+        chats[key].reset = chat.settledName;
+      }
+      res.chats = chats;
+      return res;
+    } finally {
+      A.takeSessionTitle = take;
+      g.closeDirectory();
+      for (const conv of back) A.forget(conv);
+      for (const one of made) {
+        if (one.linkedBrowser) win.gBrowser.removeTab(one, { animate: false });
+        else A.removeTask(one);
+      }
+      for (const uid of uids) A.savedChats.delete(uid);
+      await A.saveChats();
+      g.setMode("chat");
+    }
+  `,
+    { long: LONG, run, www: www(), gate: join(dir, "logs", "gate-title"), ...titles }
+  );
+  const { first, late, mine } = titles;
+  assert.deepEqual(out.during, { came: [{ busy: true, name: first, settled: null }], after: { name: first, settled: first }, header: first }, "a title in round one names the task at once, and settles as the turn ends: a zenius task could still name it");
+  assert.deepEqual(out.compacted, { name: first, settled: first, latest: late, step: true }, "a compaction and a later title leave the name");
+  assert.deepEqual(out.renamed, { name: mine, settled: first }, "a Rename wins");
+  assert.deepEqual(out.emptied, { name: first, settled: first, header: first }, "and an emptied one gives the settled name back");
+  assert.deepEqual(out.open, { name: LONG_CUT, settled: null }, "no title yet: the question cut short, not settled");
+  assert.deepEqual(out.after, { came: [{ busy: false, name: first, settled: first }], after: { name: first, settled: first } }, "a title after round one's turn names the task, for good");
+  assert.deepEqual(out.later, { name: first, settled: first }, "the next one doesn't");
+  assert.deepEqual(out.untitled, { name: LONG_CUT, settled: null });
+  assert.deepEqual(out.early, { name: LONG_CUT, settled: null }, "saved in round one, it's still open");
+  assert.deepEqual(out.earlyTitled, { name: first, settled: first });
+  assert.deepEqual(out.cut, { came: [{ busy: true, name: LONG_CUT, settled: LONG_CUT }], after: { name: LONG_CUT, settled: LONG_CUT }, tip: LONG }, "the second message settles an untitled task on its first question, before that turn's title");
+  assert.deepEqual(out.back, [{ name: first, settled: first }, { name: LONG_CUT, settled: LONG_CUT }], "saved, and back with the task");
+  assert.deepEqual(out.chats.titled, { once: first, settled: first, row: first, latest: late, back: first, reset: null }, "a Chat too, titled in round one");
+  assert.deepEqual(out.chats.untitled, { once: null, settled: LONG_CUT, row: LONG_CUT, latest: late, back: LONG_CUT, reset: null }, "and one with no title in round one");
+});
+
+test("tasks and chats 0.3.0 saved keep the names it showed, settled as they load, each Rename over its task's own; a later title or zenius task renames none; saved again, nothing else of them changes; and the zenius tasks it saved, two of them with a Rename for their own name, load as it saved them, with nothing rewritten", async () => {
+  const saved = JSON.parse(readFileSync(join(FIX, "saved-0.3.0.json"), "utf8"));
+  const out = await chrome(
+    `
+    const { Spaces } = ChromeUtils.importESModule("chrome://userscripts/content/zenius/modules/spaces.sys.mjs");
+    const copy = value => JSON.parse(JSON.stringify(value));
+    const back = [];
+    try {
+      const res = { tasks: {}, later: {}, tasksAgain: [], chats: {}, chatsAgain: [] };
+      for (const one of copy(arg.tasks)) {
+        // This Zen's zenius tasks have low ids too: these name none of them.
+        if (one.zen) one.zen.id += 1e6;
+        const conv = A.restoreTask(one);
+        back.push(conv);
+        A.tasks.set(conv.uid, conv);
+        res.tasks[conv.uid] = { name: M.taskName(conv), own: M.ownTaskName(conv), tip: M.taskTip(conv), settled: conv.settledName };
+      }
+      await A.saveTasks();
+      const again = (await IOUtils.readJSON(A.tasksPath())).tasks;
+      for (const { uid } of arg.tasks) {
+        const { settledName, ...one } = again.find(task => task.uid === uid);
+        if (one.zen) one.zen.id -= 1e6;
+        res.tasksAgain.push(one);
+      }
+      for (const conv of back) {
+        A.takeSessionTitle(conv, "A later title");
+        A.linkZen(conv, { id: 2e6, name: "A later task" });
+        res.later[conv.uid] = { name: M.taskName(conv), own: M.ownTaskName(conv) };
+      }
+      for (const one of arg.chats) {
+        const conv = A.restoreChat(copy(one));
+        back.push(conv);
+        const { settledName, ...rest } = M.serializeChat(conv);
+        res.chatsAgain.push(rest);
+        A.takeSessionTitle(conv, "A later title");
+        res.chats[one.uid] = { unread: M.earlierEntry(one).name, settled: settledName, later: M.earlierEntry(M.serializeChat(conv)).name };
+      }
+      const registry = new Spaces();
+      registry.restore(copy(arg.spaces));
+      res.spaces = registry.serialize();
+      return res;
+    } finally {
+      for (const conv of back) {
+        A.tasks.delete(conv.uid);
+        A.forget(conv);
+      }
+      await A.saveTasks();
+    }
+  `,
+    saved
+  );
+  for (const [uid, { is, name, own, tip }] of Object.entries(saved.shown)) {
+    if (own === undefined) {
+      assert.deepEqual(out.chats[uid], { unread: name, settled: name, later: name }, is);
+    } else {
+      assert.deepEqual(out.tasks[uid], { name, own, tip, settled: own }, is);
+      assert.deepEqual(out.later[uid], { name, own }, `${is}, after a later title and zenius task`);
+    }
+  }
+  assert.deepEqual(out.tasksAgain, saved.tasks, "the tasks saved again");
+  assert.deepEqual(out.chatsAgain, saved.chats, "the chats saved again");
+  assert.deepEqual(out.spaces, saved.spaces, "zenius's own records");
+  assert.deepEqual(saved.spaces.records.filter(rec => rec.kind === "task").map(rec => rec.name), ["Kyoto hotels", "My trip in spring", "My trip in spring 2"], "0.3.0 gave two of them the Rename");
 });

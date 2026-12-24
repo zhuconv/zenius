@@ -18,6 +18,8 @@ const stamp = `${process.pid}-${Date.now()}`;
 const FRESH = `fresh-${stamp}.test`;
 const KNOWN = `known-${stamp}.test`;
 const CLAIMED = `claimed-${stamp}.test`;
+/** One the user visits between two rounds of a chat. */
+const BETWEEN = `between-${stamp}.test`;
 
 const FIELDS = {
   otp: `<input id="f" autocomplete="one-time-code">`,
@@ -67,7 +69,7 @@ before(async () => {
     `const found = Services.prefs.getStringPref("network.dns.localDomains", "");
      Services.prefs.setStringPref("network.dns.localDomains", [found, ...arg].filter(Boolean).join(","));
      return found;`,
-    [FRESH, KNOWN, CLAIMED]
+    [FRESH, KNOWN, CLAIMED, BETWEEN]
   );
   // The user's own visit to the known site, before any task here began.
   const known = at(KNOWN, "plain");
@@ -247,6 +249,32 @@ test("a refusal past the tries says the page changed, not that no visit was foun
   );
   assert.match(message, /its page changed each time zenius checked it/);
   assert.doesNotMatch(message, /visit/);
+});
+
+test("each round of a sidebar chat counts the user's visits from before its own task: on a site they visited after round one began, round one's task is refused the code and round two's puts it in, though the user sees both by the chat's one name", async () => {
+  const source = { agent: "Claude Code", sidebar: "12345678-9abc-4def-8123-456789abcdef" };
+  const round = async name => {
+    const { id } = await h.call("spaces.create", { name: h.unique(name), source });
+    await h.chrome(`ctx.spaces.setDisplayName(ctx.spaces.get(arg), "One chat"); return true;`, id);
+    return id;
+  };
+  const one = await round("codes round one");
+  let two = null;
+  try {
+    const visit = at(BETWEEN, "plain");
+    await h.userSpace("codes between", visit);
+    await h.until(() => hasVisit(visit), 10000);
+    await goto(one, at(BETWEEN, "otp"));
+    await assert.rejects(fill(one), codeRefused("page.fill", BETWEEN));
+    await h.call("spaces.finish", { space: one, keep: [] });
+    two = await round("codes round two");
+    await goto(two, at(BETWEEN, "otp"));
+    await fill(two);
+    assert.equal(await valueOf(two, "p1", "#f"), "123456");
+  } finally {
+    await h.remove(one);
+    if (two !== null) await h.remove(two);
+  }
 });
 
 test("a claimed Space of the user's counts their visits from before the claim, made after the Space was", async () => {

@@ -336,9 +336,11 @@ Rules:
 | `ctx.ZenError`, `ctx.log(...)` | Error class and logger. |
 | `ctx.method`, `ctx.conn` | The method name and the client connection (`null` for internal calls). `ctx.conn.state` is a per-connection object you may keep state in. |
 
-Space records have `{id, uuid, name, createdBy, ownership, reason, ended,
-paused, stateText, profileId, userContextId, ledger, window}`; `uuid` is
-the Zen workspace id. Read them, and change them only through the ownership
+Space records have `{id, uuid, name, displayName, createdBy, ownership,
+reason, ended, paused, stateText, profileId, userContextId, ledger,
+window}`; `uuid` is the Zen workspace id, and `displayName` a task's name
+for the user where that isn't `name` (`spaces.setDisplayName`, below), else
+null. Read them, and change them only through the ownership
 API below. Page records have `{label, spaceId, openedBy, key, createdAt,
 opener}`; `ctx.pages.tabFor(page)` returns the live `<tab>`, and
 `ctx.pages.tabId(tab)` the tab id (`"t12"`) that results carry as `tab`.
@@ -356,6 +358,7 @@ which would wait in a tab nobody sees.
 | `spaces.setPaused(rec, paused)` | A takeover prompt opened or closed. `spaceChanged {space, paused}` |
 | `spaces.setOwnership(rec, ownership, {reason, source})` | `ownership`: `agent`, `agentDelegatedToUser` or `user`. `reason` (Ego's key) is kept only for `agentDelegatedToUser`, default `manual_takeover`. `source`: `agent` (a method), `user` (prompt or panel), `permission` (a permission prompt). An agent task that goes to `user` has ended (`rec.ended`): calls fail with `ZEN_TASK_SPACE_INACTIVE` until a claim. `finish()` also ends its labels, as Ego discards its ledger; after the user's Stop they stay for a later claim. It never changes `paused`. `spaceChanged {space, ownership, reason, source}` |
 | `spaces.setStateText(rec, text)` | Ego's setAgentTaskState. `spaceChanged {space, stateText}` |
+| `spaces.setDisplayName(rec, name)` | The name the user sees for a task in place of its own; null gives it its own back. The agent sidebar gives each zenius task of a chat the chat's name: the user's Rename, else the one round one settled (`AgentService.nameZen`). What the user reads takes `displayNameOf(rec)`: the strip and the tasks panel, Watch, the cards, the tabs' tags, the claim prompt. It only shows: a result, an error or an event for a client, `ui.state`'s answer included (`ZeniusUI.describe`), has `rec.name`, the one its client gave the task, by which `taskSpace` finds it and `spaces.create` refuses a second, and nothing is looked up by a display name, so two tasks may have the same. It may be the user's own question. Kept across a restart (`spaces.json`, only where set). A claim for another sidebar chat, or for none, ends it (`setSource`). `taskNamed {space}` on a change, to in-process listeners only (`emitLocal`) |
 | `spaces.noteAccount(rec, {site, account} \| {site, restored: true})` | A task's notes of the accounts its agent will switch the user's tabs back to (PROTOCOL `spaces.noteAccount`), checked as there, kept across a restart. Returns `{site, accountsToRestore}`: the site as kept, and the list now. `spaceChanged {space, accountsToRestore}` on a change, and the task's end carries the list while notes are left. |
 | `spaces.gate(rec, access = "mutate")` | The I3 check: `null` when the call may go on now, a promise while a takeover prompt holds it (no timeout of its own; it rejects if ownership changes), or a throw: `ZEN_TASK_SPACE_USER_IN_CONTROL` with `data.reason`, `ZEN_TASK_SPACE_INACTIVE`, `ZEN_TASK_SPACE_NOT_FOUND`. |
 | `spaces.waitForControl(rec, {timeout, stopped})` | Resolves when ownership is `agent` and no prompt is open. `stopped`: `ctx.stopped`, checked whenever the wait wakes; `spaces.wake(rec)` wakes it. While one waits, `rec.agentWaiting` is true (in memory, never saved), each flip a `spaceChanged {space, agentWaiting}`: from the first wait that waits until 10 s after the last one ends (`spaces.agentWaitingGraceMs` in tests), or at once when the agent has control or the task ended or went. A wait that returns at once marks nothing. |
@@ -397,7 +400,9 @@ workspace of the user's, or of an ended task, waits in `askClaim` below.
 - `spaces.askClaim(rec, {client, timeout, conn})` waits for the user's
   answer to a claim:
   - It emits `claimAsked {id, space, name, client, until}` to in-process
-    listeners (`emitLocal`). The UI shows the prompt and calls
+    listeners (`emitLocal`), `name` being the one the user sees (its
+    display name, else its own; the refusal has its own). The UI shows the
+    prompt and calls
     `spaces.answerClaim(id, allow)` on a real click.
   - It ends with `claimSettled {id, verdict}`: `allow`, `deny`, `timeout`
     (at `until`) or `gone` (the space went, or the claim's connection
@@ -525,6 +530,7 @@ Every task's life for the sidebar's directory, whoever drives it.
   rename, the accounts it noted, the end, and the removal of an ended task.
 - An entry is `{space, name, kind, source, state, reason, message, ended,
   createdAt, updatedAt, endedAt, accountsToRestore?}`:
+  - `name`: the task's own, not its display name (`spaces.setDisplayName`).
   - `state`: `working` (the agent drives it), `needs_you` (the agent's
     hand-off, or a permission prompt, waits for the user), `held` (the
     user took over) or `done`.
@@ -627,6 +633,9 @@ A change to what it reads keeps the hub in step:
     `attachments` (the files whose contents the sidebar still holds) and
     `carried`; an ask's `questions` (`key`, `options[].value`, `multi`,
     `other`) and `answer`; a permission's `options[].id` and `answer`.
+  - `taskName` and `earlierEntry` give the hub its names: the user's
+    Rename, else the one round one settled (`settleName`). A zenius task's
+    own name is never one.
   - `renameTask`, `pinTask`, `unpinTask`, `canPin` (with `pins.sys.mjs`'s
     `PIN_CAP`), `archiveTask` and `unarchiveTask` are a task menu's, for
     `hub.rename`, `hub.pin` and `hub.archive`.
@@ -3201,7 +3210,8 @@ task, the core's gate asks the user:
   (`plainText`): no Unicode Cc or Cf characters (an RLO would reverse the
   rest of the line, a zero-width one hides), no line or paragraph
   separators, whitespace collapsed, at most 40 and 60 code points. The
-  Space's name is cleaned too: an ended task's name was the agent's.
+  Space's name is cleaned too: an ended task's name was the agent's, or
+  its chat's title, which its agent gives too.
 - A click calls `service.spaces.answerClaim(id, allow)`, and every
   window's prompt goes. The core's `claimSettled {id, verdict}` (allow,
   deny, timeout, gone) removes it too, and so does a second past `until`

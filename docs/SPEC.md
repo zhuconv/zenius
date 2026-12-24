@@ -124,6 +124,9 @@ docs/                        SPEC, PROTOCOL, SPI, PARITY, the install and sideba
     across restarts.
   - Names are unique among tasks and the user's Spaces
     (`ZEN_TASK_SPACE_NAME_IN_USE`).
+  - The user sees an agent sidebar chat's tasks by the chat's name instead
+    (SPI.md, "Ownership"). That name only shows: no call finds a task by it,
+    so it may repeat.
 - **Lists.** `listTaskSpaces()` lists the tasks, and the user's own
   workspaces with `ownership: "user"`, as Ego lists the user's spaces. The
   Agents Space itself isn't listed.

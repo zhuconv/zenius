@@ -2479,9 +2479,9 @@ const handlers = {
     const conv = chatOf(ctx.service, S.AgentService, { taskId });
     // The Rename box's Enter (panel.js's and directory.sys.mjs's endRename):
     // a name left as the task shows it renames nothing, since it would
-    // become the user's own, which no later name of the agent's changes.
-    // renameTask makes the name one line of at most 80 characters, and a
-    // blank one gives the task its own name back.
+    // become the user's own, which round one would no longer settle
+    // (settleName). renameTask makes the name one line of at most 80
+    // characters, and a blank one gives the task its own name back.
     if (name !== S.taskName(conv)) {
       S.AgentService.renameTask(conv, name);
     }

@@ -55,10 +55,28 @@ tests in the same commit.
   before the chat's next session.
   - A task's name, in the header, the directory and its search, the panel's
     notes and the file names of what the user saves from it: the user's own
-    (Rename, below); else the name the agent gave its zenius task, which the
-    Agents space and the task's tabs' tags show too, or for a task another
-    program drives, the name its program gave; else the agent's own title for
-    its session; else its first question cut short (`shortName`). The agents
+    (Rename, below); else the one its first round settled
+    (`AgentService.settleName`): the name the agent gave its first zenius
+    task; else the agent's own title for its session; else its first
+    question cut short (`shortName`). A task another program drives has the
+    name its program gave. Round one settles the name as its first zenius
+    task starts; else at the end of a turn, once the agent has given a
+    title, or at the title itself where it comes after that; else as the
+    user's second message goes out. After that only a Rename changes it: no
+    later zenius task, title or compaction does, nor an edit of the first
+    question. The name is saved with the task or the chat (`settledName`),
+    and one 0.3.0 or an older release saved keeps the name it showed there.
+    Why: a chat took the name of each zenius task its agent started, so it
+    changed with nearly every question. A Chat's name settles by the same
+    rule, on its title or its question.
+  - A finish ends a round, not the task: the user has one task from its
+    first question until New task. A later round's open may start another
+    zenius task, once a finish left no tab. zenius shows that one by the
+    chat's name too, their Rename or the settled one, in its strip, Watch,
+    its cards and the tabs' tags, and the phone has it (`nameZen`, the
+    core's `setDisplayName`). It only shows: the zenius task keeps the name
+    its agent gave it (Rename, below), and its own start, tabs and end.
+  - Where a title comes from: the agents
     title their sessions themselves, in the language of the first question,
     and say so over ACP (`session_info_update`): Claude Code's title comes a
     few seconds into the first turn, Codex's once that turn has ended, and
@@ -102,20 +120,23 @@ tests in the same commit.
     ⋯ menu has Rename, and a double-click on the task's name does the
     same. The name turns into a field in place. Enter, or a click outside,
     keeps what it says, and an empty one gives the task its own name back
-    (`ownTaskName`), which the field shows as its placeholder; a name left
-    as it was renames nothing, so the agent's title can still come.
+    (`ownTaskName`), the one round one settled, which the field shows as its
+    placeholder; a name left as it was renames nothing, so round one can
+    still settle it.
     Esc leaves the name as it was. The user's name (`userTitle`, saved with
-    the task) shows in the header, the directory and its search, and on the
-    task's zenius task, for zenius's strip, Watch and the task's tabs'
-    tags. Nothing later changes it: not the first question, nor the agent's
-    title for its session, nor the agent's
-    name for a zenius task its open starts, nor a name the agent gives that
-    task later (a claim's), which the sidebar renames back
-    (`AgentService.renameTask`, `nameZen`). While another live task has the
-    name, the zenius task takes it with a number, as a new task's name gets
-    one ("<name> 2"), and keeps that number: zenius keeps live names
-    unique, and a script's `taskSpace(name)` must still find its own task.
-    The sidebar shows the name as typed. A task
+    the task) shows in Zen only, as typed: in the header, the directory and
+    its search, for each of the task's zenius tasks in zenius's strip,
+    Watch, cards and the tabs' tags, and on the user's phone. Nothing later
+    changes it: not the first question, nor the agent's title for its
+    session, nor the agent's name for a zenius task
+    (`AgentService.renameTask`, `nameZen`). A zenius task keeps the name its
+    agent gave it, and nothing is looked up by a name that only shows, so
+    another task or Space may have the same: a script resumes a task by its
+    id or by the agent's name for it (`taskSpace`), not by the Rename. 0.3.0
+    and older gave the Rename to the zenius task itself. One still live then
+    keeps it, until the user renames the task again or empties the name:
+    then it gets its agent's name back, with a number while another live task
+    has that name (`returnZenName`). A task
     another program drives keeps its program's name, with no Rename: a
     script finds its task by that name (`taskSpace(name)`), and zenius
     shows it.
@@ -1136,7 +1157,7 @@ The directory (in browser.xhtml, so prefixed):
 | `.asb-dir-src` | In a remote task's row, under its name: the same `From <label> on <address>`, its address a chip (`.asb-dir-addr`), also the second line of the row's tooltip. The search matches the address and the label |
 | `.asb-dir-tab` | One of the current task's tabs, a click watching the task on it; or, on a chat's row, one of the pages its questions were asked on, a click bringing the chat back on that page (`openChat` with `question`). Its tooltip has the title and the address, never a URL's query or fragment |
 | `#zenius-sidebar-directory-menu` > `#zenius-sidebar-directory-pin`, `-rename`, `menuseparator`, `-archive` | A row's menu: `label` Pin or Unpin, Rename, Archive or Unarchive, each with its `tooltiptext`; Pin `disabled="true"` once Pinned is full |
-| `input.asb-dir-rename` | The row's name while Rename edits it (`aria-label` "Task name", the task's own title as its placeholder) |
+| `input.asb-dir-rename` | The row's name while Rename edits it (`aria-label` "Task name", the task's own name as its placeholder) |
 | `var(--asb-needs-color)` | Its orange |
 
 The window while watching (browser.xhtml):
@@ -1268,9 +1289,10 @@ token and shows no row.
     - While the search has a query, in either mode: "Chats", after the
       tasks' groups and before Archived, by the chats' titles, questions,
       answers, and their pages' titles and addresses.
-    - A row shows the chat's name: its agent's title for the session, else
-      its first question cut short (`shortName`), as a task's name goes
-      (above), with the first question whole in its tooltip after the title.
+    - A row shows the chat's name, which its first round settled: its
+      agent's title for the session, else its first question cut short
+      (`shortName`), as a task's name goes (above), with the first question
+      whole in its tooltip after the title.
       Then its newest question's page title
       (else its address), the age, and a gray dot where a task shows its
       state; in Chat mode the selected tab's chat is marked current. A

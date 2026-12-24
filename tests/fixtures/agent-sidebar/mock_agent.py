@@ -36,8 +36,8 @@ promptRequired, and the turn ends at once.
 
 Each message of an answer has an id (`messageId`). Each session's questions
 and message ids are kept in LOG.history.json, like transcripts on disk, so a
-restarted agent can fork a session too, and its title (TITLE:, AFTERTITLE:)
-in LOG.titles.json. session/fork takes the fork point the
+restarted agent can fork a session too, and its title (TITLE:, AFTERTITLE:,
+GATETITLE:) in LOG.titles.json. session/fork takes the fork point the
 way both real adapters do, in `_meta.jetbrains.air.fork.messageId`: the new
 session has the turns up to the one with that message.
 
@@ -58,8 +58,14 @@ Prompts are answered according to a keyword in the prompt text:
   SCENARIO:<name>  (the sidebar) a scripted browser task through the real
               `zenius mcp` (MOCK_ZENIUS_MCP, on ZENIUS_INSTANCE), each call
               reported as claude-agent-acp reports an MCP tool call:
-              flights, trip, prices, weather, look, handsteer (see
-              SCENARIOS). look-codex reports its calls as codex-acp does.
+              flights, trip, prices, weather, look, handsteer, round-one,
+              round-two (see SCENARIOS). look-codex reports its calls as
+              codex-acp does.
+              round-one and round-two are one chat's two rounds, each with a
+              zenius task of its own. round-one opens a page and works until
+              the file gate-round-one is written beside the log, then
+              finishes, keeping no tab. round-two opens another task and
+              hands it off for a sign-in.
               handsteer hands off, then waits for the user; a steer moves
               the running wait to the background as Claude Code 2.1.286
               and later does (issue #3): the call ends at once with Claude
@@ -141,6 +147,14 @@ Prompts are answered according to a keyword in the prompt text:
               it thinks until Stop (a minute at most)
   OPENSTAY:<name>  (the UI) one open with <name> as the task's name, the
               task and its tab left open
+  ROUND:<name>[|<name>...]  (the sidebar) a round of the chat that ends its
+              task: one open with <name> as the task's name, then a finish
+              that keeps no tab, so the next open, a later round's or the
+              next <name>'s, starts another task; then a short answer
+  COMPACT     (the sidebar) Claude Code compacts the conversation before it
+              answers, as claude-agent-acp 0.107.0 reports it to a client
+              without ACP's compaction updates: a "Compact conversation"
+              tool call of its own
   READAGAIN   (the UI) one read_page with no open before it: it reads the
               task the session's server has, if any
   OFFERWORK   (the sidebar) Chat's agent asked for something it can't do
@@ -152,7 +166,11 @@ Prompts are answered according to a keyword in the prompt text:
               its session, the rest of the line, as claude-agent-acp sends
               Claude Code's (session_info_update), before the answer
   AFTERTITLE:<title>  (the sidebar) the same once the turn has ended, as
-              codex-acp sends Codex's after the first turn
+              codex-acp sends Codex's after the first turn: half a second
+              later, which a busy Zen may read along with that end
+  GATETITLE:<title>  (the sidebar) AFTERTITLE's, held until the file
+              gate-title is written beside the log, so that a test can
+              look between the turn's end and the title
   CHOICES     (the sidebar) a question, its choices as a numbered list, then
               a closing line over 80 characters (the eval harness's retake,
               2026-11-22, word for word)
@@ -265,6 +283,18 @@ def save_histories():
 def save_titles():
     with open(TITLES, "w") as f:
         json.dump(titles, f)
+
+
+def gate_opens(session, name):
+    """Wait until the test, or a render, writes the file `name` beside the
+    log, and remove it. False when a cancel comes first."""
+    path = os.path.join(os.path.dirname(LOG), name)
+    while not os.path.exists(path):
+        if session in cancelled:
+            return False
+        time.sleep(0.1)
+    os.remove(path)
+    return True
 
 
 def send_title(session, title):
@@ -430,6 +460,23 @@ SCENARIOS = {
         ("tool", "read_page", {}),
         ("tool", "finish", {"keep": ["p1"]}),
         ("say", "Saved the article for the weekend: it's open in your Agents space."),
+    ],
+    # One chat, two rounds: round one's finish leaves no tab, so round two's
+    # open starts another zenius task. The user has one task all along, by
+    # the name round one settled (AgentService.settleName).
+    "round-one": [
+        ("say", "I'll compare the fares."),
+        ("tool", "open", {"url": f"{WWW}/flights.html?from=SFO&to=TYO", "task": "Tokyo flights"}),
+        ("tool", "read_page", {}),
+        ("gate", "gate-round-one"),
+        ("tool", "finish", {"keep": "none"}),
+        ("say", "The cheapest nonstop in March leaves on a Tuesday morning, for $742."),
+    ],
+    "round-two": [
+        ("say", "I'll look at the dates in your saved trips."),
+        ("tool", "open", {"url": f"{WWW}/signin.html", "task": "Saved trips"}),
+        ("tool", "hand_off", {"message": "Sign in to Accounts so I can see your saved trips.", "reason": "sign_in"}),
+        ("say", "Sign in to Accounts, then press Resume agent in Zen."),
     ],
     # The agent's code hooks the page (a style sheet), so zenius loads it
     # afresh when finish ends the task (pagesReloaded).
@@ -724,6 +771,9 @@ def run_scenario(session, name):
             return "cancelled"
         elif kind == "gated":
             if not run_gated(session, step[1], step[2], step[3]) and session in cancelled:
+                return "cancelled"
+        elif kind == "gate":
+            if not gate_opens(session, step[1]):
                 return "cancelled"
         elif kind == "ends":
             run_tool(session, step[1], step[2], ends=True)
@@ -1154,6 +1204,20 @@ def prompt(request):
         name = text.split("OPENSTAY:", 1)[1].split("\n")[0].strip()
         if run_tool(session, "open", {"url": f"{WWW}/article.html", "task": name}):
             say(session, "The page is open, and I've left the task and its tab open.")
+    elif "ROUND:" in text:
+        names = text.split("ROUND:", 1)[1].split("\n")[0].split("|")
+        if all(run_tool(session, "open", {"url": f"{WWW}/article.html", "task": name.strip()})
+               and run_tool(session, "finish", {"keep": "none"}) for name in names):
+            say(session, "Here's what I found, and I've closed the tab.")
+    elif "COMPACT" in text:
+        tool_counter[0] += 1
+        call = f"compact_{os.getpid()}_{tool_counter[0]}"
+        named = {"_meta": {"claudeCode": {"toolName": "compact"}}}
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": call, "title": "Compact conversation",
+                         "kind": "think", "status": "in_progress", **named})
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed",
+                         "rawOutput": {"trigger": "auto", "preTokens": 180000}, **named})
+        say(session, "Going on from the summary.")
     elif "READAGAIN" in text:
         if run_tool(session, "read_page", {}):
             say(session, "I read the page again, in the task I had open.")
@@ -1194,6 +1258,9 @@ def prompt(request):
         # After the client has seen the turn end, as Codex's title comes.
         time.sleep(0.5)
         send_title(session, after.group(1).strip())
+    held = re.search(r"GATETITLE:([^\n]*)", text)
+    if held and gate_opens(session, "gate-title"):
+        send_title(session, held.group(1).strip())
 
 
 load_histories()

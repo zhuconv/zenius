@@ -11,12 +11,13 @@
 // and no tasks. The agents' config pref it leaves as the profile has it
 // (startSidebar says why). Each file's after calls stopSidebar(). `h`,
 // `dir`, `config` and `zenHome` are live bindings, set by startSidebar().
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
+import { guardZeniusHome, scratchHome } from "../lib/scratch-home.mjs";
 import { setup } from "./lib.mjs";
 
 export const FIX = new URL("../fixtures/agent-sidebar/", import.meta.url).pathname;
@@ -391,14 +392,66 @@ export const ASK_IN_TAB = `
     win.gBrowser.removeTab(tab, { animate: false });
   }
 `;
-/** The sidebar reads the mock's agents from now on. */
-export const useMock = () =>
+/** The sidebar reads its agents from this file from now on (ownMock's, say). */
+export const agentsFrom = file =>
   chrome(`
     Services.prefs.setBoolPref(${JSON.stringify(PREF_UNKNOWN)}, true);
-    Services.prefs.setStringPref(${JSON.stringify(PREF)}, ${JSON.stringify(config)});
+    Services.prefs.setStringPref(${JSON.stringify(PREF)}, ${JSON.stringify(file)});
     await win.ucAgentSidebar.AgentService.loadConfig();
     return true;
   `);
+/** The sidebar reads the mock's agents from now on. */
+export const useMock = () => agentsFrom(config);
+/**
+ * The sidebar reads one agent from now on: the mock dressed as codex-acp
+ * (CODEX_PATH, which names no file, so nothing here can start a real Codex).
+ * Its zenius server gets its chat's uid (ZENIUS_SIDEBAR_TASK), as both real
+ * adapters' servers do and the plain mock's doesn't: zenius knows whose a
+ * task is from its start. useMock() brings the plain mocks back.
+ */
+export const useAdapterMock = () => {
+  const { mock } = JSON.parse(readFileSync(config, "utf8")).agents;
+  const agent = {
+    ...mock,
+    name: "Mock Codex",
+    args: [...mock.args.slice(0, 2), join(dir, "logs", "mock-adapter.log")],
+    env: { ...mock.env, CODEX_PATH: "/nonexistent/codex", CODEX_HOME: join(dir, "codex-home") },
+  };
+  const file = join(dir, "config-adapter.json");
+  writeFileSync(file, JSON.stringify({ default: "mockcodex", agents: { mockcodex: agent } }, null, 2));
+  return agentsFrom(file);
+};
+
+/**
+ * What a script of another program's gets: `zenius nodejs` with this
+ * checkout's own CLI, on a scratch home that borrows only this Zen's socket
+ * and registry. `code` is the body of an async function with the SDK's
+ * globals and `arg`; what it returns comes back.
+ */
+export async function otherScript(code, arg) {
+  const home = scratchHome("ux-script");
+  try {
+    home.shareRuntime(guardZeniusHome(process.env, "a script of another program's"));
+    const MARK = "zenius-ux-script:";
+    const body = `const arg = ${JSON.stringify(arg ?? null)};
+      console.log(${JSON.stringify(MARK)} + JSON.stringify(await (async () => { ${code} })()));`;
+    const child = spawn(process.execPath, [CLI, "nodejs", "-e", body], { env: home.env({ ZENIUS_INSTANCE: process.env.ZENIUS_INSTANCE }), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.setEncoding("utf8").on("data", d => (out += d));
+    child.stderr.setEncoding("utf8").on("data", d => (err += d));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60000);
+    const status = await new Promise(done => child.on("close", (exit, signal) => done(signal ?? exit)));
+    clearTimeout(timer);
+    const line = out.split("\n").find(l => l.startsWith(MARK));
+    if (!line) {
+      throw new Error(`the script ended with ${status} and no result: ${`${out}\n${err}`.trim().slice(-2000)}`);
+    }
+    return JSON.parse(line.slice(MARK.length));
+  } finally {
+    home.remove();
+  }
+}
 
 /**
  * Chrome JS for All tasks' rows and their menu. Keys go to the focused

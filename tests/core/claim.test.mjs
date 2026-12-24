@@ -184,3 +184,96 @@ test("a claim whose connection closes withdraws its ask", async () => {
   assert.equal(await h.ownership(space), "user");
   await h.remove(space);
 });
+
+test("a task's display name is for the user alone: spaces.list, open, handOff, takeOver, ui.state of the task and of any other, a snapshot, every event and every refusal have the task's own name, the only one spaces.create refuses a second of; a claim's prompt has the display name; a claim for the same sidebar chat keeps it and any other ends it; a Space of the user's never has one", async () => {
+  const source = { agent: "Claude Code", sidebar: "12345678-9abc-4def-8123-456789abcdef" };
+  const own = h.unique("claim own");
+  const shown = h.unique("Which museum opens late");
+  const other = await connect(process.env.ZENIUS_INSTANCE, { callTimeout: 30000 });
+  /** All the other program was told: each event, answer and refusal. */
+  const told = [];
+  other.onEvent((event, params) => told.push([event, params]));
+  const ask = (method, params) =>
+    other.call(method, params).then(
+      value => (told.push([method, value]), value),
+      e => (told.push([method, e.message, e.data ?? null]), e)
+    );
+  let space = null;
+  let asker = null;
+  const show = name => h.chrome(`ctx.spaces.setDisplayName(ctx.spaces.get(arg.space), arg.name); return true;`, { space, name });
+  const named = () => h.chrome(`const rec = ctx.spaces.peek(arg); return [rec.name, rec.displayName];`, space);
+  /** What the browser's own listeners heard since the last look. */
+  const heard = () => h.chrome(`return ctx.service.__heard.splice(0).filter(e => e[1] === arg);`, space);
+  /** The user stops the task, then answers this claim of it. */
+  const claimed = async (params, allow) => {
+    await h.chrome(`ctx.spaces.setOwnership(ctx.spaces.get(arg), "user", { source: "user" }); return true;`, space);
+    return (await Promise.all([ask("spaces.claim", { space, ...params }), h.call("dev.answerClaim", { space, allow })]))[0];
+  };
+  await h.chrome(
+    `ctx.service.__heard = [];
+     ctx.service.__heardOff = ctx.service.addEventListener((event, p) => {
+       if (event === "taskNamed" || event === "claimAsked") ctx.service.__heard.push([event, p.space, p.name ?? null]);
+     });
+     return true;`
+  );
+  try {
+    await other.call("events.subscribe", {});
+    ({ id: space } = await h.call("spaces.create", { name: own, source }));
+    // It takes no name: another task may go by it as its own.
+    const words = h.unique("claim words");
+    await show(words);
+    await show(words);
+    const { id: twin } = await h.call("spaces.create", { name: words });
+    await h.call("spaces.finish", { space: twin, keep: [] });
+    await show(shown);
+    assert.deepEqual(await heard(), Array(2).fill(["taskNamed", space, null]), "each change once, with the task alone: a listener reads the name off its record");
+    assert.deepEqual(await named(), [own, shown]);
+
+    assert.equal((await ask("spaces.list")).taskSpaces.find(task => task.id === space).name, own);
+    assert.equal((await ask("spaces.open", { space })).name, own);
+    assert.ok(JSON.stringify(await ask("page.snapshot", { space, page: "p1" })).includes(own));
+    await ask("spaces.setState", { space, text: "Sign in, then hand it back" });
+    await ask("spaces.handOff", { space, reason: "sign_in" });
+    // The hold's card and the badge the Agents Space's tasks share show the
+    // display name. ui.state has both, for whoever asks about any task there.
+    const user = await h.chrome(
+      `const N = ChromeUtils.importESModule("chrome://userscripts/content/zenius/ui/notices.sys.mjs");
+       const B = ChromeUtils.importESModule("chrome://userscripts/content/zenius/ui/badges.sys.mjs");
+       const rec = ctx.spaces.get(arg);
+       return { card: N.noticeText(ctx.service.pages.tabsOf(rec)[0], "zenius-control"), badge: B.spaceBadge(rec.uuid) };`,
+      space
+    );
+    for (const words of [user.card, user.badge.text, user.badge.label]) assert.ok(words.includes(shown), words);
+    const inOwnName = words => words.replaceAll(shown, own);
+    const mineToo = h.unique("claim asker");
+    ({ id: asker } = await ask("spaces.create", { name: mineToo }));
+    const badge = { ...user.badge, text: inOwnName(user.badge.text), label: inOwnName(user.badge.label), name: inOwnName(user.badge.name) };
+    for (const [id, name, card] of [[space, own, inOwnName(user.card)], [asker, mineToo, null]]) {
+      const state = await ask("ui.state", { space: id });
+      assert.deepEqual({ badge: state.badge, name: state.taskBadge.name, card: state.controlNotice }, { badge, name, card });
+    }
+    assert.equal((await ask("spaces.takeOver", { space })).name, own);
+    const clash = await ask("spaces.create", { name: own });
+    assert.deepEqual([clash.code, clash.data?.spaceId], ["ZEN_TASK_SPACE_NAME_IN_USE", space]);
+
+    const denied = await claimed({}, false);
+    assert.equal(denied.code, "ZEN_TASK_SPACE_CLAIM_DENIED");
+    assert.ok(denied.message.includes(own), denied.message);
+    assert.deepEqual(await heard(), [["claimAsked", space, shown]], "the user is asked by the name they know");
+    assert.equal((await claimed({ source }, true)).name, own);
+    assert.deepEqual(await named(), [own, shown], "its own chat's claim");
+    assert.equal((await claimed({ source: { agent: "script" } }, true)).name, own);
+    assert.deepEqual(await named(), [own, null], "another program's");
+    assert.deepEqual((await heard()).filter(e => e[0] === "claimAsked"), Array(2).fill(["claimAsked", space, shown]));
+
+    assert.ok(told.some(([event, p]) => event === "spaceCreated" && p.space === space), "the other program did hear of the task");
+    assert.doesNotMatch(JSON.stringify(told), /museum/);
+
+    const mine = await h.userSpace("claim mine");
+    assert.equal(await h.chrome(`const rec = ctx.spaces.get(arg); ctx.spaces.setDisplayName(rec, "Not yours"); return rec.displayName ?? null;`, mine), null);
+  } finally {
+    other.close();
+    await h.chrome(`ctx.service.__heardOff(); delete ctx.service.__heardOff; delete ctx.service.__heard; return true;`);
+    for (const id of [space, asker]) if (id !== null) await h.call("spaces.finish", { space: id, keep: [] }).catch(() => {});
+  }
+});

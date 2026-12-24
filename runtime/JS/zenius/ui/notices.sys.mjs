@@ -107,6 +107,8 @@ const CONTROLS = ".zenius-card-button, .zenius-card-toggle, .zenius-card-more";
  *   countdown's whole seconds left, and "{t}" its time left in minutes from
  *   a minute up ("10 min"), else in seconds. Without it the text shows as
  *   it is: a detail holding someone else's words stays inert
+ * @property {boolean} [named]  the detail is the task's name as the user
+ *   sees it, which no client may hear (noticeText's `name`)
  * @property {string} [site]  the site the user is on, after the detail and
  *   never cut (the hold cards: Zen's compact mode may hide the URL bar)
  * @property {number} [until]  epoch ms the countdown runs to
@@ -315,14 +317,18 @@ function returnFocus(tab, from) {
  *
  * @param {Element} tab
  * @param {string} value
+ * @param {string} [name]  for a client: the task's own name, which goes
+ *   where the card has the one the user sees (`named`)
  */
-export function noticeText(tab, value) {
+export function noticeText(tab, value, name) {
   const entry = shown.get(tab)?.get(value);
   if (!entry?.el.isConnected) {
     return null;
   }
-  const text = [entry.opts.title, detailText(entry.opts)].filter(Boolean).join(" · ");
-  return entry.opts.site ? `${text} on ${entry.opts.site}` : text;
+  const { opts } = entry;
+  const detail = opts.named && name !== undefined ? name : detailText(opts);
+  const text = [opts.title, detail].filter(Boolean).join(" · ");
+  return opts.site ? `${text} on ${opts.site}` : text;
 }
 
 /**

@@ -1,6 +1,7 @@
 // The restart rebuild (SPI "Restart"; the shared setup is in restart-lib.mjs):
 // a quit or a crash brings each task back from its tabs, unloaded, with the
-// accounts it noted, and its pages write none of the user's history after.
+// name its client gave it, the one the user sees it by if that's another, and
+// the accounts it noted, and its pages write none of the user's history after.
 // A window on the Agents Space at the quit loads its agent page at the
 // start, guarded before any call, and a closing tab it shows waits for the
 // user to leave it.
@@ -47,10 +48,11 @@ const allUnloadedBut = (tabs, loaded = []) => tabs.map(([label]) => [label, !loa
 
 test("a restart brings tasks back from their tabs, unloaded; a call loads a page as the agent's own load", async () => {
   const a = await task("restart a", ["/api/text?a1", "/api/text?a2"]);
-  // A tab the user opened in the task.
+  // A tab the user opened in the task, which its chat's name shows for.
   await h.chrome(
     `const rec = ctx.spaces.get(arg);
      ctx.pages.addUnmanaged(rec, ctx.pages.addTab(rec, win), "user");
+     ctx.spaces.setDisplayName(rec, "Its chat's name");
      return true;`,
     a.space
   );
@@ -93,9 +95,19 @@ test("a restart brings tasks back from their tabs, unloaded; a call loads a page
     idle.space
   );
   const before = await tabsOf(a.space);
+  /** Each task's own name and its display name, and the display names spaces.json has, a key it leaves out for a task without one. */
+  const names = () =>
+    h.chrome(
+      `const saved = new Map(ctx.spaces.serialize().records.map(r => [r.id, "displayName" in r ? r.displayName : "no key"]));
+       return arg.map(id => { const rec = ctx.spaces.peek(id); return [rec.name, rec.displayName, saved.get(id)]; });`,
+      [a.space, d.space]
+    );
+  const named = await names();
+  assert.deepEqual(named.map(([, shown, saved]) => [shown, saved]), [["Its chat's name", "Its chat's name"], [null, "no key"]]);
 
   await restart({ "browser.startup.page": 3, "zen.workspaces.continue-where-left-off": false });
 
+  assert.deepEqual(await names(), named, "each by its own name, and its display name");
   assert.deepEqual(await tabsOf(a.space), before);
   assert.deepEqual(await unloaded(a.space), allUnloadedBut(before), "nothing loads until an agent uses it");
   const t0 = Date.now();

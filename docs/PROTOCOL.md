@@ -116,7 +116,7 @@ Each frame is one JSON object followed by `\n`, over the Unix socket
 
 | Method | Params | Result |
 |---|---|---|
-| `spaces.list` | none | `{taskSpaces: [{id, name, createdBy, ownership, profileId, profileName, recentTabTitles, pages?, source?, agentWaiting?, accountsToRestore?}]}`; only spaces with ownership `agent` carry `pages` (below), and only those created or claimed with a source carry `source`. A task with accounts noted and not switched back carries `accountsToRestore` (`spaces.noteAccount`). `agentWaiting: true` while a `spaces.waitForControl` waits on the space (`spaceChanged` below). `recentTabTitles` is empty for a workspace of the user's that no agent claimed: its tabs' titles are the user's (I2). A sign-in result's title there is `""` (Errors, `ZEN_SIGN_IN_PAGE`). |
+| `spaces.list` | none | `{taskSpaces: [{id, name, createdBy, ownership, profileId, profileName, recentTabTitles, pages?, source?, agentWaiting?, accountsToRestore?}]}`; only spaces with ownership `agent` carry `pages` (below), and only those created or claimed with a source carry `source`. A task with accounts noted and not switched back carries `accountsToRestore` (`spaces.noteAccount`). `agentWaiting: true` while a `spaces.waitForControl` waits on the space (`spaceChanged` below). `recentTabTitles` is empty for a workspace of the user's that no agent claimed: its tabs' titles are the user's (I2). A sign-in result's title there is `""` (Errors, `ZEN_SIGN_IN_PAGE`). `name`, here and in every other result, error and event of this section's methods, is the task's own, which its client gave it: a client finds its task by it, or by `id`. The user may see the task by another name, its sidebar chat's (SPI, "Ownership"), which none of these methods returns or takes. |
 | `spaces.create` | `{name, profileId?, source?}` | `{id, name, ownership, profileId, pages}`, where `pages` is the live Pages as `[{label, tab, openedBy}]` (here `[{label: "p1", tab: "t…", openedBy: "agent"}]`), so the SDK has each `targetId` without a call; creates the task in the Agents Space (and the Space itself if needed) without switching any window and, as in Ego, starts it with managed page `p1` (`about:blank`). A name any task or user workspace already has fails with `ZEN_TASK_SPACE_NAME_IN_USE` (`data.spaceId`). `source` says who drives the task, for the sidebar's directory: `{terminal?, agent?, folder?, sidebar?}`, for example `{terminal: "t5x", agent: "Claude Code", folder: "zenius-eval"}`. Each of the first three is kept only when, trimmed, it's 1 to 80 characters of ASCII letters, digits, spaces and `- _ . / : @ #`. `sidebar`, the agent sidebar's conversation id, is kept only exactly as given: 1 to 64 ASCII letters, digits and `-`. Anything else is left out, and the task starts anyway. |
 | `spaces.open` | `{space}` | `{id, name, ownership}`; fails unless the agent controls the space |
 | `spaces.claim` | `{space, name?, client?, timeout?, source?}` | `{id, name, ownership: "agent", userPage, pages}` (`pages` as in `spaces.create`). A user Space or an ended task needs the user's Allow in the browser first: the call waits for it, up to `timeout` ms (Ego's 600000), and fails with `ZEN_TASK_SPACE_CLAIM_DENIED` on Deny or no answer. `client` is the name the client gives itself, which the prompt quotes after zenius's own words. A task handed to the user follows `spaces.takeOver`'s rules: the 10 s one and the secret step's. Tabs that aren't pages stay unmanaged until adopted; `finish()` ended the old labels, a Stop by the user didn't. `name` renames the space. |
@@ -1193,7 +1193,7 @@ events go to what's behind it, as a user's click would.
 | Method | Params | Result |
 |---|---|---|
 | `ui.cursor` | `{space, page, x, y, label?, kind?}` | `{ok, visible, animated}` |
-| `ui.state` | `{space}` | `{space, ownership, paused, pausedByUser, reason, badge, prompt, controlNotice, controlNote, controlMore, controlAfter, controlButtons}`: what the user sees of the Space, for tests and tools (`controlNote` is the hold card's small text as shown closed, its line after Resume agent included, `controlMore` what waits behind its '?', `controlAfter` that line alone) |
+| `ui.state` | `{space}` | `{space, ownership, paused, pausedByUser, reason, badge, prompt, controlNotice, controlNote, controlMore, controlAfter, controlButtons}`: what the user sees of the Space, for tests and tools (`controlNote` is the hold card's small text as shown closed, its line after Resume agent included, `controlMore` what waits behind its '?', `controlAfter` that line alone). Each task in it goes by its own name, as in `spaces.list`, not by the one its sidebar chat shows; `badge` names every task that waits for the user |
 | `ui.sidebarStatus` | `{}` | `{loaded, windows, open, failed, perWindow, config, configPath, builtin?, error?}`: zenius's agent sidebar, for doctor |
 
 `ui.cursor` moves the page's agent cursor to `x`, `y` (viewport CSS px of the
@@ -1361,6 +1361,9 @@ updatedAt, endsAt, endedAt?}`, with times in ms since the epoch.
     - `off`: the user turned remote tasks off.
   - `failed`: final. The turn ended with an error, given as
     `error: {code, message}`.
+- `title`: the user's Rename of the task, else the name of its first zenius
+  task, if its first round started one, else its first message, on one line
+  of at most 80 characters. A later round's zenius task doesn't change it.
 - `turn`: how many turns have finished, counting from 0.
 - `answer`: the agent's text at the end of the latest finished turn, at
   most 32 KB. Beyond that it's cut, with `answerTruncated: true`. Only the
@@ -1734,7 +1737,9 @@ step}}` comes as each step begins and as it ends, with the same `step.id`.
   user's place, isn't there. No URL has its query or fragment, and a local
   file's is its name alone: a question's `page`, and the pages of the chat
   that a task's first question carries from Continue in Work (`carried`).
-- `title` is the task's name. `state` is its state in the directory,
+- `title` is the task's name as the sidebar shows it: the user's Rename,
+  else the one round one settled, whatever its later zenius tasks are
+  called. `state` is its state in the directory,
   `{state, text, why?, since}`. `busy` says whether a turn runs, `queued`
   how many messages wait for its end, `spaces` lists the zenius tasks it
   drives, and `archived` says whether the user archived it (read-only in
@@ -1985,7 +1990,9 @@ or Unpin, and Archive or Unarchive, for a Work task `hub.list` lists, by
 - `hub.rename`: `name` is a string of at most 8192 bytes, taken as the
   Rename box takes it: one line, cut at 80 characters. A blank one gives
   the task its own name back, and one left as the task shows it renames
-  nothing, as the box's Enter. `title` is the name the task shows now.
+  nothing, as the box's Enter. `title` is the name the task shows now. A
+  Rename only shows, in Zen and here: the zenius tasks keep the names their
+  agent gave them (`spaces.list`).
 - `hub.pin`: `pinned` true pins the task (Pinned, at the top of All tasks,
   newest pin first); false unpins it. Already so: nothing changes. Pinned
   holds 20 tasks at most: `ZEN_HUB_LIMIT`, with `data.limit: "pins"` and

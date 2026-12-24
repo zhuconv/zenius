@@ -210,11 +210,10 @@ const W = {
 const watchCall = (code, arg) => h.chrome(`${WATCHING}\n${code}`, arg);
 const needTask = () => assert.ok(uid, "no live task: the card test didn't start one");
 
-// A 200-character name, so the strip and the chip have to cut it themselves.
-// Both take the name of zenius's record of the task (not the chat's title),
-// so the looks rename the record through zenius's own spaces.rename, and
-// rename it back.
-const LONG = "Compare the price of the blue kettle in every shop, with delivery, pickup, warranty and this week's loyalty discounts, then ".repeat(2).slice(0, 196) + " END";
+// A name of 80 characters, the most a Rename keeps, so the strip and the chip
+// have to cut it themselves. Both name a chat's task by the chat, so the looks
+// rename the chat, as the user does, and then give it its own name back.
+const LONG = "Compare the price of the blue kettle in every shop, with delivery and pickup END";
 const LAYOUTS = ["collapsed", "compact"];
 
 /** Watches the task in Zen's Light and then Dark, with the task named LONG:
@@ -225,11 +224,10 @@ async function hintLooks(prefix) {
   const looks = {};
   for (const theme of ["light", "dark"]) {
     looks[theme] = await inTheme(h, theme, () => watchCall(`
-      const g = T.glue(), conv = W.conv(arg.uid), spaces = g.AgentService.zenius().spaces;
-      const rec = W.rec(arg.uid), name = rec.name;
+      const g = T.glue(), conv = W.conv(arg.uid);
       const look = {};
       try {
-        await spaces.rename(rec, arg.name);
+        g.AgentService.renameTask(conv, arg.name);
         await W.layout("expanded");
         look.shown = await g.watch(arg.uid);
         look.held = g.AgentService.isHeld(conv) || null;
@@ -245,7 +243,7 @@ async function hintLooks(prefix) {
         look.stillWatching = g.watching === arg.uid;
         return look;
       } finally {
-        await spaces.rename(rec, name);
+        g.AgentService.renameTask(conv, "");
         await W.restoreLayout();
         await g.stopWatching({ back: true });
         await T.sleep(300);
@@ -534,7 +532,7 @@ test("A click on one of the task's tabs in the directory watches it, and ⌃Tab 
   assert.ok(r.back.onUserTab, `⌃Tab didn't return to the user's tab: ${all}`);
 });
 
-test("With a 200-character name, in Light and Dark, the strip cuts the name, never its key; with the sidebar collapsed or in compact mode, the chip says the same, at most 280 px or 40% of the page, and every click goes through it", { skip }, async () => {
+test("With an 80-character name, in Light and Dark, the strip cuts the name, never its key; with the sidebar collapsed or in compact mode, the chip says the same, at most 280 px or 40% of the page, and every click goes through it", { skip }, async () => {
   needTask();
   const looks = await hintLooks("hint-watching");
   for (const [theme, look] of Object.entries(looks)) {
@@ -575,7 +573,7 @@ test("Take over hands the page to the user, and watches it", { skip }, async () 
   assert.ok(r.back.onUserTab, `the way back after Take over: ${all}`);
 });
 
-test("After Take over, the hint with a 200-character name is the same, in Light and Dark", { skip }, async () => {
+test("After Take over, the hint with an 80-character name is the same, in Light and Dark", { skip }, async () => {
   needTask();
   const looks = await hintLooks("hint-takeover");
   for (const [theme, look] of Object.entries(looks)) {

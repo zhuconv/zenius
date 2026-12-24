@@ -922,6 +922,89 @@ test("hub.rename is the Rename box's Enter for a task hub.list lists: the name m
   }
 });
 
+test("a chat of several rounds has one name on the phone, the one round one settled: when its second round starts a zenius task of its own, hub.list's row, hub.chat by the chat's uid and by that task's space, every state event and every row a watched list hears have it, and none has the task's own name; with a Rename they all have the user's, a third round's task included, and an emptied one gives round one's name back", async () => {
+  const c = await hub();
+  const names = { one: `Tokyo trains ${run}`, two: `Kyoto rooms ${run}`, three: `Osaka maps ${run}`, mine: `Japan in March ${run}` };
+  let uid = null;
+  const spaces = [];
+  /** The user's next message from the phone, which starts the zenius task `name`: its space, once the turn is over. */
+  const round = async name => {
+    const mark = c.frames.length;
+    assert.deepEqual(await c.call("hub.reply", { taskId: uid, text: `OPENSTAY:${name}` }), { taskId: uid, queued: false });
+    const space = await chrome(
+      `
+      const conv = A.tasks.get(arg.uid);
+      return await S.until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant" && A.zenRecord(conv)?.name === arg.name && A.zenRecord(conv).id, 60000);
+    `,
+      { uid, name }
+    );
+    assert.ok(!spaces.includes(space), "a zenius task of its own");
+    spaces.push(space);
+    // The turn's last events, with that task among the chat's.
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && !f.params.busy && f.params.spaces.includes(space), 10000);
+    await c.next((f, i) => i >= mark && f.event === "hub.list" && f.params.row?.id === uid && !f.params.row.busy && f.params.row.spaces.includes(space), 10000);
+    return space;
+  };
+  /** The chat's name in each answer that has it: the list's row, and the chat by its uid and by its task's space. */
+  const answers = async space => {
+    const row = (await c.call("hub.list", {})).conversations.find(r => r.id === uid);
+    const chat = await c.call("hub.chat", { taskId: uid });
+    const bySpace = await c.call("hub.chat", { space });
+    assert.equal(bySpace.taskId, uid);
+    for (const one of [row, chat, bySpace]) assert.ok(one.spaces.includes(space), JSON.stringify(one.spaces));
+    return { row: row.title, chat: chat.title, bySpace: bySpace.title };
+  };
+  /** Every name the events from frame `from` on gave the chat. */
+  const heard = from => {
+    const rows = c.frames.slice(from).filter(f => f.event === "hub.list" && f.params.row?.id === uid);
+    const states = c.frames.slice(from).filter(f => f.event === "hub.chat" && f.params.change === "state");
+    return { rows: [...new Set(rows.map(f => f.params.row.title))], states: [...new Set(states.map(f => f.params.title))] };
+  };
+  const rename = async (name, shown) => {
+    const mark = c.frames.length;
+    assert.deepEqual(await c.call("hub.rename", { taskId: uid, name }), { taskId: uid, title: shown });
+    await c.next((f, i) => i >= mark && f.event === "hub.chat" && f.params.change === "state" && f.params.title === shown, 10000);
+    await c.next((f, i) => i >= mark && f.event === "hub.list" && f.params.row?.id === uid && f.params.row.title === shown, 10000);
+  };
+  const all = name => ({ row: name, chat: name, bySpace: name });
+  try {
+    // Round one: its zenius task ends with no tab kept.
+    uid = await chrome(
+      `
+      await S.openPanel();
+      const conv = await newChat("ROUND:" + arg);
+      await answered(conv, "Here's what I found");
+      return conv.uid;
+    `,
+      names.one
+    );
+    assert.equal((await c.call("hub.chat", { taskId: uid, watch: true })).title, names.one);
+    await c.call("hub.list", { watch: true });
+    let from = c.frames.length;
+    const second = await round(names.two);
+    assert.deepEqual(await answers(second), all(names.one));
+    assert.deepEqual(heard(from), { rows: [names.one], states: [names.one] }, "nothing the phone heard named the chat after its later task");
+
+    await rename(names.mine, names.mine);
+    assert.deepEqual(await answers(second), all(names.mine));
+    // The third round's own task, after a finish that kept no tab.
+    from = c.frames.length;
+    assert.deepEqual(await c.call("hub.reply", { taskId: uid, text: `ROUND:${names.two}` }), { taskId: uid, queued: false });
+    assert.equal(await chrome(`const conv = A.tasks.get(arg); await answered(conv, "Here's what I found"); return !A.zenRecord(conv);`, uid), true, "the second round's task is over");
+    const third = await round(names.three);
+    assert.deepEqual(await answers(third), all(names.mine));
+    assert.deepEqual(heard(from), { rows: [names.mine], states: [names.mine] });
+
+    await rename("", names.one);
+    assert.deepEqual(await answers(third), all(names.one));
+    // All the while the task itself has its agent's name, by which a script finds it.
+    assert.equal((await h.call("spaces.list")).taskSpaces.find(task => task.id === third)?.name, names.three);
+  } finally {
+    c.close();
+    await cleanup([uid], spaces);
+  }
+});
+
 test("hub.pin is All tasks' Pin and Unpin: hub.list's Work row and hub.chat, its result and its state event, have pinned and pinnedAt, and a watched list hears the row; already so, nothing changes; Pinned holds 20 tasks (ZEN_HUB_LIMIT, pins); an archived task can't be pinned (archived)", async () => {
   const c = await hub();
   let uids = [];

@@ -86,7 +86,8 @@ export function clientLabel(text) {
  * @property {number} id
  * @property {"workspace"|"task"} kind
  * @property {string} uuid           the Zen workspace its tabs live in; the Agents Space for a task
- * @property {string} name
+ * @property {string} name           a task's is the one its client gave it, by which scripts find it; no two live records share one
+ * @property {string|null} [displayName]  the name the user sees for a task instead of its own (setDisplayName), saved; no client's answer or event carries it
  * @property {"agent"|"user"} createdBy
  * @property {"agent"|"agentDelegatedToUser"|"user"} ownership
  * @property {string|null} reason    why the user is in control (agentDelegatedToUser only)
@@ -105,6 +106,18 @@ export function clientLabel(text) {
  * @property {boolean} [focusEmulation]     the agent turned focus emulation on (spaces.emulateFocus); off again with the agent's control
  * @property {boolean} [focusEmulationOff]  a hold turned focus emulation off: the hand back says so once (takeHandBackNotes)
  */
+
+/**
+ * The name the user sees for a record: the one the agent sidebar's chat gave
+ * it (setDisplayName), else its own. For what the user reads alone, never
+ * for a client's answer, error or event, which name a task as its client did.
+ *
+ * @param {SpaceRecord|null|undefined} rec
+ * @returns {string}
+ */
+export function displayNameOf(rec) {
+  return rec?.displayName || rec?.name || "";
+}
 
 export function newLedger() {
   return { nextLabel: 1, usedLabels: [], releasedLabels: [], unmanaged: {}, retained: [] };
@@ -461,6 +474,7 @@ export class Spaces {
         kind: rec.kind,
         uuid: rec.uuid,
         name: rec.name,
+        ...(rec.displayName ? { displayName: rec.displayName } : {}),
         createdBy: rec.createdBy,
         ownership: rec.ownership,
         reason: rec.reason,
@@ -541,6 +555,7 @@ export class Spaces {
       kind,
       uuid,
       name: String(saved.name ?? ""),
+      displayName: kind === "task" && typeof saved.displayName === "string" && saved.displayName ? saved.displayName : null,
       createdBy: saved.createdBy === "agent" ? "agent" : "user",
       ownership,
       reason: ownership === "agentDelegatedToUser" ? (saved.reason ?? "manual_takeover") : null,
@@ -692,6 +707,7 @@ export class Spaces {
       kind: "task",
       uuid,
       name,
+      displayName: null,
       createdBy: "agent",
       ownership: "agent",
       reason: null,
@@ -1036,9 +1052,43 @@ export class Spaces {
     this.#emitFeed(rec);
   }
 
-  /** A claimed Space's source (spaces.claim): the caller's, kept field by field. The ownership change after it tells the feed. */
+  /**
+   * The name the user sees for a task, instead of its own (displayNameOf):
+   * its chat's in the agent sidebar, for each task the chat's agent starts,
+   * which is the user's Rename or the name round one settled
+   * (AgentService.nameZen). Null gives it its own back.
+   *
+   * It only shows. The task's own name stays the one its client gave it: a
+   * script finds its task by it, and create() refuses a second. A display
+   * name is looked up nowhere, so another task may have the same one, or go
+   * by it as its own. And since it can be the user's own question, no
+   * client hears it: in-process listeners alone do ("taskNamed" {space}).
+   *
+   * @param {SpaceRecord} rec
+   * @param {string|null} [name]
+   */
+  setDisplayName(rec, name = null) {
+    const next = name || null;
+    if (rec.kind !== "task" || (rec.displayName ?? null) === next) {
+      return;
+    }
+    rec.displayName = next;
+    this.#persist();
+    this.onLocalEvent?.("taskNamed", { space: rec.id });
+  }
+
+  /**
+   * A claimed Space's source (spaces.claim): the caller's, kept field by
+   * field. The ownership change after it tells the feed. A task that was
+   * another chat's, or a chat's and now isn't, goes by its own name again:
+   * the sidebar puts a chat's back on one it still follows.
+   */
   setSource(rec, raw) {
-    rec.source = cleanSource(raw);
+    const source = cleanSource(raw);
+    if (source?.sidebar !== rec.source?.sidebar) {
+      rec.displayName = null;
+    }
+    rec.source = source;
     this.#persist();
   }
 
@@ -1676,7 +1726,7 @@ export class Spaces {
 
   /** Claims waiting for the user's answer, oldest first, for a window that opens meanwhile (the UI). */
   pendingClaims() {
-    return [...this.#asks.values()].map(({ id, space, name, client, until }) => ({ id, space, name, client, until }));
+    return [...this.#asks.values()].map(({ id, space, shown, client, until }) => ({ id, space, name: shown, client, until }));
   }
 
   /**
@@ -1716,7 +1766,10 @@ export class Spaces {
       ask = {
         id: `claim-${rec.id}-${++this.#askCount}`,
         space: rec.id,
+        // The refusal the client reads has the task's own name (claimError),
+        // the prompt the one the user knows.
         name: rec.name,
+        shown: displayNameOf(rec),
         client: clientLabel(client),
         until: Date.now() + timeout,
         waiters: new Set(),
@@ -1724,8 +1777,8 @@ export class Spaces {
       };
       this.#asks.set(rec.id, ask);
       ask.timer = lazy.setTimeout(() => this.#settleClaim(ask, "timeout"), timeout);
-      const { id, space, name, client: label, until } = ask;
-      this.onLocalEvent?.("claimAsked", { id, space, name, client: label, until });
+      const { id, space, shown, client: label, until } = ask;
+      this.onLocalEvent?.("claimAsked", { id, space, name: shown, client: label, until });
     }
     return new Promise((resolve, reject) => {
       const waiter = { resolve, reject, conn, onClose: null };

@@ -1,6 +1,7 @@
 // zenius's agent sidebar (docs/agent-sidebar.md), headless: the tasks' names
-// and the list. Renaming a task, the user's name for it winning, and a name
-// another live task has; Remove and Archive, and where an archived task goes;
+// and the list. Renaming a task, the user's name for it winning, and what a
+// Rename means to scripts; a chat's rounds, which are one task to the user by
+// one name; Remove and Archive, and where an archived task goes;
 // Pin and Pinned; and All tasks' right-click menu, on a program's task too,
 // but none in the self-check's window. The shared setup is in
 // sidebar-lib.mjs.
@@ -8,8 +9,9 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { connect } from "../../scripts/lib/rpc.mjs";
 import { iso } from "./lib.mjs";
-import { chrome, CLI, config, dir, EXTERNAL, h, IME, PREF, ROW_MENU, run, startSidebar, stopSidebar, useMock } from "./sidebar-lib.mjs";
+import { agentsFrom, chrome, CLI, config, dir, EXTERNAL, h, IME, otherScript, ownMock, PREF, ROW_MENU, run, startSidebar, stopSidebar, useAdapterMock, useMock } from "./sidebar-lib.mjs";
 
 before(async () => {
   await startSidebar({ holdArticle: () => holdArticle });
@@ -46,7 +48,7 @@ const RENAME = `
   };
 `;
 
-test("renaming a task: More's Rename task, or a double-click on the header's name, makes the name a field; Enter or a click outside keeps it, Esc leaves it as it was, and an empty one goes back to the task's own title; the name shows at once in the header, the directory and its search, and on the task's zenius task: its tabs' tags and Watch's hint; it's saved with the task", async () => {
+test("renaming a task: More's Rename task, or a double-click on the header's name, makes the name a field; Enter or a click outside keeps it, Esc leaves it as it was, and an empty one goes back to the task's own title; the name shows at once in the header, the directory and its search, and where zenius names the task, its tabs' tags and Watch's hint, while the zenius task keeps the name its agent gave it; it's saved with the task", async () => {
   await useMock();
   const name = `Pick a flight ${run}`;
   const out = await chrome(
@@ -80,7 +82,7 @@ test("renaming a task: More's Rename task, or a double-click on the header's nam
       };
       f.value = "  Trip to   Kyoto ";
       key("Enter");
-      await S.until(() => rec.name === "Trip to Kyoto" && tag() === "Trip to Kyoto", 5000);
+      await S.until(() => tag() === "Trip to Kyoto", 5000);
       res.renamed = { ...shown(), focus: doc.activeElement === $("input") };
       // The directory, and its search.
       g.toggleDirectory();
@@ -114,7 +116,7 @@ test("renaming a task: More's Rename task, or a double-click on the header's nam
       dblclick();
       field().value = "";
       $("input").focus();
-      await S.until(() => rec.name === arg.name && hint()?.includes(arg.name), 5000);
+      await S.until(() => tag() === arg.name && hint()?.includes(arg.name), 5000);
       res.emptied = { ...shown(), hint: hint() };
       await g.stopWatching();
       // Saved with the task, and back with it.
@@ -145,19 +147,20 @@ test("renaming a task: More's Rename task, or a double-click on the header's nam
   assert.deepEqual(out.menu, ["new-task", "rename-task", "archive-task", "close"], "More has Rename");
   assert.deepEqual(out.field, { value: name, focused: true, selected: true, label: "Task name", placeholder: name, menu: true }, "the name, selected, in a field where it was; its placeholder is the task's own title");
   const KYOTO = "Trip to Kyoto";
-  assert.deepEqual(out.renamed, { header: KYOTO, field: false, user: KYOTO, own: name, zen: KYOTO, tag: KYOTO, focus: true }, "Enter keeps it, in one line, and the zenius task and its tabs' tags take it");
+  assert.deepEqual(out.renamed, { header: KYOTO, field: false, user: KYOTO, own: name, zen: name, tag: KYOTO, focus: true }, "Enter keeps it, in one line, and the zenius task's tabs' tags show it; the task keeps its agent's name for it");
   assert.deepEqual(out.directory, { name: KYOTO, tip: KYOTO, found: true }, "the directory's row, its tooltip and its search");
   assert.deepEqual(out.dblclick, { field: true, value: KYOTO });
-  assert.deepEqual(out.escaped, { header: KYOTO, field: false, user: KYOTO, own: name, zen: KYOTO, tag: KYOTO }, "Esc leaves it as it was");
+  assert.deepEqual(out.escaped, { header: KYOTO, field: false, user: KYOTO, own: name, zen: name, tag: KYOTO }, "Esc leaves it as it was");
   assert.equal(out.watched, iso(KYOTO), "Watch's hint names the task by its new name");
   assert.deepEqual(out.emptied, { header: name, field: false, user: null, own: name, zen: name, tag: name, hint: iso(name) }, "an empty name, kept by a click outside, goes back to the task's own title, there too");
   assert.deepEqual(out.saved, { user: KYOTO, own: name }, "saved with the task");
   assert.deepEqual(out.restored, { header: KYOTO, user: KYOTO, own: name }, "and back with it");
 });
 
-test("the user's name for a task wins: its first question, the agent's name for the zenius task its open starts, and a name the agent gives that task later (as a claim does) leave it, and the zenius task takes the user's; a task a script or a terminal agent drives, and a Chat chat, have no Rename", async () => {
+test("the user's name for a task wins: its first question, the agent's name for the zenius task its open starts, and a name the agent gives that task later (as a claim does) leave it, and zenius shows the user's for the task, which keeps its agent's; a task a script or a terminal agent drives, and a Chat chat, have no Rename", async () => {
   await useMock();
   const name = `Book a table ${run}`;
+  const later = `The agent's new name ${run}`;
   const ext = `sidebar rename external ${run}`;
   const { id } = await h.createSpace({ name: ext, source: { terminal: "laptop/t5x", agent: "Claude Code" } });
   try {
@@ -180,12 +183,17 @@ test("the user's name for a task wins: its first question, the agent's name for 
         await A.send(conv, { question: "OPENSTAY:" + arg.name });
         await S.until(() => A.zenRecord(conv), 30000);
         rec = A.zenRecord(conv);
-        await S.until(() => rec.name === "My errand", 5000);
-        res.asked = { header: header(), user: conv.userTitle ?? null, own: conv.title, zen: rec.name, listed: A.tasks.has(conv.uid) };
+        const tag = () => A.zenius().pages.tabsOf(rec)[0]?.querySelector(".tab-content")?.getAttribute("zenius-task-name") ?? null;
+        await S.until(() => tag() === "My errand", 5000);
+        res.asked = { header: header(), user: conv.userTitle ?? null, own: conv.title, zen: rec.name, tag: tag(), listed: A.tasks.has(conv.uid) };
         // A later name from the agent, as spaces.claim gives one.
-        await A.zenius().spaces.rename(rec, "The agent's new name");
-        await S.until(() => rec.name === "My errand", 5000);
-        res.claimed = { header: header(), zen: rec.name };
+        await A.zenius().spaces.rename(rec, arg.later);
+        await S.sleep(200);
+        res.claimed = { header: header(), zen: rec.name, tag: tag() };
+        // The user's next Rename: that name is no old Rename to give back.
+        A.renameTask(conv, "My other errand");
+        await S.until(() => header() === "My other errand" && tag() === "My other errand", 5000);
+        res.again = { header: header(), zen: rec.name, tag: tag() };
         // A task a script or a terminal agent drives.
         A.syncExternalSoon();
         await S.until(() => A.taskByUid("ext-" + arg.id), 10000);
@@ -215,12 +223,13 @@ test("the user's name for a task wins: its first question, the agent's name for 
         g.setMode("chat");
       }
     `,
-      { name, id, ext }
+      { name, id, ext, later }
     );
     assert.deepEqual(out.menu, ["new-task", "rename-task", "close"], "a new task can be named before its first question");
     assert.deepEqual(out.named, { header: "My errand", user: "My errand" });
-    assert.deepEqual(out.asked, { header: "My errand", user: "My errand", own: name, zen: "My errand", listed: true }, "the first question and the agent's name for its zenius task leave the user's name, which the zenius task takes");
-    assert.deepEqual(out.claimed, { header: "My errand", zen: "My errand" }, "a later name from the agent gives way to the user's");
+    assert.deepEqual(out.asked, { header: "My errand", user: "My errand", own: name, zen: name, tag: "My errand", listed: true }, "the first question and the agent's name for its zenius task leave the user's name, which zenius shows for the task");
+    assert.deepEqual(out.claimed, { header: "My errand", zen: later, tag: "My errand" }, "a later name from the agent is its zenius task's, and shows nowhere");
+    assert.deepEqual(out.again, { header: "My other errand", zen: later, tag: "My other errand" }, "nor does the user's next Rename take it away");
     assert.deepEqual(out.external, { menu: ["new-task", "close"], field: false, header: ext, user: null }, "a task another program drives has no Rename");
     assert.deepEqual(out.chat, { menu: ["new-chat", "close"], field: false }, "nor has a Chat chat");
   } finally {
@@ -228,68 +237,610 @@ test("the user's name for a task wins: its first question, the agent's name for 
   }
 });
 
-test("a name another live task has already: the sidebar shows it as the user typed it, and the zenius task takes it with a number, as a new task's name gets one ('<name> 2'), so a script's taskSpace(name) still finds the script's own task; the number stays when the agent names the task again, and an empty name gives the zenius task the agent's name back, numbered too while another live task has it", async () => {
-  await useMock();
-  const name = `Plan a route ${run}`;
-  const taken = `sidebar script task ${run}`;
-  const { id } = await h.createSpace({ name: taken, source: { agent: "script", folder: "zenius-eval" } });
+// A chat's rounds: a finish ends a round, and a later round's open starts a
+// zenius task of its own. The user has one task all along, by one name.
+const ROUNDS = `
+  ${RENAME}
+  const M = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
+  const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
+  const spaces = A.zenius().spaces;
+  const UI = A.zeniusUI();
+  const strip = win.document.getElementById("zenius-agents-strip");
+  const tagOf = rec => A.zenius().pages.tabsOf(rec)[0]?.querySelector(".tab-content")?.getAttribute("zenius-task-name") ?? null;
+  const N = ChromeUtils.importESModule("chrome://userscripts/content/zenius/ui/notices.sys.mjs");
+  const B = ChromeUtils.importESModule("chrome://userscripts/content/zenius/ui/badges.sys.mjs");
+  /** The hold card in the task's page and the Agents Space's badge, as the user reads them: ui.state has each task's own name in both. */
+  const pillOf = rec => N.noticeText(A.zenius().pages.tabsOf(rec)[0], "zenius-control");
+  const badgeOf = rec => B.spaceBadge(rec.uuid);
+  /** The name of the task's row in zenius's own tasks panel. */
+  const panelRow = rec => UI.tasks().find(row => row.id === rec.id)?.name ?? null;
+  /** The name of the chat's row in All tasks. */
+  const listed = async conv => {
+    if (!g.directoryOpen) g.toggleDirectory();
+    await S.until(() => g.directoryOpen && V.row(conv.uid), 5000);
+    const name = V.row(conv.uid).querySelector(".asb-dir-rt b")?.textContent ?? null;
+    g.closeDirectory();
+    return name;
+  };
+  /** The tasks All tasks lists: the chats', and other programs' ("ext-<id>"). */
+  const inAllTasks = () => A.directoryList().map(task => task.uid);
+  /** What Watch's hint says of the task, from a watch that ends again. */
+  const watched = async conv => {
+    await g.watch(conv);
+    const name = await S.until(() => strip.querySelector(".zenius-strip-name")?.textContent, 5000);
+    await g.stopWatching();
+    return name;
+  };
+  /** The turn is over, and the panel has drawn it. */
+  const settled = conv => S.until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant" && header() === M.taskName(conv), 60000);
+  /** A Work chat with its first question, once round one is over. */
+  const start = async text => {
+    const conv = A.tasks.get(await startWorkChat(win, { text, source: "new" }));
+    await settled(conv);
+    return conv;
+  };
+  /** The user's next message in the chat, once its turn is over. */
+  const reply = async (conv, text) => {
+    const asked = () => conv.messages.filter(m => m.role === "user").length;
+    const n = asked();
+    g.showTask(conv);
+    await S.until(() => g.currentTask === conv && V.pdoc(), 5000);
+    V.send(text);
+    await S.until(() => asked() > n, 5000);
+    await settled(conv);
+  };
+  /**
+   * Every name zenius shows for the chat's zenius tasks from now on, as each
+   * of its events has reached every listener: what a paint could show. The
+   * UI hears of a new task before the sidebar names it, in the same step.
+   */
+  const shownNames = conv => {
+    const names = new Set();
+    const off = A.zenius().addEventListener((event, params) => {
+      const rec = typeof params?.space === "number" ? spaces.peek(params.space) : null;
+      if (rec?.source?.sidebar === conv.uid) {
+        win.queueMicrotask(() => [panelRow(rec), tagOf(rec)].forEach(name => name && names.add(name)));
+      }
+    });
+    return { names, off };
+  };
+  /** The chat goes, with every zenius task it started. */
+  const dropChat = conv => {
+    if (!conv) return;
+    for (const rec of spaces.records()) {
+      if (rec.id === conv.zen?.id || rec.source?.sidebar === conv.uid) endTask(rec);
+    }
+    if (A.tasks.has(conv.uid)) A.removeTask(conv);
+  };
+  const cleanUp = async (...convs) => {
+    g.closeDirectory();
+    await g.stopWatching().catch(() => {});
+    for (const conv of convs) dropChat(conv);
+    g.setMode("chat");
+  };
+`;
+/** What one of the SDK's calls that find a task reaches by this name in another program's script: the task's id, else the error's code, with the id it names. */
+const reach = (how, name) => otherScript(`try { return (await ${how}(arg)).id; } catch (e) { return e.code + (e.data?.spaceId ? " " + e.data.spaceId : ""); }`, name);
+/** End these tasks, leaving nothing of them. */
+const finishAll = ids => Promise.all(ids.map(space => h.call("spaces.finish", { space, keep: [] }).catch(() => {})));
+
+test("a Rename only shows, and scripts go by the name the agent gave its task: taskSpace, takeOverTaskSpace and claimTaskSpace reach it by that name, whatever the Rename, a second one or none, and a new task can't take it; a Rename with the words of another live task, of another chat or of one of the user's Spaces shows as typed, with no number, and is looked up nowhere: each script still finds its own", async () => {
+  await useAdapterMock();
+  const names = {
+    own: `Plan a route ${run}`,
+    mine: `My errand ${run}`,
+    script: `sidebar script task ${run}`,
+    chat: `Ferry times ${run}`,
+    chatTask: `Ferry timetable ${run}`,
+    space: `Sidebar rename space ${run}`,
+  };
+  const { id: script } = await h.createSpace({ name: names.script, source: { agent: "script", folder: "zenius-eval" } });
+  const space = await h.userSpace(names.space);
+  const made = [];
+  const uids = [];
+  const inChats = (code, arg) => chrome(`${ROUNDS} const [conv, other] = arg.uids.map(uid => A.tasks.get(uid)); const rec = A.zenRecord(conv); ${code}`, { ...arg, uids });
   try {
-    const out = await chrome(
+    const chats = await chrome(
       `
       await S.openPanel();
-      ${RENAME}
-      const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
-      const uid = await startWorkChat(win, { text: "OPENSTAY:" + arg.name, source: "new" });
-      const conv = A.tasks.get(uid);
-      let rec = null;
+      ${ROUNDS}
+      const conv = await start("OPENSTAY:" + arg.own);
+      // Another chat, whose second round's task shows the chat's name.
+      const other = await start("ROUND:" + arg.chat);
+      await reply(other, "OPENSTAY:" + arg.chatTask);
+      return { uids: [conv.uid, other.uid], task: conv.zen.id, otherTask: other.zen.id };
+    `,
+      names
+    );
+    uids.push(...chats.uids);
+    const rename = name =>
+      inChats(
+        `
+        A.renameTask(conv, arg.name);
+        g.showTask(conv);
+        const shown = arg.name || arg.own;
+        await S.until(() => tagOf(rec) === shown && header() === shown, 5000);
+        return { header: header(), row: await listed(conv), panel: panelRow(rec), tag: tagOf(rec), task: rec.name };
+      `,
+        { name, own: names.own }
+      );
+    const all = name => ({ header: name, row: name, panel: name, tag: name, task: names.own });
+    /** reach, with each task taskSpace starts kept for the end. */
+    const lookUp = async (how, name) => {
+      const found = await reach(how, name);
+      if (typeof found === "number" && ![script, space, chats.task, chats.otherTask].includes(found)) made.push(found);
+      return found;
+    };
+
+    assert.deepEqual(await rename(names.mine), all(names.mine), "the Rename shows everywhere, and the zenius task keeps its agent's name");
+    assert.equal(await lookUp("taskSpace", names.own), chats.task, "the agent's name still reaches the task");
+    assert.equal(await lookUp("takeOverTaskSpace", names.mine), "ZEN_TASK_SPACE_NOT_FOUND", "the Rename reaches nothing");
+    assert.equal(await lookUp("claimTaskSpace", names.mine), "ZEN_TASK_SPACE_NOT_FOUND");
+    const fresh = await lookUp("taskSpace", names.mine);
+    assert.ok(made.includes(fresh), `taskSpace(the Rename) starts a task of the script's own, as any new name does: ${fresh}`);
+
+    // A second Rename, with the words of a script's task.
+    assert.deepEqual(await rename(names.script), all(names.script), "as typed, with no number, though another live task has the name");
+    assert.equal(await lookUp("taskSpace", names.script), script, "the script's task keeps its name to itself");
+    assert.equal(await lookUp("taskSpace", names.own), chats.task);
+    // So a script goes on in the renamed task by its id, or by its agent's
+    // name for it: each call gives it that very task, and starts none.
+    const resumed = await otherScript(
+      `const live = async () => (await listTaskSpaces()).map(task => task.id).sort((a, b) => a - b);
+       const before = await live();
+       const found = [];
+       for (const nameOrId of arg) found.push({ id: (await taskSpace(nameOrId)).id, live: await live() });
+       return { before, found };`,
+      [chats.task, names.own]
+    );
+    assert.ok([chats.task, script].every(id => resumed.before.includes(id)), `both tasks are live: ${resumed.before}`);
+    assert.deepEqual(resumed.found, Array(2).fill({ id: chats.task, live: resumed.before }), "by its id, then by its agent's name");
+    // Of another chat, whose own task has another name.
+    assert.deepEqual(await rename(names.chat), all(names.chat));
+    const words = await lookUp("taskSpace", names.chat);
+    assert.ok(made.includes(words), `a name two chats show is neither's task: ${words}`);
+    assert.equal(await lookUp("taskSpace", names.chatTask), chats.otherTask, "each chat's task by its own agent's name");
+    assert.equal(await lookUp("taskSpace", names.own), chats.task);
+    // Of one of the user's Spaces.
+    assert.deepEqual(await rename(names.space), all(names.space));
+    assert.equal(await lookUp("taskSpace", names.space), `ZEN_TASK_SPACE_NAME_IN_USE ${space}`, "the Space's name is the user's Space's");
+    assert.equal(await lookUp("taskSpace", names.own), chats.task);
+    // A new task can't take the agent's name: a client's is refused, and
+    // another chat's agent gets it with a number.
+    await assert.rejects(h.call("spaces.create", { name: names.own }), e => e.code === "ZEN_TASK_SPACE_NAME_IN_USE" && e.data?.spaceId === chats.task);
+    const third = await inChats(`const c = await start("OPENSTAY:" + arg.own); return { uid: c.uid, task: A.zenRecord(c).name, header: header() };`, { own: names.own });
+    uids.push(third.uid);
+    assert.deepEqual([third.task, third.header], [`${names.own} 2`, `${names.own} 2`]);
+
+    // Cleared: the chat's own name again. The task never lost its agent's.
+    assert.deepEqual(await rename(""), all(names.own));
+    assert.equal(await lookUp("taskSpace", names.own), chats.task);
+
+    // Renamed again, with the task in the user's hands, then ended: the
+    // script takes it back, and claims it, by the agent's name. The claim's
+    // prompt names it as the user knows it.
+    assert.deepEqual(await rename(names.mine), all(names.mine));
+    await inChats(`spaces.setOwnership(rec, "agentDelegatedToUser", { reason: "manual_takeover", source: "agent" }); return true;`);
+    assert.equal(await lookUp("takeOverTaskSpace", names.own), chats.task);
+    await inChats(`
+      UI.stopByUser(rec);
+      A.__claims = [];
+      A.__claimsOff = A.zenius().addEventListener((event, params) => { if (event === "claimAsked") A.__claims.push(params.name); });
+      return true;
+    `);
+    const [claimed, answered] = await Promise.all([lookUp("claimTaskSpace", names.own), h.call("dev.answerClaim", { space: chats.task })]);
+    assert.deepEqual([claimed, answered.verdict], [chats.task, "allow"]);
+    assert.deepEqual(await inChats(`return A.__claims;`), [names.mine], "the user is asked about the task by their name for it");
+  } finally {
+    await chrome(`${ROUNDS} A.__claimsOff?.(); delete A.__claimsOff; delete A.__claims; await cleanUp(...arg.map(uid => A.tasks.get(uid))); return true;`, uids).catch(() => {});
+    await finishAll([script, ...made]);
+    await useMock();
+  }
+});
+
+test("a live zenius task that 0.3.0 gave the user's Rename, or the Rename with a number where another task had it, keeps that name through the update, so a script that goes by it still finds the task; the user's next Rename of the chat, or an emptied one, gives the task its agent's name back, with a number while another live task has that name", async () => {
+  await useAdapterMock();
+  const names = { own: `Plan a hike ${run}`, own2: `Bus times ${run}`, old: `Weekend walk ${run}`, old2: `Weekend walk ${run} 2`, next: `Sunday walk ${run}` };
+  const uids = [];
+  let script = null;
+  const inChats = (code, arg) => chrome(`${ROUNDS} const [conv, other] = arg.uids.map(uid => A.tasks.get(uid)); ${code}`, { ...arg, uids });
+  try {
+    const loaded = await chrome(
+      `
+      await S.openPanel();
+      ${ROUNDS}
+      const out = [];
+      // The user gave both chats one Rename.
+      const { old } = arg;
+      for (const [own, task] of [[arg.own, arg.old], [arg.own2, arg.old2]]) {
+        const conv = await start("OPENSTAY:" + own);
+        const rec = A.zenRecord(conv);
+        await A.saveTasks();
+        const { settledName, ...saved } = (await IOUtils.readJSON(A.tasksPath())).tasks.find(task => task.uid === conv.uid);
+        // As 0.3.0 leaves a renamed chat: the Rename is the zenius task's own
+        // name, with a number where it was taken, the agent's is in the chat
+        // alone, and no other name is saved.
+        A.tasks.delete(conv.uid);
+        A.forget(conv);
+        spaces.setDisplayName(rec, null);
+        await spaces.rename(rec, task);
+        // The update: the chat loads (loadTasks).
+        const back = A.restoreTask({ ...saved, userTitle: old });
+        A.tasks.set(back.uid, back);
+        A.refreshTask(back);
+        g.showTask(back);
+        await S.until(() => header() === old && tagOf(rec) === old, 5000);
+        out.push({ uid: back.uid, id: rec.id, header: header(), row: await listed(back), tag: tagOf(rec), task: rec.name, own: M.ownTaskName(back) });
+      }
+      return out;
+    `,
+      names
+    );
+    uids.push(...loaded.map(chat => chat.uid));
+    const [one, two] = loaded.map(chat => chat.id);
+    assert.deepEqual(
+      loaded.map(({ uid, id, ...rest }) => rest),
+      [[names.own, names.old], [names.own2, names.old2]].map(([own, task]) => ({ header: names.old, row: names.old, tag: names.old, task, own })),
+      "loaded: nothing renames the task"
+    );
+    assert.deepEqual([await reach("taskSpace", names.old), await reach("taskSpace", names.old2)], [one, two], "by the name 0.3.0 gave it");
+    assert.equal(await reach("takeOverTaskSpace", names.own), "ZEN_TASK_SPACE_NOT_FOUND", "not yet by its agent's");
+
+    // The next Rename.
+    const next = await inChats(`
+      const rec = A.zenRecord(conv);
+      A.renameTask(conv, arg.next);
+      g.showTask(conv);
+      await S.until(() => rec.name === arg.own && tagOf(rec) === arg.next && header() === arg.next, 5000);
+      return { header: header(), tag: tagOf(rec), task: rec.name };
+    `, names);
+    assert.deepEqual(next, { header: names.next, tag: names.next, task: names.own });
+    assert.equal(await reach("taskSpace", names.own), one, "by its agent's name again");
+    assert.equal(await reach("takeOverTaskSpace", names.old), "ZEN_TASK_SPACE_NOT_FOUND");
+
+    // An emptied one, with the agent's name taken meanwhile, as 0.3.0 let it be.
+    ({ id: script } = await h.createSpace({ name: names.own2, source: { agent: "script", folder: "zenius-eval" } }));
+    const cleared = await inChats(`
+      const rec = A.zenRecord(other);
+      A.renameTask(other, "");
+      g.showTask(other);
+      await S.until(() => rec.name !== arg.old2 && tagOf(rec) === arg.own2 && header() === arg.own2, 5000);
+      return { header: header(), tag: tagOf(rec), task: rec.name };
+    `, names);
+    assert.deepEqual(cleared, { header: names.own2, tag: names.own2, task: `${names.own2} 2` }, "a number on the task's own name alone");
+    assert.deepEqual([await reach("taskSpace", names.own2), await reach("taskSpace", `${names.own2} 2`)], [script, two], "each script its own");
+  } finally {
+    await chrome(`${ROUNDS} await cleanUp(...arg.map(uid => A.tasks.get(uid))); return true;`, uids).catch(() => {});
+    if (script !== null) await finishAll([script]);
+    await useMock();
+  }
+});
+
+test("a chat of several rounds is one task to the user, by round one's name: a second zenius task in the same round, and a later round's own, after a finish that left no tab, rename nothing; the header, All tasks' one row, zenius's tasks panel, Watch and the tab's tag show the chat's name for the later task from its start, which keeps the name its agent gave it; New task starts another task, by a name of its own", async () => {
+  await useAdapterMock();
+  const names = { one: `Tokyo flights ${run}`, again: `Osaka flights ${run}`, two: `Kyoto hotels ${run}`, other: `Desk lamp ${run}` };
+  let out;
+  try {
+    out = await chrome(
+      `
+      await S.openPanel();
+      ${ROUNDS}
+      let conv = null;
       let other = null;
+      let seen = null;
       try {
-        await S.until(() => conv && !conv.busy && A.zenRecord(conv) && header() === arg.name, 60000);
-        rec = A.zenRecord(conv);
-        if (!rec) throw new Error("the open linked no zenius task");
-        const spaces = A.zenius().spaces;
-        // What a script's taskSpace(name) finds: spaces.list's first live task of that name.
-        const found = n => spaces.live().find(r => r.name === n)?.id ?? null;
         const res = {};
-        menuRename();
-        field().value = arg.taken;
-        key("Enter");
-        await S.until(() => rec.name !== arg.name, 5000);
-        res.renamed = { header: header(), user: conv.userTitle ?? null, zen: rec.name, found: found(arg.taken) === arg.id, alike: spaces.findByName(arg.taken).length };
-        // The agent names its task again, as a claim does.
-        await spaces.rename(rec, "The agent's new name");
-        await S.until(() => rec.name !== "The agent's new name", 5000);
-        res.claimed = rec.name;
-        // The script's task goes: the number stays, so zenius's name doesn't flip.
-        const script = spaces.peek(arg.id);
-        endTask(script);
-        if (!script.gone) spaces.remove(script);
-        A.noteZen(conv);
-        await S.sleep(200);
-        res.kept = { zen: rec.name, free: spaces.findByName(arg.taken).length === 0 };
-        // The agent's own name is another live task's now.
-        other = await spaces.create({ name: arg.name, source: { agent: "script", folder: "zenius-eval" } });
-        menuRename();
-        field().value = "";
-        key("Enter");
-        await S.until(() => rec.name !== arg.taken + " 2", 5000);
-        res.cleared = { header: header(), user: conv.userTitle ?? null, zen: rec.name, found: found(arg.name) === other.id };
+        const before = inAllTasks();
+        const added = () => inAllTasks().filter(uid => !before.includes(uid));
+        // Round one: two zenius tasks, each finished with no tab kept.
+        conv = await start("ROUND:" + arg.one + "|" + arg.again);
+        res.one = { header: header(), row: await listed(conv), tasks: added().map(uid => uid === conv.uid), followed: conv.zen.name, left: !!A.zenRecord(conv) };
+        seen = shownNames(conv);
+        const asked = Date.now();
+        await reply(conv, "OPENSTAY:" + arg.two);
+        const rec = A.zenRecord(conv);
+        await S.until(() => tagOf(rec), 5000);
+        res.two = { header: header(), row: await listed(conv), tasks: added().map(uid => uid === conv.uid), panel: panelRow(rec), tag: tagOf(rec), watch: await watched(conv), task: rec.name };
+        // The later round's task is its own: its start is what the one-time
+        // code rule counts visits before (input/codes.sys.mjs).
+        res.own = { live: spaces.records().filter(r => r.source?.sidebar === conv.uid && !r.gone).length, startedInRoundTwo: rec.createdAt >= asked };
+        res.seen = [...seen.names];
+        other = await start("OPENSTAY:" + arg.other);
+        res.other = { header: header(), row: await listed(other), tasks: added().length, first: await listed(conv) };
         return res;
       } finally {
-        if (other) A.zenius().spaces.remove(other);
-        endTask(rec);
-        A.removeTask(conv);
-        g.setMode("chat");
+        seen?.off();
+        await cleanUp(conv, other);
       }
     `,
-      { name, taken, id }
+      names
     );
-    assert.deepEqual(out.renamed, { header: taken, user: taken, zen: `${taken} 2`, found: true, alike: 1 }, "the script's task keeps its name to itself");
-    assert.equal(out.claimed, `${taken} 2`, "a later name from the agent gives way to the numbered one");
-    assert.deepEqual(out.kept, { zen: `${taken} 2`, free: true }, "the number stays once the other task is gone");
-    assert.deepEqual(out.cleared, { header: name, user: null, zen: `${name} 2`, found: true });
   } finally {
-    await h.call("spaces.finish", { space: id, keep: [] }).catch(() => {});
+    await useMock();
+  }
+  assert.deepEqual(out.one, { header: names.one, row: names.one, tasks: [true], followed: names.again, left: false }, "round one: its first zenius task names the chat, which follows the second");
+  assert.deepEqual(
+    out.two,
+    { header: names.one, row: names.one, tasks: [true], panel: names.one, tag: names.one, watch: iso(names.one), task: names.two },
+    "round two: the chat's name everywhere the user looks, one row in All tasks, and its zenius task's own name on the task"
+  );
+  assert.deepEqual(out.own, { live: 1, startedInRoundTwo: true }, "the later round has a zenius task of its own, as before");
+  assert.deepEqual(out.seen, [names.one], "zenius never showed the later task by its own name");
+  assert.deepEqual(out.other, { header: names.other, row: names.other, tasks: 2, first: names.one }, "New task: another task, named by its own round one");
+});
+
+test("a later round's task shows the user's Rename from its start, and where it waits for the user: the strip's line, the page's pill, the sidebar's hand-off card and the Agents Space's badge name it so; an emptied Rename gives them all round one's name back, at once, with the cards up", async () => {
+  await useAdapterMock();
+  const names = { one: `Tokyo trains ${run}`, two: `Kyoto rooms ${run}`, mine: `Japan in March ${run}` };
+  let out;
+  try {
+    out = await chrome(
+      `
+      await S.openPanel();
+      ${ROUNDS}
+      let conv = null;
+      let seen = null;
+      try {
+        conv = await start("ROUND:" + arg.one);
+        A.renameTask(conv, arg.mine);
+        seen = shownNames(conv);
+        await reply(conv, "OPENSTAY:" + arg.two);
+        const rec = A.zenRecord(conv);
+        spaces.setOwnership(rec, "agentDelegatedToUser", { reason: "sign_in", source: "agent" });
+        const card = () => (doc.getElementById("handoff").hidden ? null : doc.getElementById("handoff-title").textContent);
+        const look = async name => {
+          await S.until(() => header() === name && tagOf(rec) === name && strip.getAttribute("aria-label")?.includes(name) && card()?.includes(name) && pillOf(rec)?.includes(name), 5000);
+          return { header: header(), row: await listed(conv), tag: tagOf(rec), strip: strip.getAttribute("aria-label"), card: card(), pill: pillOf(rec), badge: badgeOf(rec)?.name ?? null, task: rec.name };
+        };
+        const res = { mine: await look(arg.mine) };
+        res.seen = [...seen.names];
+        A.renameTask(conv, "");
+        res.cleared = await look(arg.one);
+        return res;
+      } finally {
+        seen?.off();
+        await cleanUp(conv);
+      }
+    `,
+      names
+    );
+  } finally {
+    await useMock();
+  }
+  const look = name => ({
+    header: name,
+    row: name,
+    tag: name,
+    strip: `${iso(name)} needs a sign-in`,
+    card: `${iso(name)} needs a sign-in`,
+    pill: out.mine.pill.replaceAll(names.mine, name),
+    badge: name,
+    task: names.two,
+  });
+  assert.ok(out.mine.pill.includes(iso(names.mine)), out.mine.pill);
+  assert.deepEqual(out.mine, look(names.mine), "the user's name, and the zenius task keeps its agent's");
+  assert.deepEqual(out.cleared, look(names.one), "cleared: round one's name");
+  assert.deepEqual(out.seen, [names.mine], "zenius never showed the later task by its own name");
+});
+
+test("what isn't the user's second message leaves round one open, so the chat's first zenius task still names it: a steer that goes as a question of its own, to an agent that can't take one during its turn, though that turn gave a title; and an edit of the first question", async () => {
+  const names = { asked: `Flights to Tokyo ${run}`, title: `Quick trip ${run}`, steered: `Morning flights ${run}`, edited: `Evening flights ${run}` };
+  const { file } = ownMock("rounds-nosteer", ["--no-steer"]);
+  let out;
+  try {
+    await agentsFrom(file);
+    out = await chrome(
+      `
+      await S.openPanel();
+      ${ROUNDS}
+      const named = conv => ({ name: M.taskName(conv), settled: conv.settledName });
+      const made = [];
+      const newTask = async () => {
+        const conv = await g.newTask();
+        made.push(conv);
+        return conv;
+      };
+      try {
+        g.setMode("work");
+        const res = {};
+        // The turn stops for the steer, which goes as the next prompt.
+        const one = await newTask();
+        const first = A.send(one, { question: arg.asked + " HOLDTURN TITLE:" + arg.title });
+        await S.until(() => one.sessionTitle && one.messages.at(-1).role === "assistant", 15000);
+        res.titled = named(one);
+        await A.steer(one, { question: "OPENSTAY:" + arg.steered });
+        await first;
+        await S.until(() => !one.busy && A.zenRecord(one), 30000);
+        res.steered = { steers: one.messages.filter(m => m.role === "user").map(m => !!m.steered), ...named(one) };
+        const two = await newTask();
+        await A.send(two, { question: arg.asked });
+        res.asked = named(two);
+        await A.send(two, { question: "OPENSTAY:" + arg.edited, replace: two.messages.find(m => m.role === "user") });
+        res.edited = { questions: two.messages.filter(m => m.role === "user").length, task: A.zenRecord(two)?.name, ...named(two) };
+        return res;
+      } finally {
+        await cleanUp(...made);
+      }
+    `,
+      names
+    );
+  } finally {
+    await useMock();
+  }
+  assert.deepEqual(out.titled, { name: names.title, settled: null }, "a title in round one names the task, and settles nothing yet");
+  assert.deepEqual(out.steered, { steers: [false, true], name: names.steered, settled: names.steered }, "the steer is part of round one: its zenius task names the chat");
+  assert.deepEqual(out.asked, { name: names.asked, settled: null });
+  assert.deepEqual(out.edited, { questions: 1, task: names.edited, name: names.edited, settled: names.edited }, "and so is the edited question");
+});
+
+test("the name round one settled, which may be the user's own question, and their Rename are for the user alone: no list, answer, error or event of another program's carries one, nor does ui.state, which answers from what the user sees, for the chat's own agent or any other; another task may have the same words, and two chats the same name, and each script still finds its own task", async () => {
+  await useAdapterMock();
+  const secret = `Which museum opens late ${run}`;
+  const names = { a: `Museum hours ${run}`, b: `Ferry rates ${run}`, c: `Ferry fares ${run}`, d: `Packing list ${run}`, space: `Weekend plans ${run}`, mine: `For her birthday ${run}` };
+  const space = await h.userSpace(names.space);
+  const other = await connect(process.env.ZENIUS_INSTANCE);
+  // The first chat's own agent, as its zenius server takes its task up again.
+  const itsAgent = await connect(process.env.ZENIUS_INSTANCE);
+  const heard = [];
+  other.onEvent((event, params) => heard.push(JSON.stringify([event, params])));
+  let uids = [];
+  let script = null;
+  try {
+    await other.call("events.subscribe", {});
+    // Round one opens nothing, so each chat is named by its question.
+    const rounds = await chrome(
+      `
+      await S.openPanel();
+      ${ROUNDS}
+      const convs = [];
+      for (const question of arg.questions) convs.push(await start(question));
+      return convs.map(conv => ({ uid: conv.uid, name: M.taskName(conv) }));
+    `,
+      { questions: [secret, `Compare the ferry rates to the islands ${run}`, `Compare the ferry rates to the islands ${run}`, names.space, `Which clinic opens on Sunday ${run} QUESTION`] }
+    );
+    uids = rounds.map(chat => chat.uid);
+    const [a, b, c, d, last] = rounds.map(chat => chat.name);
+    assert.deepEqual([b === c, d], [true, names.space], "two chats by one name, and one by a user Space's");
+    assert.match(last, /clinic/, "and one that opens nothing: it only asks the user something");
+    // The other program's own live task has the two chats' name as its own.
+    ({ id: script } = await other.call("spaces.create", { name: b, source: { agent: "script", folder: "zenius-eval" } }));
+    const tasks = await chrome(
+      `
+      ${ROUNDS}
+      const out = [];
+      for (const [i, uid] of arg.uids.entries()) {
+        const conv = A.tasks.get(uid);
+        await reply(conv, "OPENSTAY:" + arg.own[i]);
+        const rec = A.zenRecord(conv);
+        await S.until(() => tagOf(rec) === arg.names[i], 5000);
+        out.push({ id: rec.id, name: rec.name, shown: [M.taskName(conv), panelRow(rec), tagOf(rec)] });
+      }
+      return out;
+    `,
+      { uids: uids.slice(0, 4), own: [names.a, names.b, names.c, names.d], names: [a, b, c, d] }
+    );
+    assert.deepEqual(
+      tasks.map(task => [task.name, ...new Set(task.shown)]),
+      [[names.a, a], [names.b, b], [names.c, c], [names.d, d]],
+      "each task shows its chat's name, with no number, and keeps its agent's"
+    );
+    const found = await otherScript(
+      `const ids = [];
+       for (const name of arg) ids.push(await taskSpace(name).then(task => task.id, e => e.code + " " + e.data?.spaceId));
+       return { ids, list: JSON.stringify(await listTaskSpaces()) };`,
+      [names.a, names.b, names.c, names.d, b, names.space]
+    );
+    assert.deepEqual(found.ids, [...tasks.map(task => task.id), script, `ZEN_TASK_SPACE_NAME_IN_USE ${space}`], "each by its agent's name; the chats' own names are the script's task and the user's Space");
+    const [task, renamed] = tasks;
+    const answers = [found.list];
+
+    // ui.state: a task's badge, its hold card, and the Agents Space's badge,
+    // which names every task that waits for the user, whichever is asked
+    // about. The first chat's waits, by the question that names it, and the
+    // second's, by the user's Rename.
+    await itsAgent.call("spaces.open", { space: task.id });
+    await itsAgent.call("spaces.handOff", { space: task.id, reason: "sign_in" });
+    await h.call("spaces.handOff", { space: renamed.id, reason: "sign_in" });
+    const waiting = await chrome(
+      `
+      ${ROUNDS}
+      const [first, second, last] = arg.uids.map(uid => A.tasks.get(uid));
+      A.renameTask(second, arg.mine);
+      const recs = [first, second].map(conv => A.zenRecord(conv));
+      const shown = [first, second].map(conv => M.taskName(conv));
+      await S.until(() => recs.every((rec, i) => pillOf(rec)?.includes(shown[i]) && badgeOf(rec)?.label?.includes(shown[i])), 5000);
+      return { shown, cards: recs.map(pillOf), badge: badgeOf(recs[0]), last: { state: last.task.state, task: !!last.zen } };
+    `,
+      { uids: [uids[0], uids[1], uids[4]], mine: names.mine }
+    );
+    assert.deepEqual(waiting.shown, [a, names.mine], "what the user reads on both cards and in the badge");
+    assert.deepEqual(waiting.last, { state: "needs", task: false }, "the last chat waits too, with no zenius task");
+    /** What the user reads, with each task's own name in it. */
+    const inOwnNames = words => words.replaceAll(a, names.a).replaceAll(names.mine, names.b);
+    /** What ui.state tells this client of the two tasks and the other program's. */
+    const statesFor = async client => {
+      const states = [];
+      for (const id of [task.id, renamed.id, script]) {
+        const state = await client.call("ui.state", { space: id });
+        answers.push(JSON.stringify(state));
+        states.push({ badge: state.badge, name: state.taskBadge?.name, card: state.controlNotice });
+      }
+      return states;
+    };
+    const badge = { ...waiting.badge, text: inOwnNames(waiting.badge.text), label: inOwnNames(waiting.badge.label) };
+    const states = [
+      { badge, name: names.a, card: inOwnNames(waiting.cards[0]) },
+      { badge, name: names.b, card: inOwnNames(waiting.cards[1]) },
+      { badge, name: b, card: null },
+    ];
+    assert.deepEqual(await statesFor(itsAgent), states, "the first chat's own agent, about its own task and the others");
+    assert.deepEqual(await statesFor(other), states, "another program, about its own task and the chats'");
+    // One waits alone: the badge has its name by itself as well.
+    await h.call("spaces.takeOver", { space: renamed.id });
+    const alone = await chrome(`${ROUNDS} const rec = A.zenRecord(A.tasks.get(arg)); await S.until(() => badgeOf(rec)?.name, 5000); return badgeOf(rec);`, uids[0]);
+    assert.equal(alone.name, a);
+    assert.deepEqual((await statesFor(other)).map(state => state.badge), Array(3).fill({ ...alone, name: names.a, text: inOwnNames(alone.text), label: inOwnNames(alone.label) }));
+    await itsAgent.call("spaces.takeOver", { space: task.id });
+
+    // Everything else another program can hear of the first chat's task.
+    answers.push(JSON.stringify(await other.call("spaces.list")), JSON.stringify(await other.call("spaces.open", { space: task.id })));
+    answers.push(JSON.stringify(await other.call("spaces.takeOver", { space: task.id })));
+    answers.push(JSON.stringify(await other.call("page.snapshot", { space: task.id, page: "p1" })));
+    const refused = await other.call("spaces.create", { name: names.a }).then(() => null, e => e);
+    assert.equal(refused?.code, "ZEN_TASK_SPACE_NAME_IN_USE");
+    answers.push(refused.message + JSON.stringify(refused.data));
+    assert.ok(heard.some(event => event.includes(`"spaceCreated"`) && event.includes(String(task.id))), "the other program did hear of the task");
+    for (const text of [...answers, ...heard]) {
+      assert.doesNotMatch(text, /museum|birthday|clinic/, "the user's own words reached another program");
+    }
+  } finally {
+    other.close();
+    itsAgent.close();
+    await chrome(`${ROUNDS} await cleanUp(...arg.map(uid => A.tasks.get(uid))); return true;`, uids).catch(() => {});
+    if (script !== null) await finishAll([script]);
+    await useMock();
+  }
+});
+
+test("a remote task's caller reads round one's name too, as sidebar.status's title: its first zenius task's, which a later round's leaves; where round one opened nothing, the caller's own words, whatever a later round opens; and the user's Rename while there is one", async () => {
+  await useMock();
+  const names = { one: `Tokyo ferries ${run}`, two: `Kyoto trams ${run}`, mine: `Japan by train ${run}`, asked: `Which museum opens late ${run}`, three: `Osaka lifts ${run}` };
+  const source = { address: "desk/t3", label: "rounds check" };
+  const taskIds = [];
+  const read = async taskId => {
+    const { title, turn } = await h.call("sidebar.status", { taskId });
+    return { title, turn };
+  };
+  /** The caller's message for the task's `turn`th turn: what it reads once that's over. */
+  const ask = async (method, params, turn) => {
+    const { taskId } = await h.call(method, params);
+    if (!taskIds.includes(taskId)) taskIds.push(taskId);
+    await chrome(
+      `
+      const conv = win.ucAgentSidebar.AgentService.tasks.get(arg.taskId);
+      const asked = () => conv.messages.filter(m => m.role === "user").length;
+      await S.until(() => !conv.busy && asked() === arg.turn && conv.messages.at(-1)?.role === "assistant", 60000);
+      return true;
+    `,
+      { taskId, turn }
+    );
+    return read(taskId);
+  };
+  const rename = (taskId, name) => chrome(`const A = win.ucAgentSidebar.AgentService; A.renameTask(A.tasks.get(arg.taskId), arg.name); return true;`, { taskId, name });
+  try {
+    await chrome(`await S.openPanel(); return true;`);
+    assert.deepEqual(await ask("sidebar.start", { text: `ROUND:${names.one}`, source }, 1), { title: names.one, turn: 1 });
+    const [first] = taskIds;
+    assert.deepEqual(await ask("sidebar.send", { taskId: first, text: `OPENSTAY:${names.two}` }, 2), { title: names.one, turn: 2 }, "a later round's zenius task");
+    await rename(first, names.mine);
+    assert.equal((await read(first)).title, names.mine);
+    await rename(first, "");
+    assert.equal((await read(first)).title, names.one);
+
+    assert.deepEqual(await ask("sidebar.start", { text: names.asked, source }, 1), { title: names.asked, turn: 1 });
+    assert.deepEqual(await ask("sidebar.send", { taskId: taskIds[1], text: `OPENSTAY:${names.three}` }, 2), { title: names.asked, turn: 2 }, "the caller's own words");
+  } finally {
+    await chrome(`${ROUNDS} $("arrival-close").click(); await cleanUp(...arg.map(uid => A.tasks.get(uid))); return true;`, taskIds).catch(() => {});
   }
 });
 
@@ -310,6 +861,9 @@ test("removing a task (removeTask, for programs and tests; the menu archives ins
       rec = A.zenRecord(conv);
       const tabs = A.zenius().pages.tabsOf(rec);
       const res = { before: { header: header(), card: card(), listed: A.tasks.has(conv.uid), tabs: tabs.length } };
+      // zenius shows its zenius task by the user's name for it until it goes.
+      A.renameTask(conv, "Somewhere to sleep");
+      res.zenShows = rec.displayName;
       // The agent answers again, and the task is removed meanwhile.
       const turn = A.send(conv, { question: "HOLDTURN" });
       await S.until(() => conv.busy, 10000);
@@ -331,6 +885,7 @@ test("removing a task (removeTask, for programs and tests; the menu archives ins
         ownership: rec.ownership,
         ended: rec.endedHow ?? null,
         tabsOpen: tabs.every(t => t.isConnected && !t.closing),
+        zen: { name: rec.name, shows: rec.displayName },
       };
       res.header = { shown: header(), want };
       // Neither the sidebar's task nor another program's in the directory.
@@ -372,7 +927,8 @@ test("removing a task (removeTask, for programs and tests; the menu archives ins
     { name }
   );
   assert.deepEqual(out.before, { header: name, card: true, listed: true, tabs: 1 });
-  assert.deepEqual(out.after, { shown: false, cardFollows: true, listed: false, busy: false, ownership: "user", ended: "stopped", tabsOpen: true }, "the card goes with the task; its agent stops; its zenius task ends, its tab kept");
+  assert.deepEqual(out.after, { shown: false, cardFollows: true, listed: false, busy: false, ownership: "user", ended: "stopped", tabsOpen: true, zen: { name, shows: null } }, "the card goes with the task; its agent stops; its zenius task ends, its tab kept, and shows its own name again");
+  assert.equal(out.zenShows, "Somewhere to sleep");
   assert.equal(out.header.shown, out.header.want, "the panel shows the newest task, else a new one");
   assert.equal(out.directory, false, "its zenius task isn't listed as another program's");
   assert.deepEqual(out.saved, [{ space: true, at: "number" }]);

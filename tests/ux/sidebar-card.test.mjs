@@ -414,9 +414,10 @@ test("the sidebar's ways in are zenius's watch: a directory tab and the card's W
       // The chip shows where the strip can't be read: a collapsed sidebar.
       Services.prefs.setBoolPref("zen.view.sidebar-expanded", false);
       await S.until(() => win.document.documentElement.getAttribute("zen-sidebar-expanded") !== "true", 5000);
-      // zenius's name for the task, which the strip and the chip show.
-      rec.name = "Compare the prices of round-trip flights from Denver to Tokyo in late March across every airline and booking site, including fees for seats and bags, then list the three best options with links for the family".slice(0, 200).padEnd(200, " plan");
-      res.nameLength = rec.name.length;
+      // The strip and the chip name a chat's task by the chat. The longest
+      // name one can have is a Rename, which keeps 80 characters.
+      AS.renameTask(conv, "Compare the prices of round-trip flights from Denver to Tokyo in late March across every airline and booking site, including fees for seats and bags");
+      res.nameLength = Array.from(rec.displayName).length;
       doc.getElementById("watch").click();
       await S.until(() => g.watching === uid, 10000);
       await S.sleep(400);
@@ -453,6 +454,7 @@ test("the sidebar's ways in are zenius's watch: a directory tab and the card's W
       await S.until(() => !AS.isHeld(conv), 10000);
     } finally {
       Services.prefs.setBoolPref("zen.view.sidebar-expanded", true);
+      AS.renameTask(conv, "");
       AS.cancel(conv);
       await S.until(() => !conv.busy, 10000).catch(() => {});
       if (g.watching) await g.stopWatching();
@@ -469,7 +471,7 @@ test("the sidebar's ways in are zenius's watch: a directory tab and the card's W
   assert.deepEqual(out.directory, { attr: true, strip: "true" }, "the directory's tab is zenius's watch");
   assert.deepEqual(out.directoryBack, { stopped: true, atUser: true }, "Ctrl+Tab back from the directory's watch");
   assert.deepEqual(out.cardBack, { stopped: true, atUser: true }, "Ctrl+Tab back from the card's watch");
-  assert.equal(out.nameLength, 200);
+  assert.equal(out.nameLength, 80);
   // The key as the platform shows it (watch.sys.mjs's BACK_KEY).
   const backKey = process.platform === "darwin" ? "⌃Tab" : "Ctrl+Tab";
   const chip = { shown: true, topCenter: ["page", "page", "page"], onName: "page", onKey: "page", capped: true, corner: true, cut: true, key: backKey, buttons: 0 };

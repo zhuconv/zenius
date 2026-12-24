@@ -698,19 +698,25 @@ class Conversation {
   kind = "chat"; // "chat": a tab's chat; "work": a task's (see the file's header)
   // A work chat's task:
   uid = null; // its id in TASKS_FILE, the same across restarts
-  title = ""; // its name: the zenius task's once the agent names it, else the first request
+  title = ""; // the name of round one's first zenius task (linkZen, named), else the first request
   // The first request as the user asked it, its first QUESTION_KEPT
   // characters with their line breaks (addTask): its first line names the
   // task until a title comes (ownTaskName), and the tooltips show its start
   // (taskTip). Null for a task another program opened, or one saved before.
   question = null;
   named = false; // the title is the agent's name for the task
-  // The user's name for the task (renameTask), which shows instead of the
-  // title (taskName): nothing the agent or the chat does changes it.
+  // The user's name for the task (renameTask), which shows instead of its
+  // own (taskName): nothing the agent or the chat does changes it.
   userTitle = null;
-  // The agent's own title for its session (takeSessionTitle): a chat's
-  // name, and a task's until the agent names its zenius task (taskName,
-  // earlierEntry). Saved with the chat or the task.
+  // The chat's or the task's own name once round one settled it
+  // (AgentService.settleName): no later zenius task, title or question
+  // changes it. Null until then. Saved with the chat or the task, null too:
+  // one saved with no such field is from 0.3.0 or before, and settles as it
+  // loads.
+  settledName = null;
+  // The agent's own title for its session (takeSessionTitle), its latest:
+  // it names the chat, or a task with no zenius task, until the name
+  // settles (ownTaskName, earlierEntry). Saved with the chat or the task.
   sessionTitle = null;
   forgotten = false; // AgentService.forget dropped it: no panel shows it again
   // A self-check window's (AgentService.openScope), else null: its tasks are
@@ -3079,16 +3085,21 @@ export function taskName(conv) {
 }
 
 /**
- * A task's own name, which an empty Rename gives back: the agent's name for
- * its zenius task (linkZen), which the Agents space and the tab tags show
- * too, or the name an external task's program gave it; else the agent's
- * title for its session (takeSessionTitle); else its first question cut
- * short (shortName), as asked where the task kept it (a task saved before
- * kept only its title, the question on one line).
+ * A task's own name, which an empty Rename gives back: the one round one
+ * settled (AgentService.settleName), which nothing the agent does later
+ * changes. Until it's settled, and for a task another program drives: the
+ * agent's name for its zenius task (linkZen), or the name an external
+ * task's program gave it; else the agent's title for its session
+ * (takeSessionTitle); else its first question cut short (shortName), as
+ * asked where the task kept it (a task saved before kept only its title,
+ * the question on one line).
  */
 export function ownTaskName(conv) {
   if (!conv) {
     return "";
+  }
+  if (conv.settledName) {
+    return conv.settledName;
   }
   if (conv.named || conv.external) {
     return conv.title || "";
@@ -3100,9 +3111,10 @@ export function ownTaskName(conv) {
  * The lines that name a task in a tooltip, which the directory's search
  * reads too: its name, then its first question where another name shows (a
  * Rename, the agent's title); the question alone where the name is that
- * question cut short. The question shows on one line, its first
- * QUESTION_SHOWN characters, as a chat's does (earlierEntry). A task its
- * agent or its program named shows its name alone.
+ * question cut short, settled so or not yet settled. The question shows on
+ * one line, its first QUESTION_SHOWN characters, as a chat's does
+ * (earlierEntry). A task named by its first zenius task, or by its program,
+ * shows its name alone.
  */
 export function taskTip(conv) {
   const name = taskName(conv);
@@ -3110,18 +3122,26 @@ export function taskTip(conv) {
     return name;
   }
   const question = (conv.question && oneLine(conv.question, QUESTION_SHOWN)) || conv.title;
-  if (!conv.userTitle && !conv.sessionTitle) {
+  if (!conv.userTitle && name === shortName(conv.question || conv.title)) {
     return question;
   }
   return question === name ? name : `${name}\n${question}`;
 }
 
 /**
- * Is `have` a zenius task's name for `name`: `name` itself, or `name` with
- * the number a taken name gets ("<name> 2"; AgentService.zenNameFor)?
+ * Is `have` the name a zenius task got for `name`: `name` itself, or `name`
+ * with the number a taken name gets ("<name> 2"; AgentService.zenNameFor)?
  */
 function zenNamed(have, name) {
   return have === name || (typeof have === "string" && have.startsWith(`${name} `) && /^(?:[2-9]|[1-9]\d+)$/.test(have.slice(name.length + 1)));
+}
+
+/**
+ * What a saved chat or task keeps as its settled name (settledName), on one
+ * line; null for none.
+ */
+function settledNameOf(value) {
+  return (typeof value === "string" && oneLine(value, 80)) || null;
 }
 
 /**
@@ -3460,6 +3480,9 @@ function serializeTask(conv) {
     question: conv.question,
     named: conv.named,
     userTitle: conv.userTitle,
+    // null too, until it's settled: without the field, the task is an older
+    // release's (restoreTask).
+    settledName: conv.settledName,
     sessionTitle: conv.sessionTitle,
     archivedAt: conv.archivedAt,
     pinnedAt: conv.pinnedAt,
@@ -3513,6 +3536,8 @@ export function serializeChat(conv) {
     createdAt: conv.createdAt,
     activeAt: conv.activeAt,
     page: last ? { url: last.page.url, title: last.page.title ?? "" } : null,
+    // As a task's (serializeTask).
+    settledName: conv.settledName,
     sessionTitle: conv.sessionTitle,
     session: conv.sessionId ?? conv.parkedId,
     instructed: conv.instructed,
@@ -3591,9 +3616,9 @@ function chatTime(chat) {
   return Number.isFinite(chat?.activeAt) ? chat.activeAt : 0;
 }
 
-/** What the directory's search reads of a chat: its agent's title for the session, its questions and answers, and its questions' pages' titles (pageTitle) and addresses (pageAddress). */
+/** What the directory's search reads of a chat: its settled name and its agent's latest title for the session, its questions and answers, and its questions' pages' titles (pageTitle) and addresses (pageAddress). */
 function chatSearchText(chat) {
-  const parts = [sessionTitleOf(chat?.sessionTitle)].filter(Boolean);
+  const parts = [settledNameOf(chat?.settledName), sessionTitleOf(chat?.sessionTitle)].filter(Boolean);
   for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
     if (m?.role === "user" || m?.role === "assistant") {
       parts.push(String(m.text ?? ""));
@@ -3683,19 +3708,22 @@ function questionAgain(name, conv) {
 }
 
 /**
- * A chat as the panel's way back and the directory show it: named by its
- * agent's title for the session (`titled`), else by its first question cut
- * short (shortName); its first question (firstAsked) for the tooltip, on
- * one line, its first QUESTION_SHOWN characters; the page of its newest
- * question, and the pages its questions were asked on (chatPages). The hub
- * socket names a chat by it, as the directory does.
+ * A chat as the panel's way back and the directory show it: by the name
+ * round one settled (AgentService.settleName), and until then, or for one
+ * an older release saved, by its agent's title for the session, else by its
+ * first question cut short (shortName). `titled`: the name isn't that cut
+ * question. Its first question (firstAsked) for the tooltip, on one line,
+ * its first QUESTION_SHOWN characters; the page of its newest question, and
+ * the pages its questions were asked on (chatPages). The hub socket names a
+ * chat by it, as the directory does.
  */
 export function earlierEntry(chat) {
   const asked = firstAsked(chat);
   const question = oneLine(asked, QUESTION_SHOWN) || "Chat";
-  const title = sessionTitleOf(chat.sessionTitle);
+  const cut = shortName(asked) || question;
+  const name = settledNameOf(chat.settledName) || sessionTitleOf(chat.sessionTitle) || cut;
   const page = chat.page?.url ? { title: pageTitle(chat.page), address: pageAddress(chat.page.url) } : null;
-  return { uid: chat.uid, at: chatTime(chat), name: title || shortName(asked) || question, titled: !!title, question, page, pages: chatPages(chat) };
+  return { uid: chat.uid, at: chatTime(chat), name, titled: name !== cut, question, page, pages: chatPages(chat) };
 }
 
 /**
@@ -4257,6 +4285,8 @@ export const AgentService = {
     conv.uid = saved.uid;
     conv.createdAt = Number.isFinite(saved.createdAt) ? saved.createdAt : Date.now();
     conv.sessionTitle = sessionTitleOf(saved.sessionTitle) || null;
+    // One 0.3.0 or an older release saved keeps the name it showed there.
+    conv.settledName = "settledName" in saved ? settledNameOf(saved.settledName) : askedOf(saved).length ? earlierEntry(saved).name : null;
     conv.parkedId = typeof saved.session === "string" && saved.session ? saved.session : null;
     conv.instructed = !!conv.parkedId && !!saved.instructed;
     conv.instructedBy = conv.parkedId ? (saved.instructedBy ?? null) : null;
@@ -4657,14 +4687,14 @@ export const AgentService = {
 
   /**
    * The user renamed a task (the header's Rename task, or a double-click on
-   * its name). Their name shows wherever the task's does, and nothing later
-   * changes it: not the first question, nor the agent's name for a zenius task,
-   * nor a name the agent gives that task later (nameZen). An empty name gives
-   * the task its own name back (ownTaskName), and its zenius task the agent's
-   * name. A task another program drives (external) keeps the name its program
-   * gave: a script finds its task by that name (zenius's taskSpace), and
-   * zenius's strip and tags show it. All tasks' Rename names one in the
-   * sidebar only (labelTask).
+   * its name). Their name shows wherever the task's does, zenius's strip and
+   * tags included (nameZen), and nothing later changes it: not the first
+   * question, nor the agent's name for a zenius task. It only shows: the
+   * zenius tasks keep the names their agent gave them, by which a script
+   * finds its task (zenius's taskSpace). An empty name gives the task its
+   * own name back, the one round one settled (ownTaskName). A task another
+   * program drives (external) shows its program's name in zenius; All
+   * tasks' Rename names one in the sidebar only (labelTask).
    */
   renameTask(conv, name) {
     if (conv?.kind !== "work" || conv.external) {
@@ -4674,16 +4704,11 @@ export const AgentService = {
     if (userTitle === conv.userTitle) {
       return;
     }
+    const before = conv.userTitle;
     conv.userTitle = userTitle;
-    if (userTitle) {
-      this.nameZen(conv);
-    } else {
-      const rec = this.zenRecord(conv);
-      if (rec && conv.zen.name && !zenNamed(rec.name, conv.zen.name)) {
-        this.zenius()
-          .spaces.rename(rec, this.zenNameFor(rec, conv.zen.name))
-          .catch(e => debug("could not rename the zenius task:", e.message));
-      }
+    this.nameZen(conv);
+    if (before) {
+      this.returnZenName(conv, before);
     }
     conv.emit({ type: "task", stateChanged: false });
     this.noteWaiting();
@@ -4693,17 +4718,47 @@ export const AgentService = {
   },
 
   /**
+   * The chat's or the task's own name is settled from here on (settledName):
+   * the one it shows now, which no later zenius task, title or question of
+   * its changes, only the user's Rename (renameTask), whose emptying gives
+   * it back. A finish ends a round of the chat, not the task the user sees,
+   * so what a later round's agent calls its work names nothing. Round one
+   * settles the name, at the first of:
+   *
+   * - the chat's first zenius task (linkZen): no other name counts for more;
+   * - the end of a turn, once the agent has given its session a title
+   *   (send), or the title itself when it comes after that
+   *   (takeSessionTitle), as Codex's does. Not while round one runs: a
+   *   title comes seconds into it, and a zenius task may still follow;
+   * - the user's second message, as it goes out (send): on the title, else
+   *   on the first question cut short.
+   *
+   * A steer is part of the round it steers, so it settles nothing. The
+   * chat's zenius tasks show the name from now on (nameZen).
+   *
+   * @param {Conversation} conv
+   */
+  settleName(conv) {
+    if (conv.settledName) {
+      return;
+    }
+    conv.settledName = (conv.kind === "work" ? ownTaskName(conv) : earlierEntry(conv).name) || null;
+    this.nameZen(conv);
+  },
+
+  /**
    * The agent's own title for its session: ACP's session_info_update
    * (Claude's comes seconds after the first question, Codex's once the first
-   * turn has ended), or agy's session list (geminiTitle). It names a chat,
-   * and a task until the user renames it or the agent names its zenius task
-   * (taskName), and it's saved with them. It's only a name: it never links a
-   * chat to a zenius task (startedTask) nor renames one (nameZen). The agent
-   * makes it from the question's text, which may carry the user's selection
-   * or an earlier chat, so a page's words can reach it as they can reach an
-   * answer: it's the agent's words, as the answer is, on one line and at
-   * most SESSION_TITLE_MAX characters. A title that is only a question
-   * again (questionAgain), or a part of a prompt (sessionTitleOf), changes
+   * turn has ended), or agy's session list (geminiTitle). In round one it
+   * names a chat, and a task until the agent names its zenius task
+   * (settleName); a later one changes no name, and only the directory's
+   * search reads it. It's saved with them. It's only a name: it never links
+   * a chat to a zenius task (startedTask). The agent makes it from the
+   * question's text, which may carry the user's selection or an earlier
+   * chat, so a page's words can reach it as they can reach an answer: it's
+   * the agent's words, as the answer is, on one line and at most
+   * SESSION_TITLE_MAX characters. A title that is only a question again
+   * (questionAgain), or a part of a prompt (sessionTitleOf), changes
    * nothing, nor do a fork's marks (FORK_MARKS): an edit keeps the name.
    *
    * @param {Conversation} conv
@@ -4715,6 +4770,9 @@ export const AgentService = {
       return;
     }
     conv.sessionTitle = name;
+    if (!conv.busy && conv.messages.some(m => m.role === "user")) {
+      this.settleName(conv);
+    }
     if (conv.kind === "work") {
       conv.emit({ type: "task", stateChanged: false });
       this.noteWaiting();
@@ -4774,37 +4832,72 @@ export const AgentService = {
   },
 
   /**
-   * The user's name for a task is its zenius task's name too, for zenius's
-   * strip, Watch and the task's tabs' tags, with a number while another
-   * live task has it (zenNameFor); one the agent gives the task later
-   * (spaces.claim's) gives way to it. After the change that brought it here
-   * has reached zenius's other listeners: renamed inside one of its events,
-   * the rest would hear the names in the wrong order.
+   * The chat's name is what the user sees of every zenius task its rounds
+   * started, in zenius's strip, Watch, cards and the tasks' tabs' tags:
+   * their Rename, else the settled name. They have one task from their
+   * first question until New task, whatever zenius tasks its agent starts
+   * on the way.
+   *
+   * It only shows (Spaces.setDisplayName). Each zenius task keeps the name
+   * its agent gave it, by which scripts find it (taskSpace), and nothing is
+   * looked up by the name shown, so another task or Space may have the
+   * same. No client hears it: it may be the user's own question. Until the
+   * name settles, a zenius task shows its own, about to be the chat's.
    */
   nameZen(conv) {
-    const rec = this.zenRecord(conv);
-    if (!rec || !conv.userTitle || zenNamed(rec.name, conv.userTitle)) {
-      return;
+    for (const rec of this.zenRecordsOf(conv)) {
+      this.zenius().spaces.setDisplayName(rec, conv.userTitle || conv.settledName);
     }
-    Promise.resolve()
-      .then(() => {
-        if (conv.userTitle && this.zenRecord(conv) === rec && !zenNamed(rec.name, conv.userTitle)) {
-          return this.zenius().spaces.rename(rec, this.zenNameFor(rec, conv.userTitle));
-        }
-        return null;
-      })
-      .catch(e => debug("could not rename the zenius task:", e.message));
   },
 
   /**
-   * The name zenius task `rec` takes for `name`: `name`, or while another
-   * live task or Space has it, `name` with the first free number, as a new
-   * task's gets one (the SDK's startTaskSpace: "<name> 2"). zenius keeps
-   * live names unique, and a script finds its task by name (taskSpace):
-   * two alike would send its next run into this task (the observe layer's
-   * review). The sidebar shows the name as the user typed it, and a number
-   * the task has already stays (zenNamed), so the name doesn't flip back
-   * once the other task ends.
+   * 0.3.0 and older gave the user's Rename to the zenius task itself, as its
+   * own name, so a script no longer found the task by its agent's name for
+   * it. One that's still live keeps that name after the update, since a
+   * script may go by it now, until the user renames its chat again or
+   * clears the name (renameTask). Then it gets its agent's name back, as
+   * the chat kept it when it linked the task (linkZen).
+   *
+   * @param {Conversation} conv
+   * @param {string} renamed  the chat's Rename until now
+   */
+  returnZenName(conv, renamed) {
+    const rec = this.zenRecord(conv);
+    const name = conv.zen?.name;
+    if (!rec || !name || rec.name === name || !zenNamed(rec.name, renamed)) {
+      return;
+    }
+    this.zenius()
+      .spaces.rename(rec, this.zenNameFor(rec, name))
+      .catch(e => debug("could not give the zenius task its agent's name back:", e.message));
+  },
+
+  /**
+   * The chat's zenius tasks, live and ended ones with tabs left: the one it
+   * follows, and those whose source names it (source.sidebar, as
+   * liveZenTasks has it).
+   */
+  zenRecordsOf(conv) {
+    if (conv.kind !== "work" || conv.external) {
+      return [];
+    }
+    try {
+      return (this.zenius()?.spaces.records() ?? []).filter(
+        rec => rec.kind === "task" && !rec.gone && (rec.id === conv.zen?.id || rec.source?.sidebar === conv.uid)
+      );
+    } catch (e) {
+      debug("could not list the chat's zenius tasks:", e.message);
+      return [];
+    }
+  },
+
+  /**
+   * The name zenius task `rec` gets for `name` (returnZenName): `name`, or
+   * while another live task or Space has it, `name` with the first free
+   * number, as a new task's gets one (the SDK's startTaskSpace: "<name>
+   * 2"). zenius keeps live names unique, and a script finds its task by
+   * name (taskSpace): two alike would send its next run into this task
+   * (the observe layer's review).
    */
   zenNameFor(rec, name) {
     const spaces = this.zenius().spaces;
@@ -4813,6 +4906,13 @@ export const AgentService = {
       if (spaces.findByName(candidate).every(other => other === rec)) {
         return candidate;
       }
+    }
+  },
+
+  /** The chat is gone: the zenius tasks it leaves show their own names again. */
+  unnameZen(conv) {
+    for (const rec of this.zenRecordsOf(conv)) {
+      this.zenius().spaces.setDisplayName(rec, null);
     }
   },
 
@@ -4842,6 +4942,7 @@ export const AgentService = {
     this.letGoOfZen(conv);
     this.forget(conv);
     this.endZenTasks(recs);
+    this.unnameZen(conv);
     // After the stop: the removal covers the zenius tasks as they ended.
     this.rememberRemoved({ uid: conv.uid, space: conv.zen?.id });
     this.tasksChanged(conv, { now: true });
@@ -5366,15 +5467,19 @@ export const AgentService = {
 
   /**
    * Tell zenius what the chat says about its task (ZeniusUI.noteSidebarTask),
-   * so zenius's strip and badges agree with the sidebar, and the user's name
-   * for it (nameZen). The task is working
+   * so zenius's strip and badges agree with the sidebar, and the chat's
+   * name for it (nameZen). The task is working
    * while the chat's turn runs, however long since its agent last acted. It
    * needs the user for the reasons only the sidebar knows (WHY_NEEDS). Sent
    * on a change only, and recorded before it's sent, since zenius's taskBadge
    * comes back at once (onZenEvent, then refreshTask).
    */
   noteZen(conv) {
-    this.nameZen(conv);
+    // Not a removed task's, whose zenius tasks keep its name until they
+    // have ended (unnameZen).
+    if (conv.zen && this.isListed(conv)) {
+      this.nameZen(conv);
+    }
     const rec = this.zenRecord(conv);
     if (conv.zenNoted && conv.zenNoted.id !== rec?.id) {
       // The chat's task is another one now, or none.
@@ -5430,6 +5535,7 @@ export const AgentService = {
       if (!conv.pinnedAt && (conv.task.state === "done" || conv.archivedAt) && !conv.busy && !keepRemote(conv)) {
         this.tasks.delete(conv.uid);
         this.forget(conv);
+        this.unnameZen(conv);
         excess--;
       }
     }
@@ -5497,6 +5603,9 @@ export const AgentService = {
     conv.named = !!saved.named;
     conv.userTitle = typeof saved.userTitle === "string" ? oneLine(saved.userTitle, 80) || null : null;
     conv.sessionTitle = sessionTitleOf(saved.sessionTitle) || null;
+    // One 0.3.0 or an older release saved keeps the name it showed there
+    // (under the user's Rename, if it has one).
+    conv.settledName = "settledName" in saved ? settledNameOf(saved.settledName) : ownTaskName(conv) || null;
     conv.archivedAt = Number.isFinite(saved.archivedAt) ? saved.archivedAt : null;
     conv.pinnedAt = !conv.archivedAt && Number.isFinite(saved.pinnedAt) ? saved.pinnedAt : null;
     conv.source = saved.source ?? null;
@@ -5680,15 +5789,23 @@ export const AgentService = {
     }
   },
 
-  /** The chat's own open started this zenius task (startedRecord): follow it, and take its name. */
+  /**
+   * The chat's own open started this zenius task (startedRecord): follow it.
+   * The first of round one names the chat, for good (settleName). A later
+   * one, of the same round or another, shows the chat's name (nameZen).
+   */
   linkZen(conv, rec) {
     if (conv.kind !== "work" || !rec || conv.zen?.id === rec.id) {
       return;
     }
     conv.zen = { name: rec.name, id: rec.id };
-    conv.title = oneLine(rec.name, 80);
-    conv.named = true;
-    this.nameZen(conv);
+    if (!conv.settledName) {
+      conv.title = oneLine(rec.name, 80);
+      conv.named = true;
+      this.settleName(conv);
+    } else {
+      this.nameZen(conv);
+    }
     conv.emit({ type: "task", stateChanged: false });
     conv.emit({ type: "zen" });
     if (this.tasks.has(conv.uid)) {
@@ -5877,12 +5994,13 @@ export const AgentService = {
     // which drops the name's own bidi controls first, so a stray isolate
     // close or an override that an agent put in a task's name can't reach
     // zenius's words after it.
-    let title = `\u2068${oneLine(rec.name)}\u2069 needs you`;
+    const name = rec.displayName || rec.name;
+    let title = `\u2068${oneLine(name)}\u2069 needs you`;
     try {
       clears = this.zeniusUI()?.handBackClears?.(rec) ?? null;
       after = conv.external ? (this.zeniusUI()?.afterResume?.(rec) ?? null) : null;
       secret = this.zeniusUI()?.secretToggle?.(rec) ?? null;
-      title = ChromeUtils.importESModule(ZENIUS_PANEL).waitLine({ name: rec.name, kind: rec.reason ?? null });
+      title = ChromeUtils.importESModule(ZENIUS_PANEL).waitLine({ name, kind: rec.reason ?? null });
     } catch (e) {
       debug("could not read the hand-off's words from zenius:", e.message);
     }
@@ -6085,6 +6203,12 @@ export const AgentService = {
     }
     const by = params?.source?.sidebar;
     if (event === "spaceCreated" && typeof by === "string") {
+      // A later round's task shows the chat's name from the start, not only
+      // once the chat follows it (linkZen, at its open's result).
+      const conv = this.tasks.get(by);
+      if (conv) {
+        this.nameZen(conv);
+      }
       // Once zenius is done creating it: the open that asked goes on, and
       // finds the task the user's.
       setTimeout(() => this.endLateZenTasks(by), 0);
@@ -7760,6 +7884,13 @@ export const AgentService = {
         conv.push({ role: "note", text: editLossNote(plan) });
       }
     }
+    // The user's second message ends round one, and with it the chat's
+    // naming. `given` is no such message: a steer that goes as a question of
+    // its own, or zenius's own prompt. Nor is an edit of the first question,
+    // which left the chat above.
+    if (!given && conv.messages.some(m => m.role === "user" && !m.hidden)) {
+      this.settleName(conv);
+    }
     // The agent's own work, if any, goes on as this turn's.
     this.endOwnWork(conv);
     conv.busy = true;
@@ -7960,6 +8091,12 @@ export const AgentService = {
       conv.current = null;
       conv.cutReply = null;
       this.flushLaterNotes(conv);
+      // Round one is over, and its agent gave a title. Without one, the name
+      // waits for it until the user's next message. A steer still to go
+      // goes on with this round.
+      if (conv.sessionTitle && !conv.steers.length) {
+        this.settleName(conv);
+      }
       conv.lastUsed = Date.now();
       if (conn) {
         conn.lastUsed = conv.lastUsed;
@@ -8555,8 +8692,10 @@ export const AgentService = {
     conv.stopped = false;
     conv.interrupted = false;
     conv.workOffer = null;
-    // The title was the session's, for the thread that went.
+    // The title was the session's, for the thread that went, and the name
+    // was that thread's: the next question starts round one again.
     conv.sessionTitle = null;
+    conv.settledName = null;
     conv.emit({ type: "reset" });
     this.refreshTask(conv);
   },

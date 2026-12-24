@@ -56,15 +56,7 @@ const resizers = new WeakMap();
  */
 export function setSpaceBadge(uuid, info) {
   if (info) {
-    badges.set(uuid, {
-      state: info.state,
-      text: clip(info.text),
-      // A label cut short would leave an isolate open over what follows it:
-      // too long a label shows as the clipped text instead.
-      label: info.label && info.label.length <= MAX_TEXT ? info.label : undefined,
-      action: clip(info.action),
-      name: info.name,
-    });
+    badges.set(uuid, clipBadge(info));
   } else {
     badges.delete(uuid);
   }
@@ -76,6 +68,24 @@ export function setSpaceBadge(uuid, info) {
 /** @param {string} uuid */
 export function spaceBadge(uuid) {
   return badges.get(uuid) ?? null;
+}
+
+/**
+ * A badge with its words cut to what one keeps.
+ *
+ * @param {BadgeInfo} info
+ * @returns {BadgeInfo}
+ */
+export function clipBadge(info) {
+  return {
+    state: info.state,
+    text: clip(info.text),
+    // A label cut short would leave an isolate open over what follows it:
+    // too long a label shows as the clipped text instead.
+    label: info.label && info.label.length <= MAX_TEXT ? info.label : undefined,
+    action: clip(info.action),
+    name: info.name,
+  };
 }
 
 /** Remove every badge (tests, shutdown). */

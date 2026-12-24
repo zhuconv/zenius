@@ -719,6 +719,44 @@ test("hub.chat for a saved Chat no tab shows reads its saved messages, with the 
   }
 });
 
+test("a Chat has one name on the phone too, the one round one settled: a later title of its agent's changes neither hub.list's row nor hub.chat, no state event and no row a watched list hears has it, and the saved Chat keeps the name once its tab is closed", async () => {
+  const c = await hub();
+  const names = { first: `Kyoto rooms ${run}`, later: `Osaka maps ${run}` };
+  let uid = null;
+  const answers = async () => {
+    const row = (await c.call("hub.list", {})).conversations.find(r => r.id === uid);
+    return { row: row.title, chat: (await c.call("hub.chat", { chatId: uid })).title };
+  };
+  try {
+    uid = await chrome(
+      `
+      await S.openPanel();
+      g.setMode("chat");
+      const tab = await openTab(arg.url);
+      return (await ask(tab, "Which rooms are free TITLE:" + arg.first)).uid;
+    `,
+      { url: page("settled"), first: names.first }
+    );
+    assert.equal((await c.call("hub.chat", { chatId: uid, watch: true })).title, names.first);
+    await c.call("hub.list", { watch: true });
+    const from = c.frames.length;
+    assert.deepEqual(await c.call("hub.reply", { chatId: uid, text: `And in April TITLE:${names.later}` }), { chatId: uid, queued: false });
+    const latest = await chrome(`const conv = A.liveChats.get(arg.uid); await S.until(() => !conv.busy && conv.sessionTitle === arg.later, 60000); return conv.sessionTitle;`, { uid, later: names.later });
+    assert.equal(latest, names.later, "the agent did retitle its session");
+    assert.deepEqual(await answers(), { row: names.first, chat: names.first });
+    await chrome(`win.gBrowser.removeTab(tabOf(arg), { animate: false }); await S.until(() => !A.liveChats.has(arg) && A.savedChats.has(arg), 5000); return true;`, uid);
+    await c.next((f, i) => i >= from && f.event === "hub.chat" && f.params.change === "state" && f.params.tabOpen === false, 10000);
+    await c.next((f, i) => i >= from && f.event === "hub.list" && f.params.row?.id === uid && f.params.row.tabOpen === false, 10000);
+    assert.deepEqual(await answers(), { row: names.first, chat: names.first }, "saved, with no tab");
+    const heard = events(c, "hub.list", from).filter(e => e.row?.id === uid).map(e => e.row.title);
+    heard.push(...events(c, "hub.chat", from).filter(e => e.change === "state").map(e => e.title));
+    assert.deepEqual([...new Set(heard)], [names.first]);
+  } finally {
+    c.close();
+    await cleanup([], [uid]);
+  }
+});
+
 test("hub.reply into a Chat: at once when idle with its tab's page then, and when it waits for the turn's end, with its tab's page as it goes out; at most 5 of the phone's wait (ZEN_HUB_LIMIT), as the list's row counts them; no tab, tab_closed; an unknown chatId, or a taskId given as one, ZEN_HUB_NOT_FOUND", async () => {
   const c = await hub();
   let uid = null;
