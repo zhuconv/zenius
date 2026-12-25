@@ -249,12 +249,12 @@ describe("zenius doctor", () => {
     assert.deepEqual(checks.daily.details, ["Not checked: dev.* methods (Zen isn't answering); navigator.webdriver (Zen isn't answering)."]);
   });
 
-  it("warns on a Gecko neither tested Zen has: 161 and 162 pass, 160 and 163 warn, naming both builds", async () => {
+  it("warns on a Gecko neither tested Zen has: 162 passes, 161 and 163 warn, naming both builds", async () => {
     const fixture = install();
     for (const [milestone, status] of [
-      ["160.0.1", "warn"],
-      ["161.0.1", "ok"],
+      ["161.0.1", "warn"],
       ["162.0.1", "ok"],
+      ["162.0.2", "ok"],
       ["163.0", "warn"],
     ] as const) {
       writeFileSync(join(fixture.app, "platform.ini"), `[Build]\nBuildID=20261111122308\nMilestone=${milestone}\n`);
@@ -262,7 +262,7 @@ describe("zenius doctor", () => {
       assert.equal(zen.status, status, `Gecko ${milestone}`);
       assert.deepEqual(
         zen.details,
-        status === "warn" ? ["zenius is tested with Zen 1.25.1b and 1.27.1b (Gecko 161 and 162); this Gecko may break it."] : [],
+        status === "warn" ? ["zenius is tested with Zen 1.27.1b and 1.28b (Gecko 162); this Gecko may break it."] : [],
         `Gecko ${milestone}`
       );
     }

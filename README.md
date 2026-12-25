@@ -49,7 +49,7 @@ under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 ## Quick Start
 
-zen(ius) runs on macOS and Linux, with Zen 1.25.1b and 1.27.1b. It's used
+zen(ius) runs on macOS and Linux, with Zen 1.27.1b and 1.28b. It's used
 daily on macOS and tested headless on Linux. Windows isn't tested.
 
 ### 0. Get Zen

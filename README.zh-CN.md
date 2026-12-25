@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/8ea1391b-c35d-4df3-8ca4-e99a7da6968a
 
 ## 快速开始
 
-zen(ius) 支持 macOS 和 Linux，配合 Zen 1.25.1b 和 1.27.1b 使用。我们每天在 macOS 上用它，并在 Linux 上做无头测试。Windows 尚未测试。
+zen(ius) 支持 macOS 和 Linux，配合 Zen 1.27.1b 和 1.28b 使用。我们每天在 macOS 上用它，并在 Linux 上做无头测试。Windows 尚未测试。
 
 ### 0. 安装 Zen
 
