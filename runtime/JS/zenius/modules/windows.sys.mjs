@@ -7,6 +7,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   ZenWindowSync: "resource:///modules/zen/ZenWindowSync.sys.mjs",
   ZeniusService: "chrome://userscripts/content/zenius/modules/service.sys.mjs",
+  // Load with the first tab an agent opens, not at startup (I4).
+  giveWay: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
+  noteMoved: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
 });
 
 /** Browser windows whose workspaces are usable, most recently used first. */
@@ -567,6 +570,8 @@ export function fillCopies(tabs, win) {
     made.push(copy);
     notePlacing(tab);
     syncCopies(tab);
+    // Zen lists it second, as a tab just opened, but no one opened it here.
+    lazy.giveWay(copy);
   }
   for (const copy of made) {
     // From the copy that holds the page: Zen syncs a label and an icon from it only.
@@ -675,9 +680,10 @@ export function stopFollowingWindowSync() {
  * handler that made and placed the tab's copies: before the window paints,
  * and before the view keeper, which waits for the tab's sync id, puts each
  * window's view back. So a copy that passed through the Space a window
- * shows leaves it unseen. After an icon change, an agent's page's copies
- * get its icon (copyIcon). Any other event costs a type check, and a
- * lookup or an attribute check.
+ * shows leaves it unseen. After any tab's open or move, the copies that gave
+ * way in Ctrl+Tab's order follow it there (noteMoved). After an icon change,
+ * an agent's page's copies get its icon (copyIcon). Any other event costs a
+ * type check, and a lookup or an attribute check.
  *
  * @param {Event} event
  */
@@ -691,16 +697,12 @@ function afterWindowSync(event) {
   }
   const tab = event.target;
   const until = tab ? repairing.get(tab) : undefined;
-  if (!until) {
-    return;
-  }
-  if (until < Date.now()) {
+  if (until && until < Date.now()) {
     repairing.delete(tab);
-    return;
-  }
-  if (syncId(tab) && syncsTab(tab)) {
+  } else if (until && syncId(tab) && syncsTab(tab)) {
     repairNow(tab);
   }
+  lazy.noteMoved(tab);
 }
 
 /** pages.sys.mjs's TASK_ATTR, on every copy of an agent's page. pages imports this module. */
@@ -830,6 +832,7 @@ function moveCopiesInto(tabs, win, box, uuid) {
       copy.setAttribute("zen-workspace-id", uuid);
       box.insertBefore(copy, ref);
     });
+    lazy.noteMoved(copy);
     before = copy;
     moved++;
   }

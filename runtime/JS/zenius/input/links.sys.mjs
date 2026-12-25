@@ -48,7 +48,7 @@ const PATCHED = Symbol("zenius.links");
  */
 export const LINK_ACTORS = Object.freeze({
   // Zen 1.25b: a Glance, a split view and a little window, each on the
-  // modifiers its pref names (zen.glance.activation-method and the like).
+  // modifiers its pref names (zen.glance.activation-modifiers and the like).
   ZenContentHandler: {
     parentModule: "resource:///actors/ZenContentHandlerParent.sys.mjs",
     parentClass: "ZenContentHandlerParent",

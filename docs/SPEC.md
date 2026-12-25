@@ -399,7 +399,9 @@ without taking focus from the user.
   or active workspace. It never focuses or raises a window, never moves
   keyboard focus away from the user's focused element, never moves the OS
   cursor, and never opens panels or popups over the user's view (download
-  panel, notifications). The update prompt isn't agent activity (PROTOCOL,
+  panel, notifications). With Zen's recently used order for Ctrl+Tab on, it
+  doesn't change where the user's next Ctrl+Tab goes either (SPI, "Watching
+  a task"). The update prompt isn't agent activity (PROTOCOL,
   "The update prompt"). It offers a newer zenius in Zen's app menu, and no
   agent in the sandbox can put one up: either an installer waits to install
   the release and names it in a file that such an agent can't write, or

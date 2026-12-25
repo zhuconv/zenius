@@ -493,6 +493,7 @@ class UiController {
           service.noteBeforeStartInput?.(browser, kind);
         }
       },
+      noteUnpausedInput: browser => service.noteUnpausedInput?.(browser),
       // A tab an ended task kept, for the reply that gives the task back.
       finishedTaskOf: tab => service.finishedTaskOf?.(tab) ?? null,
       noteKeptInput: (rec, browser, kind) => service.noteKeptInput?.(rec, browser, kind),

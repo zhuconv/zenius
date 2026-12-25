@@ -13,6 +13,7 @@ runtime/JS/zenius/
     server.sys.mjs                 NDJSON over the Unix socket
     spaces.sys.mjs, pages.sys.mjs  task spaces on Zen workspaces; managed pages p1, p2, …
     windows.sys.mjs                host window, tab enumeration, background tab creation, viewState()
+    ctrltab.sys.mjs                agents' tabs in Zen's recently used order for Ctrl+Tab
     errors.sys.mjs                 ZenError and codes (safe to import in content processes)
     serialize.sys.mjs              toJSONSafe() for results (both processes)
     sandbox.sys.mjs                evalAsync()/evalFunction() in sandboxes (both processes)
@@ -905,13 +906,14 @@ zenius treats a tab's copies as one tab:
 - **Shown, and counted once.** `isShown(tab)` is true when any copy is
   shown in its window. Tab lists keep one element per tab, the live copy:
   `tabsInWorkspace`, `pages.tabsOf`, `tabs.list`, `spaces.list`.
-- **Marks on every copy.** The session values `zenius` and `zenius-own` and
-  the tag `zenius-task` go on every copy: copies in windows opened later
-  and copies Zen remakes (pin, unpin, Essentials, split view) get them on
-  their `TabOpen`. `isUserOwn(tab)` is true when any copy has the mark, and
-  a tab the user's own tab opens is their own too (`noteOpenedTab`).
-  Keep-alive is on the live copy. A tab's id (`t12`) is the same for every
-  copy.
+- **Marks on every copy.** The session values `zenius`, `zenius-own` and
+  `zenius-unused` (an agent's tab the user hasn't been on yet: "Watching a
+  task") and the tag `zenius-task` go on every copy: copies in windows
+  opened later and copies Zen remakes (pin, unpin, Essentials, split view)
+  get them on their `TabOpen`. `isUserOwn(tab)` is true when any copy has
+  the mark, and a tab the user's own tab opens is their own too
+  (`noteOpenedTab`). Keep-alive is on the live copy. A tab's id (`t12`) is
+  the same for every copy.
 - **Restart.** Zen restores every window with its copies, one state per
   tab (measured with two windows). The rebuild finds one page per tab and
   gives every copy the marks any copy has.
@@ -2544,6 +2546,37 @@ deadline += await ctx.gate();
     system group at the window before Zen's tab box and ctrlTab see it, and
     the rest of that press is swallowed. Whenever the window doesn't watch,
     ⌃Tab is Zen's: the listeners are in only during a watch.
+  - Zen can take ⌃Tab in recently used order
+    (`browser.ctrlTab.sortByRecentlyUsed`, off by default): each window
+    keeps a list of its tabs, puts every new tab second in it, and a quick
+    ⌃Tab goes to the second (with only two tabs in view, to the other one).
+    A tab an agent opens gives way there (`modules/ctrltab.sys.mjs`): it's
+    out of the list of a window that shows another Space, and last in the
+    list of one that shows its own. So it doesn't change where the user's
+    next ⌃Tab goes.
+    - It holds for a task's pages, the tabs its pages open, and every
+      window's copy of them. A tab the user opens, or makes from one of
+      these, keeps the place Zen gives it. So does one they may have opened
+      from a task's page: while the task is paused or they hold it, or
+      within 1 s of input of theirs on that page that pauses nothing
+      (`noteUnpausedInput`): a click in the 3 s after Resume agent, or Cmd
+      or Ctrl+Enter.
+    - It holds until the user has been on the tab, in any window: from
+      then on its places are Zen's. Until then every copy carries the
+      session value `zenius-unused` (`UNUSED_KEY`). It names the tab's sync
+      id, so it doesn't count on a tab the user makes from this one, which
+      gets a copy of the value.
+    - Zen builds the list anew, by `lastAccessed`, when the setting goes
+      on, once a window's session is restored, and after each Space switch.
+      The tabs the value counts on then go last again:
+      `ctrlTab._initRecentlyUsedTabs` has a wrapper in each window, which
+      runs Zen's own first. A Zen without `ctrlTab`, or without that method,
+      keeps its own order, and agents open tabs all the same.
+    - After a switch to the Agents Space, or to a Space an earlier version
+      made for a task, Zen's order stands: a user who goes there by hand
+      goes between its latest tabs.
+    - The module loads with the first tab an agent opens, or with a window
+      that registers once the method modules have loaded (I4).
   - Picking a tab outside the task, or another Space, ends the watch where
     the user went. There's no Back control.
   - The task's end doesn't end it (the user reaches for ⌃Tab right then).
@@ -4977,7 +5010,7 @@ its task (`input/links.sys.mjs`).
   first (openLinkIn's `w.focus()`, even for a tab in the background), and a
   window for Shift. Zen's handler opens, by its prefs, a Glance over the
   window's selected tab, a split view that selects a new tab in the user's
-  Space, or a little window (1.25b: `zen.glance.activation-method` shift,
+  Space, or a little window (1.25b: `zen.glance.activation-modifiers` shift,
   `zen.splitView.link-activation-method` alt,
   `zen.little-window.link-activation-method` accel+alt); 1.24.x has the
   Glance alone, on Alt. A new window or a little window becomes the active

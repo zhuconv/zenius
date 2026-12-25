@@ -69,6 +69,16 @@ function prefsFile(prefs) {
   return file;
 }
 
+/** Remove what earlier tests left that counts as agent work at a start. */
+export async function removeAgentWork() {
+  const work = await h.chrome(
+    `return ctx.spaces.records().filter(r => !r.gone && (r.kind === "task" || r.ownership !== "user")).map(r => r.id);`
+  );
+  for (const space of work) {
+    await h.remove(space);
+  }
+}
+
 /** Quit Zen as the user does (it saves its session), then start it with these prefs. */
 export async function restart(prefs, opts) {
   await h.chrome(`await ctx.service.flushState(); return true`);

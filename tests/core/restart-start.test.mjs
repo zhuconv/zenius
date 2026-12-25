@@ -16,6 +16,7 @@ import {
   killAndStart,
   listedIds,
   notRestored,
+  removeAgentWork,
   restart,
   saveSession,
   startRestart,
@@ -94,16 +95,6 @@ test("a start that restores no tabs ends every task, and the empty Agents Space 
     { uuid: null, zen: false }
   );
 });
-
-/** Remove what earlier tests left that counts as agent work at a start. */
-async function removeAgentWork() {
-  const work = await h.chrome(
-    `return ctx.spaces.records().filter(r => !r.gone && (r.kind === "task" || r.ownership !== "user")).map(r => r.id);`
-  );
-  for (const space of work) {
-    await h.remove(space);
-  }
-}
 
 // A kill or a crash before Zen's own file has caught up brings back its
 // Space list from before (SPI, "The Agents Space's mark"). These kill Zen

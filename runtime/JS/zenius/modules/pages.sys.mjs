@@ -47,6 +47,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   SessionStore: "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   // Load with the first agent call that needs them, not at startup (I4).
+  giveWay: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
+  noteAgentTab: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
   redactText: "chrome://userscripts/content/zenius/content/signin.sys.mjs",
   showsSignInResult: "chrome://userscripts/content/zenius/observe/signin.sys.mjs",
 });
@@ -170,6 +172,45 @@ const SECRET_SITES_MAX = 64;
  * at the hold's end, and travels as the secret step's mark does.
  */
 export const HELD_TAB_KEY = "zenius-held";
+
+/**
+ * The session value on every copy of a tab an agent opened, until the user
+ * has been on it in any window: unused, it goes last in their Ctrl+Tab order
+ * (modules/ctrltab.sys.mjs). lastAccessed can't tell a used tab: for one
+ * nobody has selected, it's when the tab opened. The session keeps the value
+ * through a restart.
+ *
+ * It names the tab's sync id, as a task's value does (ownValue): Firefox
+ * copies it into the tabs the user makes from this one, and those are theirs.
+ * A new tab has no id until window sync has handled its open (noteMoved).
+ */
+export const UNUSED_KEY = "zenius-unused";
+const NO_ID_YET = "new";
+
+/** Did an agent open this tab, and the user not use it yet? */
+export function isUnused(tab) {
+  const value = rawValue(tab, UNUSED_KEY);
+  return value === NO_ID_YET || (!!value && value === syncId(tab));
+}
+
+/** Note on every copy of a tab that an agent opened it (true), or that the user has used it (false). */
+export function setUnused(tab, unused) {
+  for (const copy of copiesOf(tab)) {
+    const value = unused ? (syncId(copy) ?? NO_ID_YET) : null;
+    try {
+      if (rawValue(copy, UNUSED_KEY) === value) {
+        continue;
+      }
+      if (value) {
+        lazy.SessionStore.setCustomTabValue(copy, UNUSED_KEY, value);
+      } else {
+        lazy.SessionStore.deleteCustomTabValue(copy, UNUSED_KEY);
+      }
+    } catch (e) {
+      log(`writing a tab's ${UNUSED_KEY} failed`, e.message);
+    }
+  }
+}
 
 /** A step's session value on a tab (SECRET_TAB_KEY, HELD_TAB_KEY), its own or another copy's, or null. */
 function stepValueOf(tab, key) {
@@ -459,6 +500,7 @@ export class Pages {
         userContextId: space.userContextId ?? 0,
         place: t => this.#place(space, t),
       });
+      lazy.noteAgentTab(tab);
       // Window sync copies the tab into the other windows from inside the
       // add, or, when this runs in a promise job, from its queue right
       // after: keep every window's view until it has.
@@ -866,7 +908,8 @@ export class Pages {
           break;
         }
       }
-      for (const key of [TAB_VALUE_KEY, OWN_TAB_KEY, SECRET_TAB_KEY, HELD_TAB_KEY]) {
+      const wasUnused = isUnused(tab);
+      for (const key of [TAB_VALUE_KEY, OWN_TAB_KEY, SECRET_TAB_KEY, HELD_TAB_KEY, UNUSED_KEY]) {
         const value = others.map(copy => rawValue(copy, key)).find(Boolean);
         if (value && rawValue(tab, key) !== value) {
           try {
@@ -875,6 +918,10 @@ export class Pages {
             log("copying a tab's session value to its copy failed", e.message);
           }
         }
+      }
+      if (!wasUnused && isUnused(tab)) {
+        // Zen lists a new copy second, as a tab just opened. An agent's gives way.
+        lazy.giveWay(tab);
       }
       const tag = others.map(copy => copy.getAttribute(TASK_ATTR)).find(Boolean);
       if (tag && tab.getAttribute(TASK_ATTR) !== tag) {

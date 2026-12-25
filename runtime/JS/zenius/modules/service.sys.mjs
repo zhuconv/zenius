@@ -14,6 +14,7 @@ import {
   secretMarkOf,
   secretSitesOf,
   secretTaskOf,
+  setUnused,
 } from "chrome://userscripts/content/zenius/modules/pages.sys.mjs";
 import {
   addingAgentTab,
@@ -99,6 +100,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
   holdingInTask: "chrome://userscripts/content/zenius/modules/handoff.sys.mjs",
   releaseHold: "chrome://userscripts/content/zenius/modules/handoff.sys.mjs",
   releaseHolds: "chrome://userscripts/content/zenius/modules/handoff.sys.mjs",
+  // Agents' tabs in the Ctrl+Tab order: with the first one, or with a
+  // window that registers once the methods have loaded (I4).
+  followCtrlTab: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
+  noteAgentTab: "chrome://userscripts/content/zenius/modules/ctrltab.sys.mjs",
   // The parent backstops load with a task's first page, not at startup (I4).
   setBackstops: "chrome://userscripts/content/zenius/modules/backstops.sys.mjs",
   // So does keeping task pages out of the user's history.
@@ -162,6 +167,8 @@ const USER_INPUT_WAIT_MS = 2000;
 const EARLY_LOAD_WAIT_MS = 30_000;
 /** How long a tab the agent takes waits for its documents' guards. */
 const GUARD_TIMEOUT_MS = 2000;
+/** A tab a task's page opens this soon after input of the user's there, which paused nothing, may be theirs (noteUnpausedInput). */
+const USER_OPENS_MS = 1000;
 /** How long a call on a restored page waits for its document to reach the parent (#untilRestoredChecked), when the call names no timeout. */
 const RESTORED_CALL_WAIT_MS = 10_000;
 /** The methods that replace a page's document or give it up, so a restored one still to come costs nothing. */
@@ -680,12 +687,18 @@ class Service {
       // the end).
       this.pages.markCopies(win.gZenWorkspaces.allStoredTabs);
     }
+    if (this.#methodsLoaded && win.gZenWorkspaces?.workspaceEnabled) {
+      // After the marks, which say whose tabs give way in Ctrl+Tab's order.
+      lazy.followCtrlTab(win);
+    }
     // A workspace switch selects that Space's tab: tabs placed at the bottom
     // of the Agents Space while it showed can join their task. After Zen's
     // own handlers, which finish the switch.
     win.addEventListener("TabSelect", () => {
-      // The user's selection of a task tab makes it the task's front tab.
+      // The user's selection of a task tab makes it the task's front tab,
+      // and one they've used.
       this.pages.noteFront(win.gBrowser.selectedTab);
+      setUnused(win.gBrowser.selectedTab, false);
       if (this.pages.unsettled) {
         win.setTimeout(() => this.pages.settle(), 0);
       }
@@ -1028,6 +1041,11 @@ class Service {
    * - An open with no opener (noopener, a plain target=_blank link, a
    *   middle click) has a group of its own: it's the agent's while the
    *   agent drives the page, else the user's (noteOpenedTab).
+   * `maybeTheirs`: the user may have opened it. Their own click on a page
+   * the agent drives pauses its task first (ui/takeover.sys.mjs), and input
+   * there that doesn't is noted (noteUnpausedInput). An action of the
+   * agent's already under way can open one then too, and nothing tells the
+   * two apart.
    */
   popupRoute(options) {
     const opener = options?.openerBrowser ?? options?.openWindowInfo?.parent?.top?.embedderElement ?? null;
@@ -1039,13 +1057,30 @@ class Service {
       return null;
     }
     const linked = !!options?.openWindowInfo && !options.openWindowInfo.forceNoOpener;
+    const maybeTheirs = control.space.paused || Date.now() - (this.#unpausedInput.get(opener) ?? -Infinity) < USER_OPENS_MS;
     if (linked && this.spaces.isAgentTask(control.space)) {
-      return { space: control.space, openerPage: control.page, hold: control.space.ownership !== "agent" };
+      return { space: control.space, openerPage: control.page, hold: control.space.ownership !== "agent", maybeTheirs };
     }
     if (control.space.ownership !== "agent") {
       return null;
     }
-    return { space: control.space, openerPage: control.page };
+    return { space: control.space, openerPage: control.page, maybeTheirs };
+  }
+
+  /** A page's <browser> → when input of the user's last reached it and paused nothing (noteUnpausedInput). */
+  #unpausedInput = new WeakMap();
+
+  /**
+   * The user's input reached a page and pauses no task, though it may open a
+   * tab from there (the takeover listener): a click just after Resume agent,
+   * or Enter with Cmd, Ctrl or Alt. Kept apart from spaces.noteUserInput,
+   * which holds off an agent's takeOver for 10 s, and noteBeforeStartInput,
+   * which takes a key for typing: such an Enter should do neither.
+   *
+   * @param {Element} browser
+   */
+  noteUnpausedInput(browser) {
+    this.#unpausedInput.set(browser, Date.now());
   }
 
   /**
@@ -2342,7 +2377,7 @@ class Service {
    * wrapper calls this at the window's delayed startup.
    *
    * @param {Window} popupWin
-   * @param {{space: object, openerPage: object, hold?: boolean}} route  popupRoute's
+   * @param {{space: object, openerPage: object, hold?: boolean, maybeTheirs?: boolean}} route  popupRoute's
    * @returns {object|null}  the new page
    */
   joinPopupWindow(popupWin, route) {
@@ -2382,8 +2417,12 @@ class Service {
   }
 
   /** Label a popup tab that popupRoute claimed and put it in its space. */
-  adoptPopup(win, tab, { space, openerPage, hold = false }) {
+  adoptPopup(win, tab, { space, openerPage, hold = false, maybeTheirs = false }) {
     this.pages.moveIn(space, tab);
+    // One the user may have opened keeps its place in their Ctrl+Tab order.
+    if (!hold && !maybeTheirs) {
+      lazy.noteAgentTab(tab);
+    }
     // Popups get labels whatever the budget, as in Ego.
     const page = this.pages.register(space, tab, "agent", { opener: openerPage.label });
     // One a held step's page opens during the user's hold joins its hold

@@ -157,6 +157,9 @@ function keyCounts(e, mac) {
  *   ownership (the core's spaces.noteUserInput); for a page whose document
  *   Zen loaded before zenius started, it's theirs at the agent's first call
  *   (the core's noteBeforeStartInput)
+ * @property {(browser: Element) => void} [noteUnpausedInput]
+ *   input of the user's that pauses nothing, though it may open a tab from
+ *   the page (the core's noteUnpausedInput)
  * @property {(tab: Element) => (object|null)} [finishedTaskOf]
  *   the ended task that kept `tab` open at its finish, or null (the core's
  *   finishedTaskOf, which follows a page moved to another window)
@@ -278,6 +281,11 @@ export class Takeover {
     }
     const kind = classifyInput(event);
     if (!kind) {
+      // An Enter that isn't typing has Cmd, Ctrl or Alt with it: on a link,
+      // it opens a tab. It pauses nothing, yet that tab is the user's doing.
+      if (event.key === "Enter") {
+        this.host.noteUnpausedInput?.(browser);
+      }
       return skip("notInput");
     }
     const tab = win.gBrowser?.getTabForBrowser(browser);
@@ -315,6 +323,7 @@ export class Takeover {
       return skip("held");
     }
     if (!this.handleInput(hit.rec, tab, kind)) {
+      this.host.noteUnpausedInput?.(browser);
       return skip("grace");
     }
     this.stats.counted++;
