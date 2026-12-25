@@ -812,8 +812,29 @@ test("round one settles a chat's name, and only the user's Rename changes it aft
   assert.deepEqual(out.chats.untitled, { once: null, settled: LONG_CUT, row: LONG_CUT, latest: late, back: LONG_CUT, reset: null }, "and one with no title in round one");
 });
 
+/**
+ * What 0.3.0 saved, as if it had saved it just now: its times all move by
+ * one offset, the last of them to this moment. zenius keeps an ended task's
+ * entry for a day (spaces.sys.mjs, keptEndedFeed), so at their own times the
+ * two in it would be gone a day after the file was made.
+ */
+function savedJustNow() {
+  const text = readFileSync(join(FIX, "saved-0.3.0.json"), "utf8");
+  // In ms since 1970; no other number in the file is near that size.
+  const isTime = value => Number.isInteger(value) && value > 1e12;
+  const times = [];
+  JSON.parse(text, (key, value) => {
+    if (isTime(value)) {
+      times.push(value);
+    }
+    return value;
+  });
+  const offset = Date.now() - Math.max(...times);
+  return JSON.parse(text, (key, value) => (isTime(value) ? value + offset : value));
+}
+
 test("tasks and chats 0.3.0 saved keep the names it showed, settled as they load, each Rename over its task's own; a later title or zenius task renames none; saved again, nothing else of them changes; and the zenius tasks it saved, two of them with a Rename for their own name, load as it saved them, with nothing rewritten", async () => {
-  const saved = JSON.parse(readFileSync(join(FIX, "saved-0.3.0.json"), "utf8"));
+  const saved = savedJustNow();
   const out = await chrome(
     `
     const { Spaces } = ChromeUtils.importESModule("chrome://userscripts/content/zenius/modules/spaces.sys.mjs");

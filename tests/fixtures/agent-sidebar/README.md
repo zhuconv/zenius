@@ -10,7 +10,7 @@ steps go through this checkout's own `zenius mcp` to the test's instance.
 | `config.mjs` | Writes a sidebar config with only the mock: `mock` (looks like codex-acp) and `mockclaude` (like claude-agent-acp) |
 | `mock_agent.py` | The mock ACP agent; its docstring lists the prompt keywords |
 | `serve.mjs`, `www/` | The pages, on 127.0.0.1:47231 |
-| `saved-0.3.0.json` | What 0.3.0's own save code left of a few tasks and chats, with the names it showed for each: `tests/ux/names.test.mjs` loads them |
+| `saved-0.3.0.json` | What 0.3.0's own save code left of a few tasks and chats, with the names it showed for each: `tests/ux/names.test.mjs` loads them, with their times moved to the run's |
 | `fixture-tasks.mjs` | Writes `agent-sidebar-tasks.json` into a profile before its Zen starts: Needs you ×2, Done ×3, fixed ages |
 | `chrome.mjs` | Runs chrome JS in a dev Zen (dev.evalChrome) with `scene.js`'s helpers first |
 | `scene.js` | The helpers, `S`: `until` (throws at its timeout, naming what it waited for; `{ soft: true }` gives the last value instead), `openTab`, `openPanel`, `ask`, `state` |

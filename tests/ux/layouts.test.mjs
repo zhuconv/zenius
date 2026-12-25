@@ -139,6 +139,9 @@ test("in each sidebar layout the strip and the panel stay in the window, the pil
     } finally {
       reset();
       await back();
+      // Zen turns compact mode off once its animation ends, and only then
+      // writes the pref that a new window opens by, as the next test's does.
+      await until(() => gZenCompactModeManager.preference === compactWas && Services.prefs.getBoolPref("zen.view.compact.enable-at-startup", false) === compactWas, 5000);
     }
   `);
   for (const [layout, got] of Object.entries(out)) {

@@ -430,6 +430,11 @@ test("IME from an open address bar, the cursor put in our UI by code: the panel'
     let page = null;
     const res = {};
     const search = () => win.document.querySelector("#zenius-sidebar-directory .asb-dir-search input");
+    // All tasks keeps its search as it closes, and lists only what matches.
+    const clearSearch = () => {
+      search().value = "";
+      search().dispatchEvent(new win.Event("input", { bubbles: true }));
+    };
     try {
       const panel = await S.openPanel();
       page = await openPage(arg.url);
@@ -442,9 +447,7 @@ test("IME from an open address bar, the cursor put in our UI by code: the panel'
       res.dirBar = await openAddressBar("⌘L");
       g.toggleDirectory();
       res.dirFocused = !!(await S.until(() => search() && fm.focusedElement === search(), 5000));
-      // A search an earlier test left.
-      search().value = "";
-      search().dispatchEvent(new win.Event("input", { bubbles: true }));
+      clearSearch();
       press("a");
       compose("ni");
       commitWith("你");
@@ -452,6 +455,9 @@ test("IME from an open address bar, the cursor put in our UI by code: the panel'
       res.dir = { search: search()?.value ?? null, page: page.field() };
       return res;
     } finally {
+      if (search()) {
+        clearSearch();
+      }
       g.closeDirectory();
       await tidy(page);
     }
