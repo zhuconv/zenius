@@ -10,10 +10,11 @@ tests in the same commit.
     files (`PDF_READERS`) gets the file itself, so it sees figures and
     scanned pages too, when the PDF has at most 30 pages and 16 MB
     (`PDF_FILE`); the child reads it from pdf.js once pdf.js has it whole.
-    Claude Code gets it in the prompt. Gemini's prompts can't carry one, so
-    zenius writes it into the chat's own folder (`geminiPdf`), and the
-    PDF's text, which goes too, names the file for agy's `read_file`, which
-    shows each page as an image with its text. A larger PDF goes as its
+    Claude Code gets it in the prompt. For Gemini, zenius writes it into the
+    chat's own folder (`geminiPdf`), and the PDF's text, which goes too,
+    names the file for agy's `read_file`, which shows the model its pages as
+    images. (agy's prompts carry a PDF since 1.5.27; zenius doesn't use that
+    yet.) A larger PDF goes as its
     text, and so does every PDF to Codex, whose prompts can't carry a PDF
     file yet: a note in the chat then says what the agent can't see,
     Codex's citing openai/codex#1797 as a link (`pdfTextNote`, the note's
@@ -79,14 +80,15 @@ tests in the same commit.
   - Where a title comes from: the agents
     title their sessions themselves, in the language of the first question,
     and say so over ACP (`session_info_update`): Claude Code's title comes a
-    few seconds into the first turn, Codex's once that turn has ended, and
-    agy's from its session list (`session/list`), which the sidebar reads as
-    each of agy's turns ends. The title is saved with the task or the chat
-    (`sessionTitle`), and a chat that starts over drops it. It is only a
-    name: it never links a chat to a zenius task nor renames one. The
-    agent makes it from the question's text, which can hold the user's
-    selection or an earlier chat, so a page's words can reach it as they
-    can reach an answer; it shows on one line, at most 80 characters. A
+    few seconds into the first turn, agy 1.6's a second or two into a turn,
+    and Codex's once the first turn has ended. agy's session list
+    (`session/list`) has its titles too, and the sidebar reads it as each of
+    agy's turns ends, for one it didn't hear. The title is saved with the
+    task or the chat (`sessionTitle`), and a chat that starts over drops it.
+    It is only a name: it never links a chat to a zenius task nor renames
+    one. The agent makes it from the question's text, which can hold the
+    user's selection or an earlier chat, so a page's words can reach it as
+    they can reach an answer; it shows on one line, at most 80 characters. A
     title that is only a question the user asked, whole or cut with an
     ellipsis, as Claude Code's is when it can't make one, names nothing
     (`questionAgain`). Nor does one that is a part of the prompt, as Claude
@@ -232,7 +234,8 @@ tests in the same commit.
     (`leaveTask`). Why: the user isn't at that window.
 - **The agent's own ask**: Work's agent asks with its own tool, Claude
   Code's AskUserQuestion or Codex's request_user_input, which its adapter
-  turns into ACP's `elicitation/create`. The sidebar declares
+  turns into ACP's `elicitation/create`, as agy does its `ask_question`,
+  which Gemini has in Chat too. The sidebar declares
   form elicitation in `initialize`, never url mode, so no agent can have it
   open a link. An ask holds the turn as a message of role `ask` (the
   agent's tool step gives way to it) and the task needs the user, with its
@@ -261,13 +264,16 @@ tests in the same commit.
   zenius's, the session's only server, whatever its `_meta` or message
   say: only the adapter sets that id, for the agent's own ask, and both
   adapters pass a server's form on without one (codex-acp with the
-  `_meta` Codex hands it, which may be the server's own). This rests on
-  the pinned adapters' shapes, checked again at each update. Url mode, a
-  field the card can't show, and an ask outside a turn are declined
-  unseen too. Codex 0.169.0 offers request_user_input in its Default
-  mode only with its feature `default_mode_request_user_input`, which
-  Work's process turns on.
-  The text rule above stays as the fallback.
+  `_meta` Codex hands it, which may be the server's own). From agy, only
+  a form with the fields of its own `ask_question`, in a call of it that
+  the chat shows, is Gemini's ask: any other is declined unseen, in Chat
+  and in Work, also one that looks like Claude Code's or Codex's ask. This
+  rests on the pinned shapes, the adapters' and agy's, checked again at
+  each update. Url mode, a field the card can't show, and an ask outside
+  a turn are declined unseen too. Codex 0.169.0 offers request_user_input
+  in its Default mode only with its feature
+  `default_mode_request_user_input`, which Work's process turns on. The
+  text rule above stays as the fallback.
   - The user's phone can answer an open ask too, or Skip it (zenius's hub
     socket, `hub.answer`: PROTOCOL "Hub"), by the card's rules (a pick or
     words for every question, one pick unless it's a several-pick, words
@@ -1265,10 +1271,9 @@ token and shows no row.
   - What an agent sees of a page is in those transcripts: its text, and, for
     Claude Code and Codex, an image from `look_at_page`, which goes to their
     model. Claude Code also saves a copy of the image in its session's
-    `tool-results` folder. Gemini has seen only very small images: in a test
-    with agy 1.5.25, a larger one reached its model as the path of a file
-    agy saved, and the sidebar refused to let it read that file. zenius
-    itself writes no file of an image.
+    `tool-results` folder. Gemini's model gets less of a large result (The
+    agents' limits, below), and agy keeps the rest in zenius's Gemini home.
+    zenius itself writes no file of an image.
   - A file of another version is left unread, and the next save writes
     over it, as with the tasks file.
   - An earlier chat is a saved one no tab shows, which the empty Chat view
@@ -1540,67 +1545,132 @@ config.json is only read.
   a plugin's hooks don't run in its chats and tasks. Claude Code's and
   Gemini's sessions keep the user's own hooks out.
 - Gemini is a config.json agent whose command is named `agy` and whose
-  first argument is `acp` (`adapterOf`); one process serves its Chat and
-  Work sessions. Its limits hold whatever config.json says:
+  first argument is `acp` (`adapterOf`). Its limits hold whatever
+  config.json says:
   - Its arguments are zenius's (`geminiArguments`): `acp --sandbox
     --include-default-customizations=false --disable-telemetry
     --gemini-dir=<profile>/agent-sidebar-gemini`. That Gemini home is
     zenius's (`geminiHome`), so the user's own `~/.gemini` settings, MCP
-    servers, hooks, skills and GEMINI.md stay out. Before each start
-    zenius copies the user's sign-in in from
-    `~/.gemini/antigravity-cli/antigravity-oauth-token` (0600, in folders
-    of 0700; none when they aren't signed in), and writes its
-    `config/hooks.json`. The test-only pref `uc.agent-sidebar.gemini-sign-in`
-    names another file to copy. Undo backs up that home, then removes it,
-    as it does the workspace.
-  - That hooks.json (`geminiHooks`) answers agy before every tool call, by
-    the tool's name, in four groups whose matchers take every name between
-    them: web search, the agent's plan, its questions to the user and
-    zenius's docs as MCP resources run; a file read runs only inside the
-    session's folder or its process's empty one (`deny_unless_prior_grant`),
-    and anywhere else is refused unasked; a call of zenius's server asks the sidebar; every
-    other name is refused before it runs. That takes in commands, edits,
-    schedules, subagents, workflows, swarms, messages to other agents,
-    background tasks, and any tool a later agy adds. In agy 1.5's Default
-    mode a schedule, a subagent, a workflow or a swarm starts without asking
-    first, so the mode alone wouldn't stop them.
-  - The sidebar allows a call of zenius's server that agy showed, at once:
-    its docs and `offer_work` in Chat, any of its tools in Work. It refuses every other
-    request unseen. agy names zenius's tools `mcp_zenius_<tool>`, or, as agy
-    1.5.24 may, with their server's id (8 hex digits, its folder
-    `zenius_<id>` in the Gemini home's `antigravity-cli/mcp/`):
-    `mcp_zenius_4b7e19c2_open` (`zeniusCall`). Either name is zenius's call,
-    whatever the id, for its step and Chat's offer too: every MCP server agy
-    knows in that home is zenius's, and ACP says nowhere which one is a
-    session's own.
+    servers, hooks, skills and GEMINI.md stay out. Before each start zenius
+    writes its `config/hooks.json` and copies the user's sign-in in, 0600,
+    in folders of 0700. Undo backs up that home, then removes it, as it does
+    the workspace.
+  - The sign-in is one of two files in `~/.gemini/antigravity-cli/`:
+    `antigravity-oauth-token-unified`, which agy 1.6 reads first and writes
+    as it renews a token, or `antigravity-oauth-token`, which an older
+    sign-in left. zenius copies each under its own name, since agy doesn't
+    take the new one's token under the old name, and removes from its home
+    whichever is gone at the user's, so a sign-out counts from the next start. With neither, agy
+    says "Authentication required". On a Mac agy may keep the sign-in in the
+    Keychain instead, with neither file: agy 1.6.4 started with zenius's
+    arguments reads it there, so there is nothing to copy. (Measured from a
+    terminal in the user's desktop session, where no Keychain prompt came;
+    a start by Zen itself isn't checked.) The test-only pref
+    `uc.agent-sidebar.gemini-sign-in` names another folder to copy from.
+  - Each Gemini chat, of either kind, has an agy process of its own
+    (`slotFor`), which stops as the chat starts over or closes: about 270 MB
+    and 1.2 s to a session (agy 1.6.1), where Codex's Chat shares one and
+    each of its Work chats has its own. One process for all would take two
+    limits away. agy lets a session read in the folder of every session its
+    process has open, and it renames the second zenius server that differs
+    from the first (`zenius_4b7e19c2`), as each Work chat's does, whose calls
+    then don't count as zenius's.
+  - That hooks.json (`geminiHooks`) answers agy before a tool call, by the
+    tool's name, in four groups whose matchers take every name between them:
+    web search, the agent's plan, its questions to the user and zenius's docs
+    as MCP resources run; a file read goes by a hook of its own (below); a
+    call of zenius's server asks the sidebar; every other name is refused
+    before it runs. That takes in commands, edits, schedules, subagents,
+    workflows, swarms, messages to other agents, background tasks, and any
+    tool a later agy adds. A refused call tells the model so, and the turn
+    goes on. Default mode alone wouldn't do: agy 1.6.1 starts a schedule or a
+    subagent in it without asking first.
+  - A read runs when the file lies in the session's own folder, which
+    `gemini-read.mjs` judges by what is on the disk: another chat's file, one
+    by `..` or by a link out of the folder, a relative path, a URL and a
+    missing file are refused; a link that stays in the folder is read, and so
+    is a name in other letter case where the disk doesn't tell them apart.
+    One thing would get past it: a hard link in the chat's folder to a file
+    outside, which looks like any other file there. No agent can make one, as
+    none has a tool that writes. The hook's command allows a read for the
+    script's one word, so a missing node or script, a crash or input it
+    doesn't know refuses it. So does a late answer: 7 s after it started, the
+    command ends node and refuses the read itself (`readHook`).
+  - agy waits 30 s for a hook (its own default, and what agy 1.6 takes from
+    the hook's `timeout`), so only a shell that can't start within that time
+    leaves it without an answer. agy's own rule decides then, and two limits
+    give way (measured with agy 1.6.1, no hook answering): a chat could read
+    what agy saved for zenius's other Gemini chats, and start a schedule or a
+    subagent. Before a workflow it asks the sidebar, which refuses. A read
+    - runs unasked in the chat's own folder, in its process's
+      (`gemini/process/`, empty), and in zenius's Gemini home where agy saved
+      something for any chat there (`antigravity-cli/brain/<session>/`: its
+      transcript, long results and images) or keeps its notes of zenius's
+      tools (`antigravity-cli/mcp/zenius/`);
+    - is refused by agy itself for the sign-in's copies, and for what lies
+      beside them or beside `hooks.json`;
+    - is asked about, and so refused, anywhere else: another chat's folder, a
+      file outside, `hooks.json`, `antigravity-cli/conversations/`.
+  - agy 1.6 has two shapes for a call of a zenius tool, and the sidebar
+    allows both at once, `docs` and `offer_work` in Chat and any of them in
+    Work (`geminiZenius`, `onRequest`): the tool's own name,
+    `mcp_zenius_open`, once agy has loaded it, or `call_mcp_tool` with
+    `{ServerName: "zenius", ToolName: "open", Arguments: {...}}`. Each counts
+    whole and letter for letter, by the call the sidebar already shows when
+    agy asks: another server or tool, a name close to one, a field missing or
+    added, names that come only with the request, or a request that names
+    another tool than the call shown, is refused unseen, as is every other
+    request. The answer is always for this one call (`allow_once`), never one
+    agy could keep. agy loads no MCP tool by itself; each session asks for
+    zenius's (`_meta.antigravity.eagerMcpServers`), or the model would know
+    the tools' names and not their arguments. The hooks come before a loaded
+    tool too, so an `mcp_zenius_` name that zenius doesn't have is refused
+    there, before the sidebar is asked.
   - Each session runs in agy's Default mode (`holdGeminiMode`): one that
     opens in another is set back, or stopped when it can't be. One that
-    leaves it later stops agy's process, with every session in it
-    (`stopGemini`); a turn there ends with the reason, and each chat
-    resumes its session at its next question.
+    leaves it later stops the chat's agy process (`stopGemini`); a turn there
+    ends with the reason, and the chat resumes its session at its next
+    question.
   - Its instructions go in agy's own `_meta.antigravity.systemPrompt.append`,
-    and say web search with no fetch, which agy doesn't have
-    (`GEMINI_INSTRUCTIONS`, `GEMINI_WORK_INSTRUCTIONS`). Its session folder
-    holds them as `GEMINI.md` and `AGENTS.md`.
+    and say web search with no fetch, which agy doesn't have, and in Work how
+    to read what's over agy's size (`GEMINI_INSTRUCTIONS`,
+    `GEMINI_WORK_INSTRUCTIONS`). Its session folder holds the workspace's
+    text as `GEMINI.md` and `AGENTS.md`.
+  - What its model gets of a tool's result (measured with agy 1.6.1):
+    - text up to 10,240 bytes, all the text of one result together, whole;
+      of more, only the start and the end, with a note of what was left out;
+    - an image up to 10,240 bytes, before base64, whole, and each of several
+      in a result counts alone. A larger one, as `look_at_page`'s nearly
+      always is, reaches the model only as the path of a file agy saved, so
+      Gemini doesn't see it;
+    - an MCP resource of about 10 KB whole (9,900 bytes came whole), and of a
+      larger one (10,400) only a path.
+
+    agy saves the whole of each in its own state in zenius's Gemini home,
+    where the read's hook lets no session read. zenius's docs on `errors`
+    (28 KB) and `script` (26 KB) are over that size, so Gemini gets them
+    without their middle, and as resources not at all; the docs on one error
+    code are at most 1.4 KB.
   - Each chat has a Chat folder of its own, `gemini/chat/<chat>/`
     (`geminiChatPath`, named by the chat's uid, or by its id in this run for
     a chat that's never saved), where zenius writes the PDFs the chat asks
-    about. agy lets a session read without asking in its own folder and in
-    its process's, so the process starts in an empty folder of its own,
-    `gemini/process/` (`processFolder`), and one chat's PDFs stay out of
-    another's reach. Gemini's read of a file shows in the chat by the file's
-    name, "Read paper.pdf" (`describeTool`), not by agy's path to it. The folder goes, with its
-    PDFs, as the chat starts over or its tab closes (`dropChatFolder`), and
-    every chat's at the start, since Chat's sessions end with Zen; a chat
-    asked again about its PDF writes it again.
+    about. Gemini's read of a file shows in the chat by the file's
+    name, "Read paper.pdf" (`describeTool`), not by agy's path to it. The
+    folder goes, with its PDFs, as the chat starts over or its tab closes
+    (`dropChatFolder`), and every chat's at the start, since Chat's sessions
+    end with Zen; a chat asked again about its PDF writes it again.
   - A prompt's text never starts with a slash, nor a steer's: a
     zero-width space goes before it (`noCommand`), so the user's words
     never run one of agy's commands (`/browser`, `/schedule`, `/learn`).
-    The chat shows them as typed. (agy 1.5.21 declares no steering: a
+    The chat shows them as typed. (agy 1.6 declares no steering: a
     steer to Gemini stops its turn and goes as the next prompt.)
-  - zenius runs only agy 1.5, the version it checked (`geminiUnsupported`,
-    by initialize's `agentInfo`): a process of another version stops before
-    its first session, and the chat says why.
+  - An edited question takes its session back to the end of the turn before
+    it (`session/fork`), as long as nothing the chat shows is lost that way;
+    otherwise the edit starts the agent over, and the chat says what it
+    forgot (Editing a message, above).
+  - zenius runs only agy 1.6, the version it checked (`geminiUnsupported`,
+    by initialize's `agentInfo`): a process of another version, older or
+    newer, stops before its first session, and the chat says why.
   - It's on by default (`zenius.agentSidebar.allowGemini`, as Codex's
     pref). Its picker family is Gemini, which lists each maker's newest
     models: agy offers Claude's beside Gemini's. agy's Orchestrators, a

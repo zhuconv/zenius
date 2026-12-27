@@ -24,9 +24,10 @@ export const MAX_RESULT_CHARS = 20_000;
  * Its size fits Claude's standard tier, and both Claude Code and Codex give
  * their models an image of that size as it is. A larger one is shrunk before
  * the model sees it, so the points the result maps back to the page would be
- * wrong. Gemini has seen only very small images, whatever these numbers say:
- * its CLI (agy 1.5.25 and 1.6.1) gave its model a larger one as the path of
- * a file.
+ * wrong. Gemini's CLI gives its model far less, whatever these numbers say
+ * (measured with agy 1.6.1): an image over 10,240 bytes, before base64, only
+ * as the path of a file, and a result's text over 10,240 bytes, all of it
+ * together, without its middle.
  */
 /** The image's longer side at most, in px: Claude's standard tier. */
 export const LOOK_MAX_EDGE = 1568;

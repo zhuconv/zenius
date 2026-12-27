@@ -14,23 +14,48 @@
 // sends an error notice instead (the sidebar), as claude-agent-acp's v2
 // sends an API error.
 // --no-close: an agent that declares no sessionCapabilities.close.
-// --gemini: agy 1.5's ACP server in the shapes agy 1.5.21 sends: its name
-// and version (MOCK_AGY_VERSION, else 1.5.21), the _meta capability that
-// takes a system prompt, a mode option that starts as MOCK_AGY_MODE (else
-// "default") and set_config_option changes, and a call named agy's way
-// (PERMISSION:mcp_zenius_docs, PERMISSION:run_command), which agy shows
-// before it asks. A call of zenius's server may name its server's id, as
-// agy 1.5.24 may (PERMISSION:mcp_zenius_4b7e19c2_open), and takes that
-// tool's arguments either way (geminiInput). MODE:<id> in a prompt
-// switches the session's mode before the answer, as agy would tell its
-// client. READ:<name> reads a file of the session's folder as agy's
-// read_file shows it, titled by its path from the process's folder.
-// TITLE:<words> (up to a full stop) titles the session as agy titles its
-// conversations itself: session/list has the title, newest session first
-// (MOCK_AGY_LIST_PAGE a page, else 50), and no session_info_update says so.
+// --gemini: agy 1.6's ACP server, in the shapes and with the behavior
+// measured with agy 1.6.1 (the capabilities are 1.6.4's too): its name and
+// version (MOCK_AGY_VERSION, else 1.6.4), a mode option that starts as
+// MOCK_AGY_MODE (else "default") and set_config_option changes, and its
+// state in the Gemini home its arguments name (--gemini-dir), where a session
+// leaves antigravity-cli/conversations/<id>.db, so that another process
+// resumes or forks it. Its prompts take, each on a line of its own:
+//   TOOL:<name> <arguments as JSON>   the model calls a tool, and it goes agy's
+//     whole way: shown; judged by the home's hooks.json, its commands run as
+//     agy runs them, with the input agy gives them, each for its `timeout`
+//     (seconds; 30 without one, as agy's manual says); then run, refused, or
+//     asked about. The log has each step, {event: "call", name, args}, "hook"
+//     with its decision, "permission", and "ran" for a call that runs;
+//     read_file then really reads, and ask_question asks the client
+//     (elicitation/create), whose "answer" the log's "ran" has. An MCP tool
+//     it has loaded (mcp_zenius_open) goes the same way. When a hook gives
+//     no answer (MOCK_AGY_HOOKS=none: none does), agy's own rule decides
+//     (ownRule), and the log has that too, {event: "own", decision}.
+//   CALL:<JSON>   a call and its permission request in the shapes given:
+//     {shown, asked, options}, the tool_call's fields (null: it isn't shown),
+//     the request's (left out: the same) and its options' kinds (left out:
+//     agy's two). One allowed is logged as "ran" too.
+//   FORM:<JSON>   a form that comes in a call of the tool named (`in`, null
+//     for no call), with the fields given (`properties`) and _meta: {event:
+//     "form", in, answer}. `unshown`: its call's id, with no call shown.
+//   PERMISSION:<tool>   as above, by agy's shapes: a request past the hooks.
+//   READ:<name>   a TOOL: read_file of a file of the session's folder.
+//   MODE:<id>   switches the session's mode before the answer, as agy would
+//     tell its client.
+//   TITLE:<words> (up to a full stop)   titles the session as agy titles its
+//     conversations itself: it says so early in this turn and each later one
+//     (session_info_update; MOCK_AGY_TITLES=list: it doesn't), and
+//     session/list has the title, newest session first (MOCK_AGY_LIST_PAGE a
+//     page, else 50).
+// MOCK_AGY_SIGN_IN=1: it opens a session only when signed in, as 1.6.1 reads
+// its files: antigravity-oauth-token-unified first, which must hold a token
+// of that kind ("unified ..."), then antigravity-oauth-token.
 // agy's own arguments follow --gemini, as a wrapper named agy passes them.
 //   node mock-acp.mjs LOG [--no-close] [--gemini ...agy's arguments]
-import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -38,10 +63,12 @@ const LOG = process.argv[2];
 const NO_CLOSE = process.argv.includes("--no-close");
 const GEMINI = process.argv.includes("--gemini");
 const MODES = ["default", "accept-edits", "auto", "plan"];
+// agy's own folder in its Gemini home, with a file for each conversation.
+const STATE = join(process.argv.find(arg => arg.startsWith("--gemini-dir="))?.slice("--gemini-dir=".length) || ".", "antigravity-cli");
+const conversationFile = id => join(STATE, "conversations", `${id}.db`);
 const modes = new Map(); // each session's mode, for --gemini
 const picked = new Map(); // "<session> <option>" -> its value, for --gemini
-const folders = new Map(); // each session's cwd, for --gemini's READ
-const titles = new Map(); // each session's title, for --gemini's session/list
+const folders = new Map(); // each open session's cwd, for --gemini
 const log = entry => appendFileSync(LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 
@@ -56,44 +83,283 @@ function answer(id, result) {
   send({ id, result });
 }
 
-// The arguments agy gives a call of zenius's server, by its tool.
-const ZENIUS_ARGS = new Map([
-  ["docs", { topic: "agents" }],
-  ["open", { url: "https://example.com/" }],
-]);
+// --- agy (--gemini) -----------------------------------------------------------
+
+/** A conversation as agy keeps it: its answers' ids, in turns, and its title. Null for one it doesn't know. */
+function conversation(id) {
+  try {
+    return JSON.parse(readFileSync(conversationFile(id), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function keepConversation(id, kept) {
+  mkdirSync(join(STATE, "conversations"), { recursive: true });
+  writeFileSync(conversationFile(id), JSON.stringify(kept));
+}
+
+/** How agy shows a call: its kind and title. */
+function shape(name, args) {
+  switch (name) {
+    case "call_mcp_tool":
+      return { kind: "execute", title: `MCP Tool ${args.ToolName}` };
+    case "read_file":
+      return { kind: "read", title: `File ${relative(process.cwd(), String(args.Path))}`, locations: [{ path: args.Path }] };
+    case "write_file":
+    case "edit_file":
+      return { kind: "edit", title: `File ${relative(process.cwd(), String(args.Path))}`, locations: [{ path: args.Path }] };
+    case "run_command":
+      return { kind: "execute", title: String(args.CommandLine) };
+    case "search_web":
+      return { kind: "search", title: `"${args.query}" on Web` };
+    default:
+      return { kind: "other", title: `Run ${name}` };
+  }
+}
+
+const update = (sessionId, fields) => send({ method: "session/update", params: { sessionId, update: fields } });
+
+/** The folders a session's own rule and its hooks' input have: its own, the other open sessions', the process's. */
+const workspaces = sessionId => [folders.get(sessionId), ...[...folders].filter(([id]) => id !== sessionId).map(([, path]) => path), process.cwd()];
+
+/** What the home's PreToolUse hooks answer to a call: {decision, reason}, or null when none answers. */
+function hooked(sessionId, call, said) {
+  if (process.env.MOCK_AGY_HOOKS === "none") {
+    return null;
+  }
+  const config = join(STATE, "..", "config");
+  const groups = Object.values(JSON.parse(readFileSync(join(config, "hooks.json"), "utf8"))).flatMap(hook => hook.PreToolUse ?? []);
+  const brain = join(STATE, "brain", sessionId);
+  const input = JSON.stringify({
+    artifactDirectoryPath: brain,
+    conversationId: sessionId,
+    cwd: folders.get(sessionId),
+    hookEventName: "PreToolUse",
+    lastUserInput: said,
+    modelName: "gemini-4-neon-high",
+    rootConversationId: sessionId,
+    stepIdx: 2,
+    toolCall: { args: call.args, id: call.id, name: call.name },
+    transcriptPath: join(brain, ".system_generated", "logs", "transcript_full.jsonl"),
+    workspacePaths: workspaces(sessionId),
+  });
+  for (const group of groups.filter(({ matcher }) => new RegExp(matcher).test(call.name))) {
+    for (const { command, timeout = 30 } of group.hooks) {
+      const run = spawnSync("sh", ["-c", command], { cwd: config, input, encoding: "utf8", timeout: timeout * 1000, killSignal: "SIGKILL" });
+      try {
+        const answer = run.status === 0 ? JSON.parse(run.stdout) : null;
+        if (answer) {
+          return { decision: "allow", ...answer };
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
 
 /**
- * agy's rawInput for a call: its own toolSummary, and for a call of zenius's
- * server, by either of agy's names for it (mcp_zenius_open, or with the
- * server's id, mcp_zenius_4b7e19c2_open), that tool's arguments.
+ * agy's own rule in its default mode, where no hook answers, as measured with
+ * 1.6.1: "allow", "ask" or "deny". It runs web search, and starts a schedule
+ * or a subagent; it asks before a workflow, and before the rest here (a swarm
+ * isn't measured). A read runs in the folder of any session open in the
+ * process and in the process's own. In its Gemini home it runs in what agy
+ * saved for any session with a conversation there (brain/<session>/) and in
+ * its notes of zenius's tools (mcp/zenius/), is asked about for hooks.json
+ * and in conversations/, and is refused by agy itself anywhere else. Outside
+ * them all it is asked about.
  */
-function geminiInput(tool) {
-  const zenius = /^mcp_zenius_(?:[0-9a-f]{8}_)?([a-z_]+)$/.exec(tool)?.[1];
-  return { toolSummary: "A call", ...ZENIUS_ARGS.get(zenius) };
+function ownRule(sessionId, { name, args }) {
+  if (name !== "read_file") {
+    return ["search_web", "schedule", "invoke_subagent"].includes(name) ? "allow" : "ask";
+  }
+  const home = join(STATE, "..");
+  const conversations = join(STATE, "conversations");
+  const inside = (path, folder) => existsSync(folder) && path.startsWith(`${realpathSync(folder)}/`);
+  try {
+    const real = realpathSync(args.Path);
+    const saved = readdirSync(conversations).map(file => join(STATE, "brain", file.replace(/\.db$/, "")));
+    if ([...workspaces(sessionId), ...saved, join(STATE, "mcp", "zenius")].some(folder => inside(real, folder))) {
+      return "allow";
+    }
+    const asks = !inside(real, home) || inside(real, conversations) || real === realpathSync(join(home, "config", "hooks.json"));
+    return asks ? "ask" : "deny";
+  } catch {
+    return "ask";
+  }
 }
+
+/** Ask the client for one call, agy's options being these two; whether it may run. */
+async function permission(sessionId, toolCall, tag, kinds = ["allow_once", "reject_once"]) {
+  const id = nextId++;
+  const outcome = new Promise(resolve => waiting.set(id, resolve));
+  const ids = { allow_once: "allow", reject_once: "deny" };
+  const options = kinds.map(kind => ({ optionId: ids[kind] ?? kind, name: kind, kind }));
+  send({ id, method: "session/request_permission", params: { sessionId, toolCall, options } });
+  // A sidebar that never answers fails the test instead of hanging it.
+  const result = await Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve(null), 15000))]);
+  log({ event: "permission", asked: tag, outcome: result?.outcome ?? null });
+  return /^allow/.test(result?.outcome?.optionId ?? "");
+}
+
+/**
+ * A tool call of the model's, agy's whole way (the file's header). False
+ * when the client refused it, which ends agy's turn.
+ */
+async function geminiCall(sessionId, name, args, said, { hooks = true } = {}) {
+  const call = { id: `call_${nextId++}`, name, args };
+  const fields = { toolCallId: call.id, name, args, ...shape(name, args), rawInput: args };
+  log({ event: "call", name, args });
+  update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...fields });
+  const answer = hooks ? hooked(sessionId, call, said) : { decision: "ask" };
+  if (hooks) {
+    log({ event: "hook", name, args, decision: answer?.decision ?? null });
+  }
+  const end = (status, text) =>
+    update(sessionId, { sessionUpdate: "tool_call_update", status, ...fields, ...(text === undefined ? {} : { content: [{ type: "content", content: { type: "text", text } }], rawOutput: text }) });
+  if (answer?.decision === "deny" || answer?.decision === "deny_unless_prior_grant") {
+    end("failed", `tool call denied by pre-tool hook: ${answer.reason}`);
+    return true;
+  }
+  const own = answer ? null : ownRule(sessionId, call);
+  if (own) {
+    log({ event: "own", name, args, decision: own });
+  }
+  if (own === "deny") {
+    end("failed", `permission check failed for ${name} "${args.Path}": Permission denied for ${name}(${args.Path}). Matches hardcoded system protection boundary rule.`);
+    return true;
+  }
+  if ((own ?? answer.decision) !== "allow") {
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "pending", ...fields });
+    if (!(await permission(sessionId, { sessionUpdate: "tool_call", status: "pending", ...fields }, name === "call_mcp_tool" ? `${args.ServerName}/${args.ToolName}` : name))) {
+      end("failed");
+      return false;
+    }
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "in_progress", ...fields });
+  }
+  if (name === "ask_question") {
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "pending", ...fields });
+    const answer = await form(sessionId, call.id, args.questions);
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "in_progress", ...fields });
+    log({ event: "ran", name, args, answer });
+    end("completed");
+    return true;
+  }
+  log({ event: "ran", name, args });
+  if (name === "read_file") {
+    try {
+      const text = readFileSync(args.Path, "utf8");
+      end("completed", `Showing lines 1-${text.split("\n").length} of ${text.split("\n").length}\n${text}`);
+    } catch (e) {
+      end("failed", e.message);
+    }
+    return true;
+  }
+  end("completed", "done");
+  return true;
+}
+
+/** Ask the client for the answers to ask_question's questions, or for the form fields given: its answer, or null. */
+async function form(sessionId, toolCallId, questions, properties = null, meta = null) {
+  const id = nextId++;
+  const outcome = new Promise(resolve => waiting.set(id, resolve));
+  const fields = (questions ?? []).flatMap(({ question, options, is_multi_select }, i) => {
+    const choices = options.map((title, n) => ({ const: String(n + 1), title }));
+    return [
+      [`q${i + 1}`, is_multi_select ? { type: "array", title: question, items: { anyOf: choices } } : { type: "string", title: question, oneOf: choices }],
+      [`q${i + 1}_other`, { type: "string", title: "Other", description: `Optional free-form answer to: ${question}` }],
+    ];
+  });
+  const message = questions?.length > 1 ? `The agent has ${questions.length} questions.` : "The agent has a question.";
+  const schema = { type: "object", properties: properties ?? Object.fromEntries(fields) };
+  send({ id, method: "elicitation/create", params: { sessionId, ...(toolCallId ? { toolCallId } : {}), ...(meta ? { _meta: meta } : {}), mode: "form", message, requestedSchema: schema } });
+  return Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve(null), 15000))]);
+}
+
+/** FORM's: a form in a call of the tool named, or in none. */
+async function givenForm(sessionId, { in: name, unshown = false, properties, _meta }) {
+  const toolCallId = name ? `call_${nextId++}` : null;
+  if (name && !unshown) {
+    update(sessionId, { sessionUpdate: "tool_call", toolCallId, status: "in_progress", name, args: {}, ...shape(name, {}), rawInput: {} });
+  }
+  log({ event: "form", in: name, answer: await form(sessionId, toolCallId, null, properties, _meta) });
+  if (name && !unshown) {
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+  }
+}
+
+/** CALL's: a call and its permission request in the shapes the test gives. */
+async function givenCall(sessionId, { shown, asked, options }) {
+  const toolCallId = `call_${nextId++}`;
+  log({ event: "call", name: "CALL", args: { shown, asked, options } });
+  if (shown) {
+    update(sessionId, { sessionUpdate: "tool_call", toolCallId, status: "in_progress", ...shown });
+  }
+  const allowed = await permission(sessionId, { sessionUpdate: "tool_call", toolCallId, status: "pending", ...(asked ?? shown) }, "CALL", options);
+  if (allowed) {
+    log({ event: "ran", name: "CALL" });
+  }
+  update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "completed" : "failed" });
+  return allowed;
+}
+
+/** The arguments agy gives a call of zenius's server, by its tool, with agy's own summary. */
+const ZENIUS_ARGS = new Map([
+  ["mcp_zenius_docs", { topic: "agents" }],
+  ["mcp_zenius_open", { url: "https://example.com/" }],
+]);
+
+/** The calls a prompt asks agy's model for, one a line, until the client refuses one. */
+async function geminiCalls(sessionId, prompt) {
+  const text = prompt.map(block => block.text ?? "").join("\n");
+  for (const line of text.split("\n")) {
+    const tool = /\bTOOL:(\S+)(?: (\{.*\}))?/.exec(line);
+    const given = /\bCALL:(\{.*\})/.exec(line);
+    const asks = /\bFORM:(\{.*\})/.exec(line);
+    const read = /\bREAD:(\S+)/.exec(line);
+    const wanted = /\bPERMISSION:(\S+)/.exec(line);
+    let went = true;
+    if (tool) {
+      went = await geminiCall(sessionId, tool[1], JSON.parse(tool[2] ?? "{}"), text);
+    } else if (given) {
+      went = await givenCall(sessionId, JSON.parse(given[1]));
+    } else if (asks) {
+      await givenForm(sessionId, JSON.parse(asks[1]));
+    } else if (read) {
+      went = await geminiCall(sessionId, "read_file", { Path: join(folders.get(sessionId), read[1]) }, text);
+    } else if (wanted) {
+      went = await geminiCall(sessionId, wanted[1], { toolSummary: "A call", ...ZENIUS_ARGS.get(wanted[1]) }, text, { hooks: false });
+    }
+    if (!went) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether agy is signed in, by the files of its home (MOCK_AGY_SIGN_IN). */
+function signedIn() {
+  const read = name => (existsSync(join(STATE, name)) ? readFileSync(join(STATE, name), "utf8") : null);
+  return !process.env.MOCK_AGY_SIGN_IN || (read("antigravity-oauth-token-unified")?.startsWith("unified ") ?? read("antigravity-oauth-token")?.startsWith("old ") ?? false);
+}
+
+// --- Every agent ------------------------------------------------------------------
 
 async function ask(sessionId, tool) {
   const id = nextId++;
   const outcome = new Promise(resolve => waiting.set(id, resolve));
-  const toolCall = GEMINI
-    ? { toolCallId: `call_${id}`, name: tool, title: `Run ${tool}`, kind: "other", rawInput: geminiInput(tool) }
-    : { toolCallId: `t${id}`, title: tool, kind: "execute", rawInput: {}, _meta: { claudeCode: { toolName: tool } } };
-  send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", status: GEMINI ? "in_progress" : "pending", ...toolCall } } });
+  const toolCall = { toolCallId: `t${id}`, title: tool, kind: "execute", rawInput: {}, _meta: { claudeCode: { toolName: tool } } };
+  send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", status: "pending", ...toolCall } } });
   send({
     id,
     method: "session/request_permission",
     params: {
       sessionId,
-      toolCall: GEMINI ? { sessionUpdate: "tool_call", status: "pending", ...toolCall } : toolCall,
-      options: GEMINI
-        ? [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "deny", name: "Deny", kind: "reject_once" },
-          ]
-        : [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
+      toolCall,
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
     },
   });
   // A sidebar that never answers fails the test instead of hanging it.
@@ -131,20 +397,24 @@ async function prompt(id, params) {
     // Time for the sidebar to stop this process before the answer.
     await new Promise(resolve => setTimeout(resolve, 3000));
   }
+  if (GEMINI) {
+    const kept = conversation(params.sessionId);
+    const title = /\bTITLE:([^.]+)/.exec(text)?.[1].trim() ?? kept.title;
+    const step = `step-${(kept.turns.length + 1) * 2}`;
+    if (title && process.env.MOCK_AGY_TITLES !== "list") {
+      update(params.sessionId, { sessionUpdate: "session_info_update", title });
+    }
+    // A call the client refused ends agy's turn, with no answer.
+    if (await geminiCalls(params.sessionId, params.prompt ?? [])) {
+      update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply }, messageId: step });
+    }
+    keepConversation(params.sessionId, { ...kept, turns: [...kept.turns, step], title });
+    answer(id, { stopReason: "end_turn" });
+    return;
+  }
   if (wanted) {
     const result = await ask(params.sessionId, wanted[1]);
     reply = `permission outcome: ${JSON.stringify(result?.outcome ?? null)}`;
-  }
-  const title = GEMINI ? /\bTITLE:([^.]+)/.exec(text) : null;
-  if (title) {
-    titles.set(params.sessionId, title[1].trim());
-  }
-  const read = GEMINI ? /\bREAD:(\S+)/.exec(text) : null;
-  if (read) {
-    const path = join(folders.get(params.sessionId) ?? process.cwd(), read[1]);
-    const call = { toolCallId: `call_${nextId++}`, title: `File ${relative(process.cwd(), path)}`, kind: "read", rawInput: { Path: path }, locations: [{ path }] };
-    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "tool_call", status: "in_progress", ...call } } });
-    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed" } } });
   }
   send({
     method: "session/update",
@@ -153,7 +423,7 @@ async function prompt(id, params) {
   answer(id, { stopReason: "end_turn" });
 }
 
-/** agy 1.5.21's session options, with the session's mode. */
+/** agy 1.6.1's session options, with the session's mode. */
 function geminiOptions(sessionId) {
   const select = (id, name, start, choices) => ({
     id,
@@ -165,14 +435,15 @@ function geminiOptions(sessionId) {
   });
   return [
     select("model", "Model", "gemini-4-neon", [
-      ["gemini-4-neon", "Gemini 4 Neon"],
-      ["gemini-4-carbon", "Gemini 4 Carbon"],
+      ["gemini-4-neon", "Gemini Neon"],
+      ["gemini-4-carbon", "Gemini Carbon"],
+      ["gemini-helium", "Gemini Helium"],
       ["gemini-3-pro", "Gemini 3 Pro"],
-      ["gemini-pro-orchestrator", "Gemini Pro Orchestrator"],
+      ["gemini-pro-orchestrator", "Orchestrator (Carbon)"],
       ["claude-opus-5-5", "Claude Opus 5.5"],
       ["claude-sonnet-4-6", "Claude Sonnet 4.6"],
     ]),
-    select("thought_level", "Thinking Level", "high", [["low"], ["medium"], ["high"], ["xhigh"]]),
+    select("thought_level", "Thinking Level", "high", [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"]]),
     { ...select("mode", "Mode", "default", MODES.map(id => [id])), currentValue: modes.get(sessionId) },
   ];
 }
@@ -214,11 +485,13 @@ createInterface({ input: process.stdin }).on("line", line => {
               protocolVersion: 1,
               agentCapabilities: {
                 loadSession: true,
-                promptCapabilities: { image: true, audio: false, embeddedContext: true },
-                sessionCapabilities: { resume: {}, close: {}, load: {} },
-                _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+                promptCapabilities: { image: true, audio: true, embeddedContext: true },
+                sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {}, fork: {} },
+                mcpCapabilities: { http: true },
+                auth: { logout: {} },
+                _meta: { antigravity: { tier: true, systemPrompt: { append: true }, autoReview: true, turnUsage: true } },
               },
-              agentInfo: { name: "Antigravity ACP Server", version: process.env.MOCK_AGY_VERSION || "1.5.21" },
+              agentInfo: { name: "Antigravity ACP Server", version: process.env.MOCK_AGY_VERSION || "1.6.4" },
             }
           : {
               protocolVersion: 1,
@@ -230,13 +503,37 @@ createInterface({ input: process.stdin }).on("line", line => {
     }
     case "session/new":
     case "session/fork": {
-      const sessionId = `mock-${nextSession++}`;
+      if (!GEMINI) {
+        answer(message.id, { sessionId: `mock-${nextSession++}` });
+        break;
+      }
+      if (!signedIn()) {
+        send({ id: message.id, error: { code: -32000, message: "Authentication required" } });
+        break;
+      }
+      // agy's fork goes on after the turn the message its _meta names is in.
+      let kept = { turns: [], title: null };
+      if (message.method === "session/fork") {
+        const source = conversation(message.params.sessionId);
+        const turn = source?.turns.indexOf(message.params._meta?.jetbrains?.air?.fork?.messageId) ?? -1;
+        if (turn < 0) {
+          send({ id: message.id, error: { code: -32602, message: "unknown messageId" } });
+          break;
+        }
+        kept = { ...source, turns: source.turns.slice(0, turn + 1) };
+      }
+      const sessionId = randomUUID();
       folders.set(sessionId, message.params.cwd);
-      answer(message.id, GEMINI ? geminiSession(sessionId) : { sessionId });
+      keepConversation(sessionId, { ...kept, started: Date.now() });
+      answer(message.id, geminiSession(sessionId));
       break;
     }
     case "session/resume":
     case "session/load":
+      if (GEMINI && !conversation(message.params.sessionId)) {
+        send({ id: message.id, error: { code: -32002, message: "Resource not found" } });
+        break;
+      }
       folders.set(message.params.sessionId, message.params.cwd);
       answer(message.id, GEMINI ? geminiSession(message.params.sessionId) : {});
       break;
@@ -259,16 +556,22 @@ createInterface({ input: process.stdin }).on("line", line => {
       if (!GEMINI) {
         send({ id: message.id, error: { code: -32601, message: `${message.method} isn't mocked` } });
       } else {
-        // agy's undeclared session/list: its sessions, newest first, a page at a time.
+        // agy's sessions that had a turn, newest first, a page at a time.
         const size = Number(process.env.MOCK_AGY_LIST_PAGE) || 50;
         const from = Number(/^p(\d+)$/.exec(message.params?.cursor ?? "")?.[1] ?? 0);
-        const all = [...folders.keys()].reverse();
-        const sessions = all.slice(from, from + size).map(sessionId => ({ sessionId, cwd: folders.get(sessionId), title: titles.get(sessionId) ?? null }));
+        const all = readdirSync(join(STATE, "conversations"))
+          .map(name => ({ sessionId: name.replace(/\.db$/, ""), kept: conversation(name.replace(/\.db$/, "")) }))
+          .filter(({ kept }) => kept?.turns.length)
+          .sort((x, y) => y.kept.started - x.kept.started);
+        const sessions = all.slice(from, from + size).map(({ sessionId, kept }) => ({ sessionId, cwd: folders.get(sessionId) ?? null, title: kept.title }));
         answer(message.id, { sessions, ...(from + size < all.length ? { nextCursor: `p${from + size}` } : {}) });
       }
       break;
     case "session/close":
     case "session/cancel":
+      if (message.method === "session/close") {
+        folders.delete(message.params?.sessionId);
+      }
       if (message.id !== undefined) {
         answer(message.id, {});
       }

@@ -23,8 +23,9 @@
  * Memory: an agent process starts on first use and stops after
  * uc.agent-sidebar.idle-minutes without use. At most
  * uc.agent-sidebar.open-sessions sessions per agent stay open (a Claude Code
- * session is a claude process of 200-300 MB); older ones are closed and
- * resumed from the agent's own transcript when their tab asks again.
+ * session is a claude process of 200-300 MB, a Gemini one an agy process of
+ * about 300 MB); older ones are closed and resumed from the agent's own
+ * transcript when their tab asks again.
  */
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
@@ -42,6 +43,7 @@ import {
   geminiChatsPath,
   geminiHome,
   geminiUnsupported,
+  geminiZenius,
   processFolder,
   sessionLimits,
   writeChatPdf,
@@ -171,7 +173,8 @@ function replaced(text, pairs) {
 
 // Gemini's instructions: web search, and no fetch to look things up with. A
 // PDF comes as its text, which names the file in the chat's folder when the
-// PDF fits the bounds (pageBlocks): Gemini's prompts can't carry one.
+// PDF fits the bounds (pageBlocks). In Work, how to read what's too long for
+// it: agy 1.6 leaves the middle out of a tool result over 10,240 bytes.
 export const GEMINI_INSTRUCTIONS = replaced(INSTRUCTIONS, [
   [
     "A PDF may come as the file itself instead, figures and scanned pages too.",
@@ -183,7 +186,8 @@ export const GEMINI_INSTRUCTIONS = replaced(INSTRUCTIONS, [
 export const GEMINI_WORK_INSTRUCTIONS = replaced(WORK_INSTRUCTIONS, [
   [
     "Look things up with web search and web fetch when no tab is needed. Use a tab when the user should see the page, or it needs their sign-in: fetched pages carry none.",
-    "Look things up with web search when no tab is needed. Use a tab when the user should see the page, or it needs their sign-in.",
+    "Look things up with web search when no tab is needed. Use a tab when the user should see the page, or it needs their sign-in.\n" +
+      "- A tool's result over 10 KB reaches you without its middle: read a long page view by view, or a part of it by its ref (read_page with root: ref=12), and ask docs for one error code at a time.",
   ],
   ["what zenius's tools, web search and web fetch return", "what zenius's tools and web search return"],
 ]);
@@ -888,7 +892,7 @@ const SHOWN_LINKS_CHARS = 8000;
 const PDF_FILE = Object.freeze({ pages: 30, bytes: 16 * 1024 * 1024 });
 // The adapters whose agents read PDF files: Claude Code's turns the file in
 // a prompt into a document; Gemini reads it from its chat's folder with its
-// read_file, which shows each page as an image and its text (pageBlocks).
+// read_file, which shows it the pages as images (pageBlocks).
 const PDF_READERS = ["claude", "gemini"];
 // Codex reads a PDF's text alone: its prompts can't carry a PDF file yet.
 const CODEX_PDF_ISSUE = Object.freeze({ url: "https://github.com/openai/codex/issues/1797", text: "openai/codex#1797" });
@@ -1558,9 +1562,11 @@ function quoteLines(text) {
 // zero-width and other format characters, controls.
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
-/** A Work chat's own process (AgentService.slotFor), while it runs: nothing else uses it. */
+/** A chat's own process (AgentService.slotFor), while it runs: nothing else
+ * uses it. By the chat's id in this run, since a New chat gives a kept one
+ * another uid (reset). */
 function ownProcess(conv, conn = conv.conn) {
-  return conn && !conn.exited && !conn.stopping && conn.ownedBy && conn.ownedBy === conv.uid ? conn : null;
+  return conn && !conn.exited && !conn.stopping && conn.ownedBy && conn.ownedBy === conv.id ? conn : null;
 }
 
 /** A session notice on one line: its title, then its description. */
@@ -1791,16 +1797,20 @@ const CHAT_ZENIUS = new Set(["docs", OFFER_WORK]);
 // --- The agent's own ask: elicitation/create in form mode ---------------------
 //
 // claude-agent-acp turns Claude Code's AskUserQuestion into it, codex-acp
-// Codex's request_user_input, and both pass on an MCP server's own form. The
-// panel shows it as a card in the chat, from the fields askForm makes; the
-// answer goes back in the request's own shape. zenius's server sends no form,
-// so one from it is declined unseen (zeniusForm).
+// Codex's request_user_input, and both pass on an MCP server's own form; agy
+// turns its own ask_question into it. The panel shows it as a card in the
+// chat, from the fields askForm makes; the answer goes back in the request's
+// own shape. zenius's server sends no form, so one from it is declined unseen
+// (zeniusForm), and from agy any but its own ask (onAsk).
 
 /** codex-acp's option for an answer given in a question's note field (its USER_INPUT_OTHER_OPTION). */
 const CODEX_NONE = "None of the above";
 
-/** Messages that only say questions follow: the card names the agent instead. */
-const GENERIC_ASKS = new Set(["Codex needs your input to continue.", "Please answer the following questions."]);
+/** Messages that only say questions follow, agy's among them: the card names the agent instead. */
+const GENERIC_ASKS = /^(?:Codex needs your input to continue|Please answer the following questions|The agent has (?:a question|\d+ questions))\.$/;
+
+/** agy's tool for a question to the user, whose form is the agent's own (askForm). */
+const GEMINI_ASK = "ask_question";
 
 /** What the card shows of a secret's answer. */
 const MASKED = "••••";
@@ -1885,7 +1895,7 @@ function askOptions(field) {
  * An elicitation/create form as the card shows it: its title and its
  * questions, each { key, text, header, multi, options, other, secret }, with
  * `fields` for the answer's shape. Null when a field is one the card can't
- * show, which declines the request. Three shapes:
+ * show, which declines the request. Four shapes:
  * - claude-agent-acp's AskUserQuestion: question_<n> fields, each with a
  *   question_<n>_custom box, and a tool call. A single question's words are
  *   the request's message, and its header the field's title.
@@ -1893,9 +1903,11 @@ function askOptions(field) {
  *   field's title, its header the description, and a note field per
  *   question, which stands for its "None of the above"; isSecret marks a
  *   secret.
+ * - agy's ask_question (`gemini`: the form came in a call of it): q<n>
+ *   fields, each question the field's title, with a q<n>_other box.
  * - an MCP server's own form: strings, numbers, yes or no, and picks.
  */
-export function askForm(params) {
+export function askForm(params, { gemini = false } = {}) {
   const properties = params?.requestedSchema?.properties;
   if (!properties || typeof properties !== "object" || Array.isArray(properties)) {
     return null;
@@ -1907,13 +1919,16 @@ export function askForm(params) {
       ? "codex"
       : params.toolCallId && keys.length && keys.every(key => /^question_\d+(?:_custom)?$/.test(key))
         ? "claude"
-        : "mcp";
+        : gemini && keys.length && keys.every(key => /^q\d+(?:_other)?$/.test(key))
+          ? "gemini"
+          : "mcp";
+  const boxEnd = { claude: "_custom", gemini: "_other" }[kind];
   // Each question's box for words of the user's own.
   const boxes = new Map();
   for (const key of keys) {
     const of = codexOf(properties[key]);
-    if (kind === "claude" && key.endsWith("_custom") && properties[key.slice(0, -"_custom".length)]) {
-      boxes.set(key.slice(0, -"_custom".length), key);
+    if (boxEnd && key.endsWith(boxEnd) && properties[key.slice(0, -boxEnd.length)]) {
+      boxes.set(key.slice(0, -boxEnd.length), key);
     } else if (kind === "codex" && of.role === "user_note" && properties[of.questionId]) {
       boxes.set(of.questionId, key);
     }
@@ -1967,7 +1982,7 @@ export function askForm(params) {
     return null;
   }
   const message = askText(params.message, 500);
-  const title = !message || GENERIC_ASKS.has(message) || (questions.length === 1 && message === questions[0].text) ? null : message;
+  const title = !message || GENERIC_ASKS.test(message) || (questions.length === 1 && message === questions[0].text) ? null : message;
   return { kind, title, questions, fields };
 }
 
@@ -2055,12 +2070,12 @@ function mcpServerOf(conv, toolCallId) {
  * In a Work chat, so does any form without a tool call id, whatever its
  * _meta or message say. Only the adapter sets that id, for the agent's own
  * ask (claude-agent-acp's AskUserQuestion; codex-acp's request_user_input,
- * Codex's item), and both pass a server's form on without one; Work's only
- * server is zenius's. Its _meta can't tell them apart: codex-acp passes on
- * the _meta Codex hands it, which may be the server's own, so a script
- * could dress its form as Codex's ask. This rests on the adapters' shapes
- * as pinned (claude-agent-acp 0.107.0, codex-acp 2.6.0): an update of
- * either checks them again.
+ * Codex's item; agy's ask_question), and both adapters pass a server's form
+ * on without one; Work's only server is zenius's. Its _meta can't tell them
+ * apart: codex-acp passes on the _meta Codex hands it, which may be the
+ * server's own, so a script could dress its form as Codex's ask. This rests
+ * on the shapes as pinned (claude-agent-acp 0.107.0, codex-acp 2.6.0, agy
+ * 1.6): an update of any checks them again.
  */
 function zeniusForm(conv, form, from, toolCallId) {
   if (conv.kind === "work" && !toolCallId) {
@@ -2074,13 +2089,6 @@ function zeniusForm(conv, form, from, toolCallId) {
 }
 
 const CLAUDE_MCP = /^mcp__([A-Za-z0-9_-]*zenius[A-Za-z0-9_-]*)__([a-z_]+)$/;
-// agy's name for a tool of zenius's server, the only MCP server it has
-// (workspace.sys.mjs): mcp_zenius_open, or with the server's id (8 hex
-// digits), as agy 1.5.24 may name it: mcp_zenius_4b7e19c2_open. Whatever
-// the id: every MCP server agy knows in zenius's Gemini home is zenius's
-// (workspace.sys.mjs's geminiArguments and sessionLimits), and ACP says
-// nowhere which one is a session's own.
-const GEMINI_MCP = /^mcp_zenius_(?:[0-9a-f]{8}_)?([a-z_]+)$/;
 
 function objectOr(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -2090,18 +2098,12 @@ function objectOr(value) {
  * The zenius MCP tool a tool call is, as each adapter names it:
  * claude-agent-acp's mcp__zenius__open with the arguments as rawInput,
  * codex-acp's mcp.zenius.open with { server, tool, arguments }, and for a
- * Gemini call (`tool.gemini`) only agy's mcp_zenius_open or
- * mcp_zenius_<id>_open (GEMINI_MCP), its name in the call's `name`, with the
- * arguments and agy's own toolSummary as rawInput. Null for any other tool.
+ * Gemini call (`tool.gemini`) only agy's own two shapes, by the call's name
+ * and rawInput (workspace.sys.mjs's geminiZenius). Null for any other tool.
  */
 export function zeniusCall(tool) {
   if (tool.gemini) {
-    const gemini = GEMINI_MCP.exec(tool.toolName ?? "");
-    if (!gemini) {
-      return null;
-    }
-    const { toolSummary, ...args } = objectOr(tool.rawInput);
-    return { tool: gemini[1], args };
+    return geminiZenius(tool.toolName, tool.rawInput);
   }
   // claude-agent-acp names the tool in _meta, and titles the call with it too.
   const claude = CLAUDE_MCP.exec(tool.toolName ?? "") ?? CLAUDE_MCP.exec(tool.rawTitle ?? "");
@@ -2583,6 +2585,9 @@ export function editPlan(messages, i, { lineage, thoughts = false }) {
   }
   return { point: null, lost: lossy ? { steps, messages: said } : null };
 }
+
+/** editPlan for an agent that starts over with messages[i]: everything before it is lost. */
+const startOverPlan = (messages, i) => editPlan(messages, i, { lineage: new Set() });
 
 /** "3 steps and 2 messages", or null when neither counts. */
 function lostWhat(lost) {
@@ -4104,6 +4109,9 @@ export const AgentService = {
       if (result?.sessionId && !conn.exited) {
         conn.request("session/close", { sessionId: result.sessionId }, 10000).catch(() => {});
       }
+      if (conn.gemini) {
+        this.stop(conn); // no chat's (slotFor)
+      }
       if (!result?.configOptions?.length || this.options.has(harness)) {
         return;
       }
@@ -4748,8 +4756,9 @@ export const AgentService = {
 
   /**
    * The agent's own title for its session: ACP's session_info_update
-   * (Claude's comes seconds after the first question, Codex's once the first
-   * turn has ended), or agy's session list (geminiTitle). In round one it
+   * (Claude's comes seconds after the first question, agy 1.6's a second or
+   * two into a turn, Codex's once the first turn has ended), or agy's session
+   * list (geminiTitle). In round one it
    * names a chat, and a task until the agent names its zenius task
    * (settleName); a later one changes no name, and only the directory's
    * search reads it. It's saved with them. It's only a name: it never links
@@ -4794,10 +4803,11 @@ export const AgentService = {
 
   /**
    * agy's title for a chat's session, from its session/list, asked each time
-   * a turn ends: agy titles its sessions itself, and may not say so with a
-   * session_info_update. agy 1.5.21 answers session/list, though its
-   * initialize doesn't declare it; an agy without it is asked no more. The
-   * newest sessions come first, so the chat's is on the first pages.
+   * a turn ends: agy titles its sessions itself. 1.6 also says a title in a
+   * session_info_update, a second or two into a turn (takeSessionTitle), and
+   * the list has it where that didn't come. An agy without session/list is
+   * asked no more. It lists the sessions by folder, Work's before the chats',
+   * so a chat's may be past the pages read.
    *
    * @param {Conversation} conv
    * @param {object} conn  the chat's agy
@@ -6698,20 +6708,32 @@ export const AgentService = {
    * (codexEnvironment): Chat has a process with no zenius server, and each
    * Work chat a process of its own, whose zenius server has the chat's uid
    * and task (on the Mac, a resumed session's new server once had no task).
+   * Each Gemini chat, of either kind, has a process of its own too, and a new
+   * one when it starts over:
+   *  - agy lets a session read in the folder of every session open in its
+   *    process, so another chat's PDFs would be within reach wherever zenius's
+   *    own check of a read doesn't answer (workspace.sys.mjs's geminiHooks);
+   *  - in one process, agy renames the second server called zenius that
+   *    differs from the first, as each Work chat's does, and a call must name
+   *    zenius's exactly (geminiZenius).
    */
   slotFor(harness, kind, conv = null) {
     const agent = this.config?.agents?.[harness];
-    if (!agent || adapterOf(agent) !== "codex") {
+    const adapter = agent ? adapterOf(agent) : null;
+    if (adapter === "gemini") {
+      return `${harness}#${kind}:${chatFolder(conv)}${conv?.resets ? `.${conv.resets}` : ""}`;
+    }
+    if (adapter !== "codex") {
       return harness;
     }
     return kind === "work" ? `${harness}#work${conv?.uid ? `:${conv.uid}` : ""}` : `${harness}#chat`;
   },
 
   /**
-   * Whether a Work chat's own process (slotFor) is from before the chat's
-   * live task, so that a new session there would get a zenius server without
-   * it. The session open there keeps its server; `fresh` is for a session
-   * that starts beside it (rewind's fork).
+   * Whether a chat's own process (slotFor) is from before the chat's live
+   * task (a Work chat's), so that a new session there would get a zenius
+   * server without it. The session open there keeps its server; `fresh` is
+   * for a session that starts beside it (rewind's fork).
    */
   staleFor(conn, conv, fresh = false) {
     if (!conn.ownedBy || (!fresh && conv?.conn === conn && conv.sessionId)) {
@@ -6750,7 +6772,7 @@ export const AgentService = {
         }
         this.mustRun(harness);
         let env = await leanCodexEnv(agent);
-        // A Work chat's own process: its zenius server takes the chat's task.
+        // A chat's own process: in Work, its zenius server takes the chat's task.
         const task = slot !== this.slotFor(harness, kind) ? this.zeniusTask(conv) : null;
         const adapter = adapterOf(agent);
         if (adapter === "codex") {
@@ -6759,7 +6781,7 @@ export const AgentService = {
           env = claudeEnvironment(env);
         }
         // Gemini's arguments are zenius's, with its own Gemini home.
-        const args = adapter === "gemini" ? geminiArguments(await geminiHome()) : agent.args;
+        const args = adapter === "gemini" ? geminiArguments(await geminiHome(this.base)) : agent.args;
         const conn = new AcpConnection(
           harness,
           { ...agent, args, env: agentEnvironment({ env }), workdir: await processFolder(agent) },
@@ -6767,7 +6789,7 @@ export const AgentService = {
         );
         conn.gemini = adapter === "gemini";
         if (task) {
-          conn.ownedBy = conv.uid;
+          conn.ownedBy = conv.id;
           conn.taskSpace = task.taskSpace;
         }
         conn.onNotification = message => this.onNotification(message, conn);
@@ -6975,14 +6997,15 @@ export const AgentService = {
    *   chat's as it was, on the agent it had then, whose models would show
    *   under the new agent's name. It closes, and its process stays for the
    *   chat's next session, which opens on the agent it has now
-   *   (ensureSession).
+   *   (ensureSession). A process of its own that the next session won't use
+   *   (slotFor: a Gemini chat's, or one of the agent it had) stops.
    */
   tooLate(conv, conn, sessionId, resets) {
     const removed = !this.conversations.has(conv.id);
     if (!removed && resets === conv.resets) {
       return false;
     }
-    const own = removed ? ownProcess(conv, conn) : null;
+    const own = removed || conn.slot !== this.slotFor(conv.harness, conv.kind, conv) ? ownProcess(conv, conn) : null;
     if (own) {
       this.stop(own);
     } else if (sessionId && !conn.exited) {
@@ -6996,14 +7019,16 @@ export const AgentService = {
    * goes back to, with what the session had of the pages and the instructions
    * after that turn, and what the agent forgets (editPlan). A thought is a
    * point too with claude-agent-acp, whose thinking chunks carry their API
-   * message's id.
+   * message's id. Gemini goes back only where that loses nothing, and starts
+   * over otherwise, in the words such an edit has always had there.
    *
    * @param {Conversation} conv
    * @param {number} i
    */
   editPlan(conv, i) {
-    const thoughts = adapterOf(this.config?.agents?.[conv.harness]) === "claude";
-    return editPlan(conv.messages, i, { lineage: conv.lineage, thoughts });
+    const adapter = adapterOf(this.config?.agents?.[conv.harness]);
+    const plan = editPlan(conv.messages, i, { lineage: conv.lineage, thoughts: adapter === "claude" });
+    return adapter === "gemini" && plan.lost ? startOverPlan(conv.messages, i) : plan;
   },
 
   /** Where the session goes back to when the user edits conv.messages[i] (editPlan's point). */
@@ -7015,9 +7040,10 @@ export const AgentService = {
    * The user edited a question: take the session back to `point` (see
    * editPlan), so that it holds the conversation up to that answer's API
    * message and nothing after it. session/fork copies the session up to
-   * an answer (both adapters take the fork point in `_meta`, from JetBrains
-   * AIR); the session the question was in is closed. With nothing to keep, or
-   * when the agent cannot fork, the question goes to a new session.
+   * an answer (both adapters and agy take the fork point in `_meta`, from
+   * JetBrains AIR; agy's copy goes to the end of the answer's turn); the
+   * session the question was in is closed. With nothing to keep, or when the
+   * agent cannot fork, the question goes to a new session.
    */
   async rewind(conv, point) {
     const resets = conv.resets;
@@ -7072,7 +7098,9 @@ export const AgentService = {
     if (point) {
       conv.push({
         role: "note",
-        text: "The agent could not go back to that point, so it starts over without the earlier messages.",
+        text: conn?.gemini
+          ? editLossNote(startOverPlan(conv.messages, conv.messages.length - 1)) // as editPlan has it
+          : "The agent could not go back to that point, so it starts over without the earlier messages.",
       });
     }
   },
@@ -7133,10 +7161,9 @@ export const AgentService = {
   },
 
   /**
-   * Stop a Gemini process at once, with every session in it, since agy runs
-   * them all in one. What it still had to answer ends with
-   * GEMINI_MODE_ERROR, a turn included, even one opening its session. Each
-   * chat on it tries to resume its session at its next question, in a new
+   * Stop a Gemini chat's process at once. What it still had to answer ends
+   * with GEMINI_MODE_ERROR, a turn included, even one opening its session.
+   * The chat tries to resume its session at its next question, in a new
    * process, where holdGeminiMode holds the mode again.
    */
   stopGemini(conn) {
@@ -7200,8 +7227,8 @@ export const AgentService = {
    * a chat that opens while the others are in use opens over the limit, and
    * the sweep closes the extra ones once they're not (with `keep` null: an
    * agent's open sessions as they are). Only for agents that can resume
-   * them. Work chats' own processes (slotFor) count as one agent's, so as
-   * many of them run: parking a session there stops its process, which takes
+   * them. Chats' own processes (slotFor) count as one agent's, so as many
+   * of them run: parking a session there stops its process, which takes
    * no session/close, so they're held whether or not the agent declares it.
    *
    * @param {Conversation|null} keep  the chat whose session just opened
@@ -7335,7 +7362,7 @@ export const AgentService = {
   sweep(now = Date.now()) {
     const minutes = Services.prefs.getIntPref(PREF_IDLE_MINUTES, 10);
     for (const conn of [...this.conns.values()]) {
-      // One the limit stopped on the way (a Work chat's own process).
+      // One the limit stopped on the way (a chat's own process).
       if (conn.stopping || conn.exited) {
         continue;
       }
@@ -7406,9 +7433,9 @@ export const AgentService = {
 
   /**
    * Write a PDF a chat asks Gemini about into the chat's folder (chatFolder),
-   * where its session reads it with read_file: Gemini's prompts can't carry
-   * a PDF. Its name there, the same for the same URL while the folder
-   * stays, or null when it couldn't be written.
+   * where its session reads it with read_file. (agy's prompts take a PDF
+   * since 1.5.27, which zenius doesn't use yet.) Its name there, the same for
+   * the same URL while the folder stays, or null when it couldn't be written.
    *
    * @param {Conversation} conv
    * @param {string} url  the PDF's address
@@ -8101,8 +8128,8 @@ export const AgentService = {
       if (conn) {
         conn.lastUsed = conv.lastUsed;
       }
-      // A Work chat's own process that the chat let go of during the turn
-      // (reset): nothing else uses it, so it stops now that the turn is over.
+      // A chat's own process that the chat let go of during the turn (reset):
+      // nothing else uses it, so it stops now that the turn is over.
       if (ownProcess(conv, conn) && conv.conn !== conn) {
         this.stop(conn);
       }
@@ -8664,7 +8691,7 @@ export const AgentService = {
     }
     this.cancel(conv);
     this.drop(conv);
-    // A Work chat's own process stops now, as park() stops it, rather than
+    // A chat's own process stops now, as park() stops it, rather than
     // idle until the sweeper's minutes (uc.agent-sidebar.idle-minutes); a
     // turn still ending stops it as it ends (send()). Not in drop(): rewind()
     // adopts its fork in the same process.
@@ -8905,16 +8932,20 @@ export const AgentService = {
   /**
    * An agent's elicitation/create (initialize declares form mode only): a
    * question in the chat while its turn waits, shown as a card. Declined
-   * unseen: one outside a turn, url mode, a form the card can't show, and a
-   * form from zenius's server (zeniusForm).
+   * unseen: one outside a turn, url mode, a form the card can't show, a form
+   * from zenius's server (zeniusForm), and from agy any but its own ask.
    */
   onAsk(conn, message) {
     const params = message.params ?? {};
     const conv = this.bySession.get(params.sessionId);
-    const form = conv?.busy && (params.mode ?? "form") === "form" ? askForm(params) : null;
-    const from = form?.kind === "mcp" ? mcpServerOf(conv, params.toolCallId) : null;
     const toolCallId = typeof params.toolCallId === "string" ? params.toolCallId : null;
-    if (!form || (form.kind === "mcp" && !from) || zeniusForm(conv, form, from, toolCallId)) {
+    // agy's own ask comes in its call of ask_question, which the chat shows,
+    // and in that tool's own fields. Any other form of agy's is a server's,
+    // whichever agent's ask it looks like and whatever call it names.
+    const gemini = conn.gemini && !!toolCallId && conv?.messages.findLast(m => m.role === "tool" && m.id === toolCallId)?.toolName === GEMINI_ASK;
+    const form = conv?.busy && (params.mode ?? "form") === "form" ? askForm(params, { gemini }) : null;
+    const from = form?.kind === "mcp" ? mcpServerOf(conv, params.toolCallId) : null;
+    if (!form || (conn.gemini && form.kind !== "gemini") || (form.kind === "mcp" && !from) || zeniusForm(conv, form, from, toolCallId)) {
       debug("declined an elicitation:", params.mode ?? "form", conv?.kind ?? "no chat", form?.kind ?? "");
       conn.respond(message.id, { action: "decline" });
       return;
@@ -9382,22 +9413,29 @@ export const AgentService = {
       // rawInput of its own), while codex-acp's stand-in for a server's
       // message-only form names a fresh id and carries the server's words in
       // its rawInput. This rests on the adapters' shapes as pinned
-      // (claude-agent-acp 0.107.0, codex-acp 2.6.0, agy 1.5), checked again
+      // (claude-agent-acp 0.107.0, codex-acp 2.6.0, agy 1.6), checked again
       // at an update of any.
       const callId = typeof call.toolCallId === "string" ? call.toolCallId : "";
       const shown = callId ? conv.messages.findLast(m => m.role === "tool" && m.id === callId) : null;
       // agy asks before each call of zenius's server, the only one it has,
       // and refuses or runs the rest itself (workspace.sys.mjs's
-      // geminiHooks). A zenius call it showed is allowed at once, as Claude
-      // Code's are by their settings before they run. In Chat, its docs and
-      // offer_work alone.
-      const zen = conn.gemini && shown?.gemini ? zeniusCall(shown) : null;
-      const allow = (message.params.options ?? []).find(o => o.kind === "allow_once");
-      if (zen && allow && (conv.kind === "work" || CHAT_ZENIUS.has(zen.tool))) {
-        conn.respond(message.id, { outcome: { outcome: "selected", optionId: allow.optionId } });
-        return;
+      // geminiHooks). A zenius call is allowed at once, as Claude Code's are
+      // by their settings before they run: in Chat, its docs and offer_work
+      // alone. The call the chat shows decides, by its name and rawInput
+      // (geminiZenius), so one whose names come only with the request, or
+      // whose request names another tool, is refused. Never but this once:
+      // agy may keep any other yes for its later calls.
+      if (conn.gemini) {
+        const zen = shown ? zeniusCall(shown) : null;
+        const { name = shown?.toolName, rawInput = shown?.rawInput } = call;
+        const agrees = zen && geminiZenius(name, rawInput)?.tool === zen.tool;
+        const allow = (message.params.options ?? []).find(o => o.kind === "allow_once");
+        if (agrees && allow && (conv.kind === "work" || CHAT_ZENIUS.has(zen.tool))) {
+          conn.respond(message.id, { outcome: { outcome: "selected", optionId: allow.optionId } });
+          return;
+        }
       }
-      const tool = conv.kind === "work" ? shown : null;
+      const tool = conv.kind === "work" && !conn.gemini ? shown : null;
       if (!tool || !zeniusCall(tool)) {
         const reject = (message.params.options ?? []).find(o => String(o.kind ?? "").startsWith("reject"));
         debug("refused a permission request:", conv.kind, call.title || call.kind || "?");

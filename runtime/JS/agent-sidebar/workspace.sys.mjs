@@ -58,14 +58,17 @@
  *    ~/.gemini settings, MCP servers, hooks, skills and GEMINI.md stay out.
  *    Only their sign-in is copied in, before each start.
  *  - That home's hooks.json (geminiHooks) passes each call by its tool's
- *    name: web search, the agent's plan and its questions, zenius's docs,
- *    and a read inside the session's folder. A call of zenius's server asks
- *    the sidebar, which allows the docs and offer_work in Chat and any
- *    zenius tool in Work, by either of agy's names for it (mcp_zenius_open,
- *    or mcp_zenius_<id>_open with its server's id, whatever the id).
- *    Anything else is refused before it runs: commands, edits, reads
- *    elsewhere, schedules, subagents, workflows, and any tool a new agy
- *    brings.
+ *    name: web search, the agent's plan and its questions, and zenius's docs
+ *    as MCP resources run. A read runs when gemini-read.mjs, a hook in
+ *    zenius's installed code, finds the file in the session's own folder.
+ *    A call of zenius's server is left to the sidebar. Anything else is
+ *    refused before it runs: commands, edits, reads elsewhere, schedules,
+ *    subagents, workflows, and any tool a new agy brings.
+ *  - The sidebar (AgentService.onRequest) allows the docs and offer_work in
+ *    Chat and any zenius tool in Work, each call by itself, by the names agy
+ *    1.6 has for one (geminiZenius): mcp_zenius_open, or call_mcp_tool with
+ *    {ServerName: "zenius", ToolName: "open", Arguments: {...}}, whole and
+ *    letter for letter. It refuses every other request.
  *  - Each session's mode stays "default", which asks before any edit, command
  *    or read outside the folder (AgentService.holdGeminiMode): one that
  *    leaves it stops.
@@ -74,12 +77,14 @@
  *  - A prompt's slash commands (/browser, /schedule, /learn) stay words
  *    (AgentService's noCommand).
  *  - zenius runs only the ACP server it checked (geminiUnsupported): a new
- *    version may rename its tools or change what asks first.
+ *    version may rename its tools or change what asks first, as 1.6 did.
  *  - Each Gemini chat has a Chat folder of its own (geminiChatPath), where
- *    zenius writes the PDF the user asks about for Gemini to read. A
- *    session reads without asking only in its own folder and its process's,
- *    which is an empty one (processFolder), so one chat's PDFs stay out of
- *    another's reach.
+ *    zenius writes the PDF the user asks about for Gemini to read, and a
+ *    process of its own (AgentService.slotFor). agy itself would let a
+ *    session read, unasked, in the folder of every session its process has
+ *    open: with a process each, one chat's PDFs stay out of another's reach
+ *    even where the read's hook gives no answer (geminiHooks says what agy's
+ *    own rule reads then).
  *
  * zenius writes nothing into ~/.claude, ~/.codex or ~/.gemini, and the agent
  * can't write there. The CLIs keep their own state, and the user's sign-in,
@@ -95,11 +100,13 @@
  */
 
 import { FileUtils } from "resource://gre/modules/FileUtils.sys.mjs";
+import { agentsFolder } from "./builtin.sys.mjs";
 import { ALLOW_FOLDER } from "./fetchable.sys.mjs";
 
 const WORKSPACE = "agent-sidebar-workspace";
 const HOOK = "zenius-only.mjs";
 const SOURCES_HOOK = "chat-sources.mjs";
+const READ_HOOK = "gemini-read.mjs";
 const PREF_CLI = "uc.agent-sidebar.zenius-cli";
 // Codex's switch, on by default (see above). It's set on the default branch
 // so that about:config lists it, where the user can turn it off; their false
@@ -113,27 +120,43 @@ try {
 } catch (e) {
   console.error("[agent-sidebar] couldn't set the agents' defaults", e);
 }
-/** Test-only: the sign-in file geminiHome copies, instead of the user's. */
+/** Test-only: the folder geminiHome copies the sign-in from, instead of the user's ~/.gemini/antigravity-cli. */
 const PREF_GEMINI_SIGN_IN = "uc.agent-sidebar.gemini-sign-in";
 
 // The Gemini server zenius has checked (geminiUnsupported).
 const GEMINI_SERVER = "Antigravity ACP Server";
-const GEMINI_CHECKED = "1.5";
-// zenius's Gemini home, in the profile and outside every workspace, and the
-// user's sign-in in a Gemini home (agy keeps it in ~/.gemini).
+const GEMINI_CHECKED = "1.6";
+// zenius's Gemini home, in the profile and outside every workspace, and agy's
+// own folder in a Gemini home, with the files that may hold the sign-in: agy
+// 1.6 reads the first before the second, which an older sign-in left, and
+// writes the first when it renews it. On a Mac it may keep the sign-in in the
+// Keychain instead, with neither file.
 const GEMINI_HOME = "agent-sidebar-gemini";
+const GEMINI_STATE = "antigravity-cli";
+const GEMINI_SIGN_IN = ["antigravity-oauth-token-unified", "antigravity-oauth-token"];
 // The folder agy's process starts in, in the workspace's gemini/ (processFolder).
 const GEMINI_PROCESS = "process";
-const GEMINI_SIGN_IN = ["antigravity-cli", "antigravity-oauth-token"];
 // The tools agy runs as they are (geminiHooks): web search, the agent's plan,
 // its questions to the user, and zenius's docs as MCP resources, zenius's
 // server being the only one agy has.
 const GEMINI_ALLOWED = ["search_web", "update_steps", "ask_question", "list_resources", "read_resource"];
-// agy's names for the tools of zenius's server (sessionLimits names it
-// "zenius"): mcp_zenius_docs, mcp_zenius_open, or with their server's id,
-// as agy 1.5.24 may name them: mcp_zenius_4b7e19c2_open (AgentService's
-// zeniusCall).
-const GEMINI_ZENIUS = "mcp_zenius_";
+// agy's read of a file, which gemini-read.mjs judges.
+const GEMINI_READ = "read_file";
+// The tools of zenius's MCP server (sdk/src/mcp.ts), by their own names.
+const ZENIUS_NAMES = [
+  "open", "goto", "read_page", "look_at_page", "click", "hover", "drag", "fill", "press", "scroll", "select", "wait",
+  "hand_off", "emulate_focus", "note_account", "flag_page", "finish", "evaluate", "script", "report_problem", "docs", "offer_work",
+];
+// The name a session gives that server (sessionLimits).
+const ZENIUS_SERVER = "zenius";
+// agy's names for a call of that server's tools (geminiZenius): one name for
+// each tool it has loaded, and one tool that calls any it hasn't. A session
+// asks for zenius's to be loaded (sessionLimits): agy 1.6 loads no MCP tool by
+// itself, and says of one only where its arguments are written down, in its
+// own state, where the read's hook lets no session read.
+const GEMINI_NAMES = new Map(ZENIUS_NAMES.map(tool => [`mcp_${ZENIUS_SERVER}_${tool}`, tool]));
+const GEMINI_CALL = "call_mcp_tool";
+const GEMINI_META = { antigravity: { eagerMcpServers: [ZENIUS_SERVER] } };
 // What a refused call tells the model.
 const GEMINI_REFUSED = "The zenius sidebar doesn't run this tool.";
 const GEMINI_ELSEWHERE = "The zenius sidebar reads only the files in this session's folder.";
@@ -170,37 +193,127 @@ export function geminiArguments(home) {
 }
 
 /**
+ * The tool of zenius's server that a call of agy's is, with its arguments, or
+ * null for any other call. agy 1.6 has two shapes for one, and each counts
+ * whole, letter for letter:
+ *  - the tool's own name, mcp_zenius_open, with the tool's arguments and
+ *    agy's toolSummary as its input;
+ *  - call_mcp_tool, with {ServerName: "zenius", ToolName: "open", Arguments:
+ *    {...}} as its input.
+ * So a call isn't zenius's when a field is missing or another is there, when
+ * its server has any other name, such as the zenius_4b7e19c2 agy gives a
+ * second server called zenius in one process, or when zenius has no such tool.
+ *
+ * @param {unknown} name  the call's name
+ * @param {unknown} input  its rawInput
+ * @returns {{tool: string, args: object}|null}
+ */
+export function geminiZenius(name, input) {
+  const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
+  if (!plain(input)) {
+    return null;
+  }
+  if (name === GEMINI_CALL) {
+    const { ServerName, ToolName, Arguments, ...others } = input;
+    const known = ServerName === ZENIUS_SERVER && ZENIUS_NAMES.includes(ToolName) && plain(Arguments) && !Object.keys(others).length;
+    return known ? { tool: ToolName, args: Arguments } : null;
+  }
+  const tool = GEMINI_NAMES.get(name);
+  const { toolSummary, ...args } = input;
+  return tool ? { tool, args } : null;
+}
+
+/**
  * The hooks.json of zenius's Gemini home. agy runs its PreToolUse hooks
- * before every tool call, each group whose matcher (a regex) takes the
- * tool's name. These four groups take every name between them, one each,
- * and answer without reading the call:
+ * before a tool call, each group whose matcher (a regex) takes the tool's
+ * name. These four groups take every name between them, one each:
  *  - web search, the agent's plan, its questions and zenius's docs as MCP
  *    resources run (GEMINI_ALLOWED);
- *  - a file read runs where agy grants it, inside the session's folder
- *    (deny_unless_prior_grant), and is refused unasked anywhere else;
+ *  - a file read runs when gemini-read.mjs finds the file in the session's
+ *    own folder, and is refused unasked otherwise: the command allows it for
+ *    the script's one word, so a script that fails or is late, or no node to
+ *    run it, refuses too;
  *  - a call of zenius's server asks the sidebar (AgentService.onRequest);
  *  - every other name is refused before it runs (allBut): commands, edits,
  *    schedules, subagents, workflows, swarms, messages to other agents,
  *    background tasks, and any tool a new agy brings.
+ * agy runs them before an MCP tool it has loaded too, by its loaded name
+ * (mcp_zenius_open): so a name close to one of zenius's, or a tool zenius
+ * doesn't have, is refused before the sidebar is asked.
  *
+ * All but the read's only print a fixed answer, and the read's refuses a read
+ * that its script is late to judge (readHook). So agy gets no answer only
+ * from a shell that can't start within the hook's time, 30 s: agy's own
+ * default, and what agy 1.6 takes from `timeout`. It goes by its own rule
+ * then (measured with agy 1.6.1, in Default mode). A schedule or a subagent
+ * starts unasked, which is why the mode alone wouldn't do, and a workflow
+ * asks the sidebar, which refuses. For a read, that rule
+ *  - runs one, unasked, in the folder of a session its process has open or in
+ *    the process's own: the session's process is its own
+ *    (AgentService.slotFor) and starts in an empty folder (processFolder), so
+ *    that is the session's folder alone;
+ *  - runs one, unasked, of what agy saved in this home for any session with a
+ *    conversation in it (antigravity-cli/brain/<session>/: its transcript,
+ *    long results and images), so a chat could read another Gemini chat's;
+ *  - runs one, unasked, of agy's notes of zenius's tools
+ *    (antigravity-cli/mcp/zenius/);
+ *  - refuses by itself the sign-in's copies, and what lies beside them or
+ *    beside this hooks.json;
+ *  - asks the sidebar, which refuses, before the rest, as this hooks.json,
+ *    antigravity-cli/conversations/ or a file outside.
+ *
+ * @param {{node: string, script: string, folders: string}} read  what
+ *   gemini-read.mjs runs with: node, its own path, and the folder of
+ *   zenius's Gemini sessions' folders
  * @returns {object}
  */
-export function geminiHooks() {
-  const group = (matcher, answer) => ({
-    matcher,
-    hooks: [{ type: "command", command: `cat >/dev/null; printf '%s\\n' ${shellWord(JSON.stringify(answer))}`, timeout: 10 }],
-  });
-  const read = ["read_file"];
+export function geminiHooks({ node, script, folders }) {
+  const say = answer => `printf '%s\\n' ${shellWord(JSON.stringify(answer))}`;
+  const group = (names, command) => ({ matcher: names, hooks: [{ type: "command", command, timeout: 30 }] });
+  const only = names => `^(?:${names.map(regexWord).join("|")})$`;
+  const always = answer => `cat >/dev/null; ${say(answer)}`;
+  const read = readHook([node, script, folders].map(shellWord).join(" "), say({ decision: "allow" }), say({ decision: "deny", reason: GEMINI_ELSEWHERE }));
+  const zenius = [GEMINI_CALL, ...GEMINI_NAMES.keys()];
   return {
     "zenius-limits": {
       PreToolUse: [
-        group(`^(?:${GEMINI_ALLOWED.map(regexWord).join("|")})$`, { decision: "allow" }),
-        group(`^(?:${read.map(regexWord).join("|")})$`, { decision: "deny_unless_prior_grant", reason: GEMINI_ELSEWHERE }),
-        group(`^${regexWord(GEMINI_ZENIUS)}`, { decision: "ask" }),
-        group(allBut([...GEMINI_ALLOWED, ...read], [GEMINI_ZENIUS]), { decision: "deny", reason: GEMINI_REFUSED }),
+        group(only(GEMINI_ALLOWED), always({ decision: "allow" })),
+        group(only([GEMINI_READ]), read),
+        group(only(zenius), always({ decision: "ask" })),
+        group(allBut([...GEMINI_ALLOWED, GEMINI_READ, ...zenius]), always({ decision: "deny", reason: GEMINI_REFUSED })),
       ],
     },
   };
+}
+
+/**
+ * The shell command of the read's hook. It allows the read for the one word
+ * gemini-read.mjs prints, "inside", and refuses it for anything else: another
+ * word, a crash, no node or script, or no word within 7 s of its start. (The
+ * script ends itself 5 s after its own start, so node has 2 s to start in.)
+ *
+ * What the shell waits for is the `sleep`, which the script's end cuts short,
+ * and never node itself, which even a kill may not end while a disk hangs. A
+ * refusal is what it says as it ends unless it got the word (its EXIT trap),
+ * so a shell that can't start another process refuses too. Its own output
+ * goes to nothing it starts: agy reads that to its end.
+ *
+ * @param {string} judge  the script's command line; agy's call is its stdin
+ * @param {string} allow  the command that prints agy the yes
+ * @param {string} refuse the one that prints the no
+ * @returns {string} for sh -c, be it bash or dash
+ */
+function readHook(judge, allow, refuse) {
+  return `trap ${shellWord(`${refuse}; exit 0`)} EXIT
+if {
+  sleep 7 & s=$!
+  ( p=; trap 'kill -9 $p; exit' TERM; ${judge} <&3 & p=$!; wait $p; p=; kill -9 $s ) & n=$!
+  wait $s; kill $n; echo
+} 3<&0 2>/dev/null | { read -r word; [ "$word" = inside ]; }; then
+  trap - EXIT; ${allow}
+else
+  cat >/dev/null
+fi`;
 }
 
 /** Text as a regex matches it, letter for letter. */
@@ -209,45 +322,33 @@ function regexWord(text) {
 }
 
 /**
- * A regex that takes every string but `words` and those that start with one
- * of `prefixes`. agy's matchers are Go's RE2, which has no lookahead, so the
- * rest is spelled out on a tree of the words, letter by letter: a string
- * that stops short of a word, takes a letter none of them has there, or
- * goes on past one.
+ * A regex that takes every string but `words`. agy's matchers are Go's RE2,
+ * which has no lookahead, so the rest is spelled out on a tree of the words,
+ * letter by letter: a string that stops short of a word, takes a letter none
+ * of them has there, or goes on past one.
  *
  * @param {string[]} words
- * @param {string[]} prefixes
  * @returns {string}
  */
-function allBut(words, prefixes) {
-  const leaf = () => ({ next: new Map(), word: false, prefix: false });
+function allBut(words) {
+  const leaf = () => ({ next: new Map(), word: false });
   const root = leaf();
-  const add = (text, end) => {
+  for (const word of words) {
     let node = root;
-    for (const ch of text) {
+    for (const ch of word) {
       if (!node.next.has(ch)) {
         node.next.set(ch, leaf());
       }
       node = node.next.get(ch);
     }
-    node[end] = true;
-  };
-  words.forEach(word => add(word, "word"));
-  prefixes.forEach(prefix => add(prefix, "prefix"));
-  // What may follow a node's letters, or null when all of it is taken.
+    node.word = true;
+  }
+  // What may follow a node's letters.
   const rest = node => {
-    if (node.prefix) {
-      return null;
-    }
     const letters = [...node.next.keys()];
     const ways = node.word ? [] : [""];
     ways.push(letters.length ? `[^${letters.map(regexWord).join("")}][\\s\\S]*` : "[\\s\\S]+");
-    for (const ch of letters) {
-      const after = rest(node.next.get(ch));
-      if (after !== null) {
-        ways.push(regexWord(ch) + after);
-      }
-    }
+    ways.push(...letters.map(ch => regexWord(ch) + rest(node.next.get(ch))));
     return `(?:${ways.join("|")})`;
   };
   return `^${rest(root)}$`;
@@ -256,36 +357,54 @@ function allBut(words, prefixes) {
 /**
  * zenius's Gemini home, ready for a start: plain folders only the user can
  * open, with zenius's hooks.json (geminiHooks) and the user's sign-in copied
- * from their own Gemini home, or none when they aren't signed in (agy then
- * says so). Both are written afresh each time, so a sign-out or a new
- * sign-in reaches the next start.
+ * from their own Gemini home, each of its files under its own name, or none
+ * when they aren't signed in (agy then says so). All are written afresh each
+ * time, so a sign-out or a new sign-in reaches the next start. One start at a
+ * time: each chat's process has one, and all of them share the home.
  *
+ * @param {string} base  the sidebar's chrome:// folder
  * @returns {Promise<string>}
  */
-export async function geminiHome() {
+export function geminiHome(base) {
+  const ready = geminiHomes.then(() => writeGeminiHome(base));
+  geminiHomes = ready.catch(() => {});
+  return ready;
+}
+let geminiHomes = Promise.resolve();
+
+async function writeGeminiHome(base) {
   const home = PathUtils.join(PathUtils.profileDir, GEMINI_HOME);
-  const folder = PathUtils.join(home, GEMINI_SIGN_IN[0]);
+  const state = PathUtils.join(home, GEMINI_STATE);
   const config = PathUtils.join(home, "config");
-  for (const path of [home, folder, config]) {
+  for (const path of [home, state, config]) {
     await plainFolder(path);
     await IOUtils.setPermissions(path, 0o700);
   }
-  await freshFile(PathUtils.join(config, "hooks.json"), JSON.stringify(geminiHooks(), null, 2) + "\n");
-  const ours = PathUtils.join(folder, GEMINI_SIGN_IN[1]);
+  // The node zenius's installer linked for the agents, else the one on agy's PATH.
+  const linked = PathUtils.join(agentsFolder(), "node");
+  const read = {
+    node: (await IOUtils.exists(linked)) ? linked : "node",
+    script: hookPath(base, READ_HOOK),
+    folders: workspacePath("gemini"),
+  };
+  await freshFile(PathUtils.join(config, "hooks.json"), JSON.stringify(geminiHooks(read), null, 2) + "\n");
   const theirs =
     Services.prefs.getStringPref(PREF_GEMINI_SIGN_IN, "") ||
-    PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".gemini", ...GEMINI_SIGN_IN);
-  let token = null;
-  try {
-    token = await IOUtils.read(theirs);
-  } catch {}
-  const file = nsFile(ours);
-  if (!token || (file.exists() && (file.isSymlink() || !file.isFile()))) {
-    await IOUtils.remove(ours, { recursive: true, ignoreAbsent: true });
-  }
-  if (token) {
-    await IOUtils.write(ours, token, { tmpPath: `${ours}.zenius-tmp` });
-    await IOUtils.setPermissions(ours, 0o600);
+    PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".gemini", GEMINI_STATE);
+  for (const name of GEMINI_SIGN_IN) {
+    const ours = PathUtils.join(state, name);
+    let token = null;
+    try {
+      token = await IOUtils.read(PathUtils.join(theirs, name));
+    } catch {}
+    const file = nsFile(ours);
+    if (!token || (file.exists() && (file.isSymlink() || !file.isFile()))) {
+      await IOUtils.remove(ours, { recursive: true, ignoreAbsent: true });
+    }
+    if (token) {
+      await IOUtils.write(ours, token, { tmpPath: `${ours}.zenius-tmp` });
+      await IOUtils.setPermissions(ours, 0o600);
+    }
   }
   return home;
 }
@@ -1033,16 +1152,16 @@ export async function sessionLimits(agent, kind, base, task = {}, chat = null) {
     }
     mcpServers = [
       {
-        name: "zenius",
+        name: ZENIUS_SERVER,
         command: server.command,
         args: server.args,
         env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
       },
     ];
   }
-  // Gemini's limits are its arguments, mode and the sidebar's refusals.
+  // Gemini's limits are its arguments, hooks, mode and the sidebar's refusals.
   if (adapter === "gemini") {
-    return { cwd, mcpServers, meta: null };
+    return { cwd, mcpServers, meta: GEMINI_META };
   }
   const own = agent.sessionMeta?.claudeCode?.options ?? {};
   const web = CLAUDE_WEB_TOOLS[kind];

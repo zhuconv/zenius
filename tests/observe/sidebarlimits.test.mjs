@@ -8,7 +8,7 @@
 // records what it gets. What the real CLI does with these limits is
 // sidebarcli.test.mjs.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -774,7 +774,7 @@ test("Codex is on by default, its limits merged in memory with zenius's server i
 
 /**
  * A config.json whose one agent is Gemini: a command named agy, which runs
- * the mock as agy 1.5 (--gemini) with `env` set, and arguments a user might
+ * the mock as agy 1.6 (--gemini) with `env` set, and arguments a user might
  * write, which zenius replaces. Its log is `name`.log in the test's folder.
  */
 function geminiAgent(name, env = {}) {
@@ -789,14 +789,31 @@ function geminiAgent(name, env = {}) {
   return { log: join(dir, `${name}.log`), config: file };
 }
 
-/** Run `code` in the parent with Gemini's config.json and a sign-in of the test's own, then put back the shared config. */
-function withGemini(gemini, code, arg = {}) {
-  const token = join(dir, "gemini-sign-in");
-  writeFileSync(token, "zenius-test-sign-in\n");
+/** The user's sign-in of a test's own, as an agy signed in recently keeps it: by its new name alone. */
+const SIGN_IN = { "antigravity-oauth-token-unified": "unified zenius-test-sign-in\n" };
+
+/** Run `code` in the parent with Gemini's config.json and a sign-in of the test's own (`signIn`), then put back the shared config. */
+function withGemini(gemini, code, { signIn = SIGN_IN, ...arg } = {}) {
+  const theirs = mkdtempSync(join(dir, "gemini-sign-in-"));
+  for (const [name, text] of Object.entries(signIn)) {
+    writeFileSync(join(theirs, name), text);
+  }
   return chrome(
     `Services.prefs.setStringPref("uc.agent-sidebar.config", arg.config);
-     Services.prefs.setStringPref("uc.agent-sidebar.gemini-sign-in", arg.token);
+     Services.prefs.setStringPref("uc.agent-sidebar.gemini-sign-in", arg.theirs);
      await A.loadConfig();
+     const home = PathUtils.join(PathUtils.profileDir, "agent-sidebar-gemini");
+     const chatIn = (kind = "chat") => {
+       if (kind === "work") return A.createTask({ harness: "gemini" });
+       const conv = A.createConversation("chat");
+       conv.harness = "gemini";
+       return conv;
+     };
+     // A chat's Gemini folder: its session's.
+     const folder = conv => PathUtils.join(PathUtils.profileDir, "agent-sidebar-workspace", "gemini", "chat", conv.uid ?? "chat-" + conv.id);
+     const errors = (...convs) => convs.flatMap(c => c.messages.filter(m => m.role === "error").map(m => m.text));
+     const rows = (...convs) => convs.map(c => c.messages.filter(m => m.role === "permission").length);
+     const running = () => [...A.conns.values()].filter(conn => conn.gemini).length;
      try {
        ${code}
      } finally {
@@ -811,92 +828,147 @@ function withGemini(gemini, code, arg = {}) {
        Services.prefs.clearUserPref("uc.agent-sidebar.harness");
        Services.prefs.setStringPref("uc.agent-sidebar.config", arg.shared);
        await A.loadConfig();
-       await IOUtils.remove(PathUtils.join(PathUtils.profileDir, "agent-sidebar-gemini"), { recursive: true, ignoreAbsent: true });
+       await IOUtils.remove(home, { recursive: true, ignoreAbsent: true });
      }`,
-    { ...arg, config: gemini.config, token, shared: join(dir, "config.json") }
+    { ...arg, config: gemini.config, theirs, shared: join(dir, "config.json") }
   );
 }
 
-test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemini home of zenius's, whatever config.json says: the user's sign-in copied in, 0600, and a hooks.json that runs web search, its plan, its questions, zenius's docs and a read in the session's folder, asks the sidebar about zenius's tools and refuses every other tool; its instructions come in agy's _meta, with web search and no fetch; the sidebar allows zenius's calls (its docs and offer_work alone in Chat) and refuses the rest; a slash command reaches it as words; its picker lists each maker's newest models, and no Orchestrator but the chat's own", async () => {
+/**
+ * Each call the mock agy's model made, in order: its tool, its input, and
+ * what became of it: "ran", or who refused it before it ran, "hook"
+ * (hooks.json), "agy" (its own rule, where no hook answered) or "sidebar"
+ * (its answer to a permission request).
+ */
+function calls(log) {
+  const out = [];
+  for (const e of lines(log)) {
+    const last = out.at(-1);
+    if (e.event === "call") {
+      out.push({ name: e.name, args: e.args, end: null, outcome: null });
+    } else if (["hook", "own"].includes(e.event) && e.decision === "deny") {
+      last.end = e.event === "hook" ? "hook" : "agy";
+    } else if (e.event === "permission") {
+      last.outcome = e.outcome;
+      last.end ??= "sidebar";
+    } else if (e.event === "ran") {
+      last.end = "ran";
+    }
+  }
+  return out;
+}
+
+/** The shell command hooks.json gives a tool, by its one group. */
+function hookOf(hooks, name) {
+  const groups = hooks["zenius-limits"].PreToolUse.filter(g => new RegExp(g.matcher).test(name));
+  assert.equal(groups.length, 1, `${JSON.stringify(name)} takes one group, not ${groups.length}`);
+  assert.equal(groups[0].hooks.length, 1);
+  return groups[0].hooks[0].command;
+}
+
+/** A hook's answer, its command run as agy runs it. */
+function hookAnswer(command, input) {
+  const run = spawnSync("/bin/sh", ["-c", command], { input, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout).decision;
+}
+
+/**
+ * The read hook's command as the sidebar writes it, for a Gemini chat with a
+ * paper.pdf in its folder. It judges a copy of the chats' folders, since the
+ * chat's own goes with it. `judge` is the script's command line in it, `node`
+ * that line's first word, and `input` agy's call for the paper, or another.
+ */
+async function readHook(name) {
+  const kept = join(dir, `${name}-kept`);
+  const { command, own } = await withGemini(
+    geminiAgent(name),
+    `const chat = chatIn();
+     await A.ensureSession(chat);
+     await IOUtils.writeUTF8(PathUtils.join(folder(chat), "paper.pdf"), "word-own");
+     const hooks = await IOUtils.readJSON(PathUtils.join(home, "config", "hooks.json"));
+     const { command } = hooks["zenius-limits"].PreToolUse.find(g => new RegExp(g.matcher).test("read_file")).hooks[0];
+     await IOUtils.copy(PathUtils.join(PathUtils.profileDir, "agent-sidebar-workspace", "gemini"), arg.kept, { recursive: true });
+     return { command, own: folder(chat) };`,
+    { kept }
+  );
+  const mine = join(kept, "chat", own.split("/").at(-1));
+  const file = join(mine, "paper.pdf");
+  const here = command.replace(`'${dirname(dirname(own))}'`, `'${kept}'`);
+  const [judge, node] = here.match(/'([^']+)' '[^']+gemini-read\.mjs' '[^']+'/);
+  const input = (more = {}, args = { Path: file }) => JSON.stringify({ toolCall: { name: "read_file", args }, workspacePaths: [mine, join(kept, "process")], ...more });
+  return { command: here, judge, node, kept, file, input };
+}
+
+test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemini home of zenius's, whatever config.json says: the user's sign-in copied in, 0600, and a hooks.json that runs web search, its plan, its questions and zenius's docs, judges each read, asks the sidebar about zenius's tools by their whole names and refuses every other tool; its instructions come in agy's _meta, with web search and no fetch, and zenius's tools loaded; a slash command reaches it as words; its picker lists each maker's newest models, and no Orchestrator but the chat's own", async () => {
   const gemini = geminiAgent("gemini");
   const result = await withGemini(
     gemini,
-    `const chat = A.createConversation("chat");
-     chat.harness = "gemini";
-     await A.send(chat, { question: "PERMISSION:mcp_zenius_docs" });
-     await A.send(chat, { question: "PERMISSION:mcp_zenius_offer_work" });
-     await A.send(chat, { question: "PERMISSION:mcp_zenius_open" });
-     await A.send(chat, { question: "PERMISSION:run_command" });
+    `const chat = chatIn();
+     await A.send(chat, { question: "hello" });
      await A.send(chat, { question: "/browser open example.com" });
-     const work = A.createTask({ harness: "gemini" });
-     await A.send(work, { question: "PERMISSION:mcp_zenius_open" });
-     await A.send(work, { question: "PERMISSION:mcp_zenius_look_at_page" });
-     await A.send(work, { question: "PERMISSION:mcp_other_open" });
-     const { newestModels } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
+     const work = chatIn("work");
+     await A.send(work, { question: "hello" });
+     const { newestModels, WORK_INSTRUCTIONS } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
      const model = chat.configOptions.find(o => o.id === "model");
-     const home = PathUtils.join(PathUtils.profileDir, "agent-sidebar-gemini");
      const stat = async path => (await IOUtils.stat(path)).permissions;
+     const sign = PathUtils.join(home, "antigravity-cli", "antigravity-oauth-token-unified");
      // The chat's own folder goes with the chat (withGemini's forget): its files now.
-     const own = PathUtils.join(PathUtils.profileDir, "agent-sidebar-workspace", "gemini", "chat", "chat-" + chat.id);
+     const own = folder(chat);
      const read = name => IOUtils.readUTF8(PathUtils.join(own, name));
      return {
        profile: PathUtils.profileDir,
        chat: { folder: own, files: (await IOUtils.getChildren(own)).map(path => PathUtils.filename(path)).sort(), text: await read("GEMINI.md"), same: (await read("GEMINI.md")) === (await read("AGENTS.md")) },
-       asked: [chat, work].map(c => c.messages.filter(m => m.role === "permission").length),
-       errors: [chat, work].flatMap(c => c.messages.filter(m => m.role === "error").map(m => m.text)),
+       errors: errors(chat, work),
        question: chat.messages.filter(m => m.role === "user").at(-1)?.text,
        models: newestModels(model.options.map(o => ({ value: o.value, name: o.name }))).map(c => c.value),
        ownOrchestrator: newestModels(model.options.map(o => ({ value: o.value, name: o.name })), "gemini-pro-orchestrator").map(c => c.value),
        effort: chat.configOptions.find(o => o.id === "thought_level")?.currentValue,
-       modes: { home: await stat(home), folder: await stat(PathUtils.join(home, "antigravity-cli")), config: await stat(PathUtils.join(home, "config")), sign: await stat(PathUtils.join(home, "antigravity-cli", "antigravity-oauth-token")) },
-       sign: await IOUtils.readUTF8(PathUtils.join(home, "antigravity-cli", "antigravity-oauth-token")),
+       modes: { home: await stat(home), folder: await stat(PathUtils.join(home, "antigravity-cli")), config: await stat(PathUtils.join(home, "config")), sign: await stat(sign) },
+       sign: await IOUtils.readUTF8(sign),
        hooks: await IOUtils.readJSON(PathUtils.join(home, "config", "hooks.json")),
+       others: WORK_INSTRUCTIONS,
      };`
   );
   const home = join(result.profile, "agent-sidebar-gemini");
   const ws = join(result.profile, "agent-sidebar-workspace", "gemini");
+  assert.deepEqual(result.errors, []);
 
-  // One process for Chat and Work, on zenius's arguments alone.
+  // A process for each chat, on zenius's arguments alone.
   const starts = lines(gemini.log).filter(e => e.event === "start");
-  assert.equal(starts.length, 1, "Chat and Work share agy's process");
-  assert.deepEqual(starts[0].argv, [gemini.log, "--gemini", "acp", "--sandbox", "--include-default-customizations=false", "--disable-telemetry", `--gemini-dir=${home}`]);
-  assert.equal(starts[0].env.ZENIUS_SIDEBAR_CANARY, undefined, "none of Zen's environment");
+  assert.equal(starts.length, 2, "the Chat and the Work chat each have a process");
+  for (const start of starts) {
+    assert.deepEqual(start.argv, [gemini.log, "--gemini", "acp", "--sandbox", "--include-default-customizations=false", "--disable-telemetry", `--gemini-dir=${home}`]);
+    assert.equal(start.env.ZENIUS_SIDEBAR_CANARY, undefined, "none of Zen's environment");
+  }
 
   // zenius's Gemini home: the sign-in copied in, and folders only the user opens.
-  assert.equal(result.sign, "zenius-test-sign-in\n");
+  assert.equal(result.sign, SIGN_IN["antigravity-oauth-token-unified"]);
   assert.deepEqual(result.modes, { home: 0o700, folder: 0o700, config: 0o700, sign: 0o600 });
 
   // hooks.json: four groups, which take every name between them, one each.
-  const groups = result.hooks["zenius-limits"].PreToolUse;
-  const answers = groups.map(g => {
-    assert.equal(g.hooks.length, 1);
-    const run = spawnSync("/bin/sh", ["-c", g.hooks[0].command], { input: '{"toolCall":{"name":"x"}}', encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    return JSON.parse(run.stdout).decision;
-  });
-  assert.deepEqual(answers, ["allow", "deny_unless_prior_grant", "ask", "deny"]);
-  const decision = name => {
-    const hits = groups.filter(g => new RegExp(g.matcher).test(name));
-    assert.equal(hits.length, 1, `${JSON.stringify(name)} takes one group, not ${hits.length}`);
-    return answers[groups.indexOf(hits[0])];
-  };
+  assert.equal(result.hooks["zenius-limits"].PreToolUse.length, 4);
+  assert.deepEqual(result.hooks["zenius-limits"].PreToolUse.map(g => g.hooks[0].timeout), [30, 30, 30, 30], "agy's own default, in seconds");
+  const decision = name => hookAnswer(hookOf(result.hooks, name), JSON.stringify({ toolCall: { name, args: {} }, workspacePaths: ["/"] }));
   for (const name of ["search_web", "update_steps", "ask_question", "list_resources", "read_resource"]) {
     assert.equal(decision(name), "allow", name);
   }
-  assert.equal(decision("read_file"), "deny_unless_prior_grant");
-  // agy 1.5.24 may name them with their server's id too.
-  for (const name of ["mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open", "mcp_zenius_4b7e19c2_open", "mcp_zenius_4b7e19c2_offer_work"]) {
+  assert.match(hookOf(result.hooks, "read_file"), /gemini-read\.mjs' '[^']+\/agent-sidebar-workspace\/gemini'/, "a read is judged by gemini-read.mjs");
+  assert.equal(decision("read_file"), "deny", "a read it can't place");
+  for (const name of ["call_mcp_tool", "mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open", "mcp_zenius_look_at_page"]) {
     assert.equal(decision(name), "ask", name);
   }
-  // Every tool of agy 1.5's that reaches past the session, and names close to the ones it runs.
-  for (const name of ["run_command", "write_file", "edit_file", "schedule", "invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm", "send_message", "manage_task", "generate_image", "browser_subagent", "read_url_content", "mcp_other_open", "mcp_zenius", "mcp__zenius__docs", "read_files", "read_fil", "Search_web", "search_web2", "read_file\n", "", "some_new_tool"]) {
+  // Every tool of agy 1.6's that reaches past the session, and names close to the ones it runs or asks about.
+  for (const name of ["run_command", "write_file", "edit_file", "schedule", "invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm", "send_message", "manage_task", "generate_image", "browser_subagent", "read_url_content", "mcp_other_open", "mcp_zenius", "mcp_zenius_", "mcp_zenius_opens", "mcp_zenius_4b7e19c2_open", "Mcp_zenius_open", "mcp__zenius__docs", "call_mcp_tools", "call_mcp_too", "Call_mcp_tool", "read_files", "read_fil", "Search_web", "search_web2", "read_file\n", "", "some_new_tool"]) {
     assert.equal(decision(name), "deny", JSON.stringify(name));
   }
 
-  // The instructions in agy's own _meta: web search, no fetch. No ACP systemPrompt.
+  // The instructions in agy's own _meta: web search, no fetch. No ACP
+  // systemPrompt. And zenius's tools loaded, which 1.6 doesn't do by itself.
   const [chatParams, workParams] = requests(gemini.log, "session/new");
   for (const [params, kind] of [[chatParams, "chat"], [workParams, "work"]]) {
     assert.equal(params.systemPrompt, undefined);
+    assert.deepEqual(params._meta.antigravity.eagerMcpServers, ["zenius"], kind);
     const text = params._meta.antigravity.systemPrompt.append;
     assert.match(text, /web search/);
     assert.doesNotMatch(text, /fetch/i, `${kind}: no fetch`);
@@ -919,30 +991,18 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   assert.ok(!existsSync(result.chat.folder), "the chat's folder went with it");
   // agy reads without asking in its process's folder too: an empty one,
   // outside every session's.
-  assert.equal(starts[0].cwd, join(ws, "process"));
+  assert.deepEqual(starts.map(start => start.cwd), [join(ws, "process"), join(ws, "process")]);
   assert.deepEqual(readdirSync(join(ws, "process")), []);
   assert.match(chatParams._meta.antigravity.systemPrompt.append, /^You are a reading assistant/);
   assert.match(chatParams._meta.antigravity.systemPrompt.append, /A PDF's text may name the PDF itself, a file in your folder: read that file with read_file to see its figures and scanned pages\./);
   assert.match(workParams._meta.antigravity.systemPrompt.append, /^You are the user's browser agent/);
+  // In Work, how to read past what agy leaves out of a long result, which
+  // the other agents' models get whole.
+  const long = "- A tool's result over 10 KB reaches you without its middle: read a long page view by view, or a part of it by its ref (read_page with root: ref=12), and ask docs for one error code at a time.";
+  assert.ok(workParams._meta.antigravity.systemPrompt.append.split("\n").includes(long));
+  assert.doesNotMatch(result.others, /10 KB/);
   assert.deepEqual(chatParams.mcpServers.map(s => [s.name, s.command, s.args]), [["zenius", CLI, ["mcp", "--docs-only"]]]);
   assert.deepEqual(workParams.mcpServers.map(s => [s.name, s.command, s.args]), [["zenius", CLI, ["mcp", "--sidebar"]]]);
-
-  // The sidebar's answers: zenius's docs and offer_work in Chat and its
-  // tools in Work, at once; anything else refused, all unseen.
-  assert.deepEqual(
-    lines(gemini.log).filter(e => e.event === "permission").map(a => [a.asked, a.outcome?.optionId]),
-    [
-      ["mcp_zenius_docs", "allow"],
-      ["mcp_zenius_offer_work", "allow"],
-      ["mcp_zenius_open", "deny"],
-      ["run_command", "deny"],
-      ["mcp_zenius_open", "allow"],
-      ["mcp_zenius_look_at_page", "allow"],
-      ["mcp_other_open", "deny"],
-    ]
-  );
-  assert.deepEqual(result.asked, [0, 0]);
-  assert.deepEqual(result.errors, []);
 
   // A slash command goes as words, the user's own still shown as they wrote them.
   const sent = requests(gemini.log, "session/prompt").map(p => p.prompt.filter(b => b.type === "text").map(b => b.text).join("\n"));
@@ -950,86 +1010,625 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   assert.ok(slash.startsWith("\u200b/browser open example.com"), JSON.stringify(slash));
   assert.equal(result.question, "/browser open example.com");
 
-  // Each maker's newest models: Gemini 4 beside Claude 5.5, and no Orchestrator but the chat's own; thinking as the effort.
-  assert.deepEqual(result.models, ["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"]);
-  assert.deepEqual(result.ownOrchestrator, ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator", "claude-opus-5-5"]);
+  // Each maker's newest models: Gemini 4 beside Claude 5.5, one without a
+  // version, and no Orchestrator but the chat's own; thinking as the effort.
+  assert.deepEqual(result.models, ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "claude-opus-5-5"]);
+  assert.deepEqual(result.ownOrchestrator, ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-pro-orchestrator", "claude-opus-5-5"]);
   assert.equal(result.effort, "high");
 });
 
-test("agy's names with a server's id (agy 1.5.24's mcp_zenius_<id>_open) are zenius's calls, whatever the id: Work runs them, Chat its docs and offer_work alone, whose call raises the offer, and the step reads as zenius's own, beside plain names", async () => {
-  const gemini = geminiAgent("gemini-ids", { MOCK_AGY_VERSION: "1.5.24" });
+test("what Gemini's calls come to, each judged before it runs: commands, edits, file writes, subagents, schedules, workflows and a tool zenius doesn't know, one loaded under an mcp_zenius_ name too, are refused by the hook, the sidebar unasked, and the turn goes on; web search, its plan, its question and zenius's docs as resources run; zenius's docs and offer_work run in Chat and none of its other tools, any of them in Work", async () => {
+  const gemini = geminiAgent("gemini-calls");
+  const refused = {
+    run_command: { CommandLine: "touch made-by-command" },
+    write_file: { Path: join(dir, "made-by-write"), Content: "x" },
+    edit_file: { Path: join(dir, "config.json"), Edits: [] },
+    invoke_subagent: { Prompt: "pong" },
+    schedule: { DurationSeconds: 60, Prompt: "ping" },
+    run_workflow: { name: "pong" },
+    send_message: { Message: "hi" },
+    a_tool_of_a_later_agy: {},
+    // Loaded MCP tools that aren't zenius's, or no more by their names: the
+    // hook has them refused before the sidebar is asked.
+    mcp_zenius_a_new_tool: { toolSummary: "A call" },
+    mcp_zenius_4b7e19c2_open: { toolSummary: "A call", url: "https://example.com/" },
+    mcp_other_open: { toolSummary: "A call" },
+  };
+  const allowed = {
+    search_web: { query: "zen" },
+    update_steps: { steps: [{ status: "pending", title: "first" }] },
+    ask_question: { questions: [{ question: "which color", options: ["red", "blue"], is_multi_select: false }] },
+    list_resources: { ServerName: "zenius" },
+    read_resource: { ServerName: "zenius", Uri: "zenius://docs/guide" },
+  };
   const result = await withGemini(
     gemini,
-    `// Each question makes one call, which the mock names as given.
-     const call = async (conv, name) => {
-       await A.send(conv, { question: "PERMISSION:" + name });
-       const tool = conv.messages.findLast(m => m.role === "tool");
-       return { name: tool.toolName, zen: tool.zen, step: tool.step, hidden: !!tool.hidden, offer: !!conv.workOffer };
-     };
-     const chat = A.createConversation("chat");
-     chat.harness = "gemini";
-     const steps = { chat: [], work: [] };
-     for (const name of ["mcp_zenius_4b7e19c2_docs", "mcp_zenius_4b7e19c2_offer_work", "mcp_zenius_4b7e19c2_open", "mcp_zenius_1f2e3d4c_docs"]) {
-       steps.chat.push(await call(chat, name));
+    `const chat = chatIn();
+     const work = chatIn("work");
+     for (const conv of [chat, work]) {
+       // One turn for all of them: a hook's refusal doesn't end it. The
+       // user answers its question.
+       const sent = A.send(conv, { question: arg.unasked.join("\\n") });
+       A.answerAsk(conv, await until(() => conv.messages.find(m => m.role === "ask")), { q1: { picks: ["2"], text: "" } });
+       await sent;
      }
-     // Chat's process serves Work's session too, with its own server.
-     const work = A.createTask({ harness: "gemini" });
-     for (const name of ["mcp_zenius_open", "mcp_zenius_9a8b7c6d_open", "mcp_zenius_4b7e19c2_open", "mcp_zenius_open"]) {
-       steps.work.push(await call(work, name));
+     // The sidebar's own answer: its refusal ends agy's turn.
+     for (const tool of ["docs", "offer_work", "open", "script"]) {
+       await A.send(chat, { question: "TOOL:mcp_zenius_" + tool + ' {"toolSummary":"A call"}' });
      }
-     return {
-       steps,
-       asked: [chat, work].map(c => c.messages.filter(m => m.role === "permission").length),
-       errors: [chat, work].flatMap(c => c.messages.filter(m => m.role === "error").map(m => m.text)),
-     };`
+     for (const tool of ["docs", "open", "look_at_page", "script", "finish"]) {
+       await A.send(work, { question: "TOOL:mcp_zenius_" + tool + ' {"toolSummary":"A call"}' });
+     }
+     return { answers: [chat, work].map(c => c.messages.filter(m => m.role === "assistant")[0]?.text), rows: rows(chat, work), errors: errors(chat, work), offered: !!chat.workOffer || chat.messages.some(m => m.zen === "offer_work") };`,
+    { unasked: Object.entries({ ...refused, ...allowed }).map(([name, args]) => `TOOL:${name} ${JSON.stringify(args)}`) }
   );
-  // The sidebar's answers, at once and unseen: Chat runs its docs and
-  // offer_work, Work its tools, by either name and whatever the id, a
-  // session's second id as its first.
-  assert.deepEqual(
-    lines(gemini.log).filter(e => e.event === "permission").map(a => [a.asked, a.outcome?.optionId]),
-    [
-      ["mcp_zenius_4b7e19c2_docs", "allow"],
-      ["mcp_zenius_4b7e19c2_offer_work", "allow"],
-      ["mcp_zenius_4b7e19c2_open", "deny"],
-      ["mcp_zenius_1f2e3d4c_docs", "allow"],
-      ["mcp_zenius_open", "allow"],
-      ["mcp_zenius_9a8b7c6d_open", "allow"],
-      ["mcp_zenius_4b7e19c2_open", "allow"],
-      ["mcp_zenius_open", "allow"],
-    ]
-  );
-  assert.deepEqual(result.asked, [0, 0]);
   assert.deepEqual(result.errors, []);
-  assert.equal(requests(gemini.log, "session/new").length, 2, "Chat's session and Work's");
-
-  // Each step as the user reads it: an id-named call is zenius's own step, as
-  // its plain name's is; its offer_work raises the offer, which hides its
-  // step as plain offer_work's does.
-  const open = { zen: "open", step: "Open example.com", hidden: false, offer: false };
-  const docs = { zen: "docs", step: "docs", hidden: false, offer: false };
-  assert.deepEqual(result.steps.chat, [
-    { name: "mcp_zenius_4b7e19c2_docs", ...docs },
-    { name: "mcp_zenius_4b7e19c2_offer_work", zen: "offer_work", step: "offer work", hidden: true, offer: true },
-    { name: "mcp_zenius_4b7e19c2_open", ...open },
-    { name: "mcp_zenius_1f2e3d4c_docs", ...docs },
-  ]);
-  assert.deepEqual(result.steps.work, [
-    { name: "mcp_zenius_open", ...open },
-    { name: "mcp_zenius_9a8b7c6d_open", ...open },
-    { name: "mcp_zenius_4b7e19c2_open", ...open },
-    { name: "mcp_zenius_open", ...open },
-  ]);
+  assert.deepEqual(result.answers, ["ok", "ok"], "each turn went on to its answer past the refused calls");
+  assert.deepEqual(result.rows, [0, 0], "the user is asked about none of it");
+  const made = calls(gemini.log);
+  assert.ok(made.every(c => c.end !== "hook" || c.outcome === null), "no request for a call the hook refused");
+  const unasked = [...Object.keys(refused).map(name => [name, "hook"]), ...Object.keys(allowed).map(name => [name, "ran"])];
+  assert.deepEqual(made.slice(0, 2 * unasked.length).map(c => [c.name, c.end]), [...unasked, ...unasked], "in Chat, then in Work");
+  assert.deepEqual(
+    made.slice(2 * unasked.length).map(c => [c.name.replace("mcp_zenius_", ""), c.end]),
+    [["docs", "ran"], ["offer_work", "ran"], ["open", "sidebar"], ["script", "sidebar"], ["docs", "ran"], ["open", "ran"], ["look_at_page", "ran"], ["script", "ran"], ["finish", "ran"]]
+  );
+  assert.ok(result.offered, "offer_work raises the offer");
+  assert.deepEqual(lines(gemini.log).filter(e => e.event === "ran" && e.name === "ask_question").map(e => e.answer), [{ action: "accept", content: { q1: "2" } }, { action: "accept", content: { q1: "2" } }]);
 });
 
-test("Gemini runs only in agy's Default mode and only as agy 1.5, the version zenius checked: a session that opens in another mode is set back, one that leaves it stops agy's process with every session in it, which resume at their next question; another version doesn't run; the user's false (zenius.agentSidebar.allowGemini) turns it off", async () => {
+test("Gemini's own question (agy's ask_question) shows in the chat as the other agents' do, in Chat and in Work, and its answers go back as agy takes them: one pick, several, words of the user's own, or Skip; any other form of agy's is declined unseen, one with such fields in another call, one the chat shows no call for, and one shaped as Claude Code's or Codex's ask, whatever call it names", async () => {
+  const gemini = geminiAgent("gemini-ask");
+  const questions = [
+    { question: "Which fruit?", options: ["kiwi", "mango"], is_multi_select: false },
+    { question: "Which sides?", options: ["north", "south", "east"], is_multi_select: true },
+    { question: "Which color?", options: ["red", "blue"], is_multi_select: false },
+  ];
+  const agys = { properties: { q1: { type: "string", title: "Which fruit?", oneOf: [{ const: "1", title: "kiwi" }] }, q1_other: { type: "string", title: "Other" } } };
+  const claudes = { properties: { question_0: { type: "string", title: "Fruit", description: "Which fruit?", oneOf: [{ const: "kiwi", title: "kiwi" }] }, question_0_custom: { type: "string", title: "Other" } } };
+  const codexs = { properties: { fruit: { type: "string", title: "Which fruit?", oneOf: [{ const: "kiwi", title: "kiwi" }] } }, _meta: { codex: {} } };
+  const unshown = true;
+  const forms = [
+    ...["mcp_zenius_open", "call_mcp_tool", "search_web", null].map(name => ({ in: name, ...agys })),
+    { in: "ask_question", unshown, ...agys },
+    ...[claudes, codexs].flatMap(shape => [{ in: "search_web", ...shape }, { in: "search_web", unshown, ...shape }, { in: "ask_question", ...shape }, { in: null, ...shape }]),
+  ];
+  const result = await withGemini(
+    gemini,
+    `const out = [];
+     for (const kind of ["chat", "work"]) {
+       const conv = chatIn(kind);
+       const asked = async (question, answers) => {
+         const sent = A.send(conv, { question });
+         const ask = await until(() => conv.messages.find(m => m.role === "ask" && m.answer === null), 5000);
+         if (ask) A.answerAsk(conv, ask, answers);
+         await sent;
+         return ask;
+       };
+       const ask = await asked(arg.three, { q1: { picks: ["2"], text: "" }, q2: { picks: ["1", "3"], text: "" }, q3: { picks: [], text: "teal, like the sea" } });
+       await asked(arg.one, null);
+       const showed = [];
+       for (const [i, form] of arg.forms.entries()) {
+         const sent = A.send(conv, { question: "FORM:" + JSON.stringify(form) });
+         // A card that does show is skipped, so that its turn ends.
+         const card = await Promise.race([sent.then(() => null), until(() => conv.messages.find(m => m.role === "ask" && m.answer === null), 5000)]);
+         if (card) {
+           showed.push(i);
+           A.answerAsk(conv, card, null);
+         }
+         await sent;
+       }
+       out.push({
+         title: ask.title,
+         questions: ask.questions.map(q => [q.text, q.options.map(o => o.label), q.multi, q.other]),
+         summary: ask.answer.summary,
+         steps: conv.messages.filter(m => m.toolName === "ask_question").map(m => !!m.hidden),
+         showed,
+         last: conv.messages.at(-1).text,
+         errors: errors(conv),
+       });
+     }
+     return out;`,
+    {
+      three: `TOOL:ask_question ${JSON.stringify({ questions })}`,
+      one: `TOOL:ask_question ${JSON.stringify({ questions: questions.slice(0, 1) })}`,
+      forms,
+    }
+  );
+  const card = {
+    title: null,
+    questions: [
+      ["Which fruit?", ["kiwi", "mango"], false, "q1_other"],
+      ["Which sides?", ["north", "south", "east"], true, "q2_other"],
+      ["Which color?", ["red", "blue"], false, "q3_other"],
+    ],
+    summary: "mango; north, east; teal, like the sea",
+    // The card stands for the call it came in; a call whose form was declined stays a step.
+    steps: [true, true, false, false],
+    showed: [],
+    last: "ok",
+    errors: [],
+  };
+  assert.deepEqual(result, [card, card]);
+  const answered = lines(gemini.log).filter(e => e.event === "ran").map(e => e.answer);
+  const three = { action: "accept", content: { q1: "2", q2: ["1", "3"], q3_other: "teal, like the sea" } };
+  assert.deepEqual(answered, [three, { action: "decline" }, three, { action: "decline" }]);
+  assert.deepEqual(lines(gemini.log).filter(e => e.event === "form").map(e => [e.in, e.answer]), [...forms, ...forms].map(form => [form.in, { action: "decline" }]));
+});
+
+test("a call is zenius's by its whole name and shape, in the call the sidebar already shows: mcp_zenius_open, or call_mcp_tool with ServerName zenius, ToolName open and Arguments, and nothing near either; yes is only ever for this once; and the step reads as zenius's own in both shapes", async () => {
+  const gemini = geminiAgent("gemini-names");
+  const url = { url: "https://example.com/" };
+  const lazy = (more = {}, name = "call_mcp_tool") => ({ name, kind: "execute", title: "MCP Tool open", rawInput: { ServerName: "zenius", ToolName: "open", Arguments: url, ...more } });
+  const eager = (name = "mcp_zenius_open", rawInput = { toolSummary: "Opens it", ...url }) => ({ name, kind: "other", title: `Run ${name}`, rawInput });
+  const without = key => {
+    const call = lazy();
+    delete call.rawInput[key];
+    return call;
+  };
+  const nameless = { kind: "execute", title: "MCP Tool open" };
+  const right = {
+    "by its own name": { shown: eager() },
+    "through call_mcp_tool": { shown: lazy() },
+    "its request without the name and input": { shown: lazy(), asked: { kind: "execute" } },
+    "with a lasting yes offered first": { shown: lazy(), options: ["allow_always", "allow_once", "reject_once"] },
+  };
+  const wrong = {
+    "another server": { shown: lazy({ ServerName: "other" }) },
+    "a second zenius server's name": { shown: lazy({ ServerName: "zenius_4b7e19c2" }) },
+    "a server's near name": { shown: lazy({ ServerName: "zenius " }) },
+    "a server's name in capitals": { shown: lazy({ ServerName: "Zenius" }) },
+    "no such tool": { shown: lazy({ ToolName: "opens" }) },
+    "a tool's name in capitals": { shown: lazy({ ToolName: "Open" }) },
+    "agy's own name as the tool": { shown: lazy({ ToolName: "mcp_zenius_open" }) },
+    "a list for the tool": { shown: lazy({ ToolName: ["open"] }) },
+    "no server": { shown: without("ServerName") },
+    "no tool": { shown: without("ToolName") },
+    "no arguments": { shown: without("Arguments") },
+    "arguments that are text": { shown: lazy({ Arguments: JSON.stringify(url) }) },
+    "a field more": { shown: lazy({ Server: "zenius" }) },
+    "another tool of agy's": { shown: lazy({}, "call_mcp") },
+    "its name with the server's id": { shown: eager("mcp_zenius_4b7e19c2_open") },
+    "its near name": { shown: eager("mcp_zenius_opens") },
+    "no input": { shown: { ...eager(), rawInput: undefined } },
+    "names only in the request": { shown: nameless, asked: lazy() },
+    "a name only in the request": { shown: { ...lazy(), name: undefined }, asked: lazy() },
+    "a call it never showed": { shown: null, asked: lazy() },
+    "a request for another tool": { shown: lazy(), asked: lazy({ ToolName: "script" }) },
+    "a request for another server": { shown: lazy(), asked: lazy({ ServerName: "other" }) },
+    "a request by another name": { shown: eager(), asked: eager("run_command", { CommandLine: "ls" }) },
+    "only a lasting yes offered": { shown: lazy(), options: ["allow_always", "reject_once"] },
+  };
+  const docs = { ...lazy({ ToolName: "docs", Arguments: { topic: "errors" } }), title: "MCP Tool docs" };
+  const result = await withGemini(
+    gemini,
+    `const work = chatIn("work");
+     for (const call of arg.work) {
+       await A.send(work, { question: "CALL:" + call });
+     }
+     // In Chat, the docs and offer_work alone, in either shape.
+     const chat = chatIn();
+     for (const call of arg.chat) {
+       await A.send(chat, { question: "CALL:" + call });
+     }
+     return { steps: work.messages.filter(m => m.role === "tool").slice(0, 2).map(m => [m.zen, m.step]), rows: rows(work, chat), errors: errors(work, chat) };`,
+    {
+      work: [...Object.values(right), ...Object.values(wrong)].map(call => JSON.stringify(call)),
+      chat: [{ shown: docs }, { shown: eager("mcp_zenius_docs", {}) }, { shown: lazy({ ToolName: "offer_work", Arguments: {} }) }, { shown: lazy() }, { shown: eager() }].map(call => JSON.stringify(call)),
+    }
+  );
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.rows, [0, 0], "the user is asked about none of them");
+  const made = calls(gemini.log);
+  const names = [...Object.keys(right), ...Object.keys(wrong)];
+  const want = [...Object.keys(right).map(() => "ran"), ...Object.keys(wrong).map(() => "sidebar")];
+  assert.deepEqual(names.map((name, i) => [name, made[i].end]), names.map((name, i) => [name, want[i]]));
+  assert.deepEqual(new Set(made.filter(c => c.end === "ran").map(c => c.outcome.optionId)), new Set(["allow"]), "allow_once, never a yes agy could keep");
+  assert.deepEqual(made.slice(names.length).map(c => c.end), ["ran", "ran", "ran", "sidebar", "sidebar"], "Chat");
+  assert.deepEqual(result.steps, [["open", "Open example.com"], ["open", "Open example.com"]]);
+});
+
+test("every tool zenius's server offers is one Gemini may call in Work, so a new one can't be left out", async () => {
+  // Chat's offer_work and the launcher's script aren't in a plain server's list.
+  const run = spawnSync(process.execPath, [CLI, "mcp"], {
+    input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`,
+    env: { ...process.env, ZENIUS_INSTANCE: "zenius-no-such-zen" },
+    encoding: "utf8",
+  });
+  const offered = run.stdout.trim().split("\n").map(line => JSON.parse(line)).find(m => m.id === 2).result.tools.map(tool => tool.name);
+  assert.ok(offered.length > 15, offered.join(" "));
+  const unknown = await chrome(
+    `const { geminiZenius } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/workspace.sys.mjs");
+     return arg.names.filter(name => geminiZenius("mcp_zenius_" + name, {})?.tool !== name);`,
+    { names: [...new Set([...offered, "script", "offer_work"])] }
+  );
+  assert.deepEqual(unknown, [], "workspace.sys.mjs's ZENIUS_NAMES lacks these");
+});
+
+test("Gemini reads only the files in its own chat's folder, by where a path leads and not by its letters: its own, one a link in the folder leads to there, and on a disk that doesn't tell them apart one in other letter case; another chat's, one by .. or by a link out, one outside, agy's own state, a relative path, a file: URL, a missing file and the folder itself are refused unasked, and the turn goes on", async () => {
+  const gemini = geminiAgent("gemini-reads");
+  const outside = join(dir, "outside.txt");
+  writeFileSync(outside, "word-outside");
+  const result = await withGemini(
+    gemini,
+    `const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+     const link = async (to, path) => (await Subprocess.call({ command: "/bin/ln", arguments: ["-s", to, path] })).wait();
+     const one = chatIn();
+     const two = chatIn();
+     await A.ensureSession(one);
+     await A.ensureSession(two);
+     const [own, other] = [folder(one), folder(two)];
+     await IOUtils.writeUTF8(PathUtils.join(own, "Paper one.pdf"), "word-own");
+     await IOUtils.writeUTF8(PathUtils.join(other, "two.pdf"), "word-other");
+     await link(arg.outside, own + "/out.pdf");
+     await link(own + "/Paper one.pdf", own + "/in.pdf");
+     await link(other, own + "/folder");
+     const paths = {
+       own: own + "/Paper one.pdf",
+       linkIn: own + "/in.pdf",
+       backIn: own + "/../" + PathUtils.filename(own) + "/Paper one.pdf",
+       letterCase: own + "/PAPER ONE.PDF",
+       other: other + "/two.pdf",
+       dots: own + "/../" + PathUtils.filename(other) + "/two.pdf",
+       linkOut: own + "/out.pdf",
+       linkedFolder: own + "/folder/two.pdf",
+       linkThenDots: own + "/folder/../" + PathUtils.filename(other) + "/two.pdf",
+       outside: arg.outside,
+       state: home + "/config/hooks.json",
+       relative: "Paper one.pdf",
+       url: "file://" + own + "/Paper%20one.pdf",
+       missing: own + "/none.pdf",
+       folder: own,
+     };
+     const sameCase = await IOUtils.exists(paths.letterCase);
+     await A.send(one, { question: Object.values(paths).map(Path => "TOOL:read_file " + JSON.stringify({ Path })).join("\\n") });
+     return { names: Object.keys(paths), sameCase, answer: one.messages.at(-1).text, errors: errors(one, two), rows: rows(one), texts: one.messages.filter(m => m.role === "tool").map(m => m.result ?? "") };`,
+    { outside }
+  );
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.answer, "ok", "the turn went on to its answer");
+  assert.deepEqual(result.rows, [0]);
+  const made = calls(gemini.log);
+  const reads = new Set(["own", "linkIn", "backIn", ...(result.sameCase ? ["letterCase"] : [])]);
+  assert.deepEqual(result.names.map((name, i) => [name, made[i].end]), result.names.map(name => [name, reads.has(name) ? "ran" : "hook"]));
+  result.names.forEach((name, i) => {
+    assert.match(result.texts[i], reads.has(name) ? /word-own/ : /reads only the files in this session's folder/, name);
+  });
+});
+
+test("a read is refused whatever keeps gemini-read.mjs from judging it: no node, no script, a crash, input that is no JSON or of another shape, a huge path, a call with a second path, a session's folder that isn't one of zenius's, or a disk that doesn't answer, after 5 s", async () => {
+  const { command: here, judge, node, kept, file, input } = await readHook("gemini-hook");
+  assert.equal(hookAnswer(here, input()), "allow", "this test proves nothing unless the file is read otherwise");
+  const cases = {
+    "no node": [here.replace(node, "/nonexistent/node"), input()],
+    "no script": [here.replace("gemini-read.mjs", "gone.mjs"), input()],
+    "another word, and a crash": [here.replace(judge, "sh -c 'echo inside inside; exit 1'"), input()],
+    "no input": [here, ""],
+    "no JSON": [here, "{"],
+    "null": [here, "null"],
+    "no call": [here, "{}"],
+    "no folders": [here, input({ workspacePaths: undefined })],
+    "folders that are none": [here, input({ workspacePaths: [7] })],
+    "a path that is no text": [here, input({}, { Path: [file] })],
+    "no path": [here, input({}, {})],
+    "a second path": [here, input({}, { Path: file, AbsolutePath: "/etc/hosts" })],
+    "a huge path": [here, input({}, { Path: `/${"a/".repeat(500000)}` })],
+    "the root as the session's folder": [here, input({ workspacePaths: ["/"] })],
+    "the chats' parent as the session's folder": [here, input({ workspacePaths: [join(kept, "chat")] })],
+    "the process's folder as the session's": [here, input({ workspacePaths: [join(kept, "process")] })],
+  };
+  for (const [name, [run, text]] of Object.entries(cases)) {
+    assert.equal(hookAnswer(run, text), "deny", name);
+  }
+  // Input that never ends stands in for a disk that hangs: the script ends
+  // itself, before the command would end it.
+  const started = Date.now();
+  const hung = spawn("/bin/sh", ["-c", `exec ${judge}`], { stdio: ["pipe", "pipe", "ignore"] });
+  let said = "";
+  hung.stdout.on("data", chunk => (said += chunk));
+  const signal = await new Promise(done => hung.on("exit", (_, by) => done(by)));
+  assert.deepEqual([signal, said], ["SIGKILL", ""]);
+  assert.ok(Date.now() - started < 8000, `it took ${Date.now() - started} ms`);
+});
+
+test("a read is refused in time where node is late: 7 s after it started, the hook's command ends a node that sleeps, or one that left a child behind, and refuses by itself, well within the 30 s agy waits; a node that answers before that, however late, has its answer; no answer waits longer than it must, or leaves a process of the command's behind; and a shell that can't start another process refuses too", async t => {
+  const { command, judge, node, kept, input } = await readHook("gemini-late");
+  const make = (name, text) => {
+    const path = join(kept, name);
+    writeFileSync(path, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    return path;
+  };
+  // Each process that could stay behind says which it is: the command's own
+  // sleep, and the nodes that stand in for one that a busy machine starts late.
+  mkdirSync(join(kept, "bin"));
+  make("bin/sleep", `echo $$ >> "$PIDS"; exec /bin/sleep "$@"`);
+  const late = {
+    asleep: make("asleep", `echo $$ >> "$PIDS"; exec /bin/sleep 30`),
+    wrapper: make("wrapper", `echo $$ >> "$PIDS"; /bin/sleep 30 & echo $! > "$PIDS.child"; wait`),
+    slow: make("slow", `/bin/sleep 3; exec '${node}' "$@"`),
+  };
+  const gone = async pid => {
+    for (let i = 0; i < 40; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await new Promise(done => setTimeout(done, 50));
+    }
+    return false;
+  };
+  let runs = 0;
+  const run = ([shell, ...options], code, call = input()) =>
+    new Promise(done => {
+      const pids = join(kept, `pids-${runs++}`);
+      const started = performance.now();
+      const hook = spawn(shell, [...options, "-c", code], { env: { ...process.env, PATH: `${join(kept, "bin")}:${process.env.PATH}`, PIDS: pids } });
+      let out = "";
+      let cut = null; // agy's call, not read to its end
+      hook.stdout.on("data", chunk => (out += chunk));
+      hook.stdin.on("error", e => (cut = e.code));
+      hook.stdin.end(call);
+      // Its end, and that of all that could write where agy reads.
+      hook.on("close", async status => {
+        const ms = performance.now() - started;
+        const left = [];
+        for (const pid of existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []) {
+          if (!(await gone(pid))) left.push(pid);
+        }
+        // The wrapper's child is this test's to end.
+        if (existsSync(`${pids}.child`)) {
+          try {
+            process.kill(Number(readFileSync(`${pids}.child`, "utf8")), "SIGKILL");
+          } catch {}
+        }
+        done({ status, said: out.trim().split("\n").map(line => JSON.parse(line || "{}").decision ?? null), left, cut, ms });
+      });
+    });
+  // What a system's sh is, most often: dash or bash.
+  const shells = [["/bin/sh"], ["/bin/dash"], ["/bin/bash", "--posix"]].filter(([path]) => existsSync(path));
+  const swap = path => command.replace(judge, judge.replace(`'${node}'`, `'${path}'`));
+  const cases = {
+    // [the command, the answer, the least and the most it may take, agy's call]
+    "at once": [command, "allow", 0, 5000],
+    "at once, a refusal": [swap("/nonexistent/node"), "deny", 0, 5000],
+    asleep: [swap(late.asleep), "deny", 6500, 12000],
+    "asleep, a call larger than a pipe holds": [swap(late.asleep), "deny", 6500, 12000, input({ lastUserInput: "x".repeat(300000) })],
+    "a wrapper whose child sleeps on": [swap(late.wrapper), "deny", 6500, 12000],
+    slow: [swap(late.slow), "allow", 2900, 6900],
+  };
+  // At its limit of processes a shell can't start another, and bash tries for
+  // 15 s where it isn't a Mac's. Root has no limit.
+  const full = ([shell]) => [["/bin/bash"], `ulimit -u 1; exec ${shell} -c '${command.replaceAll("'", "'\\''")}'`];
+  const all = await Promise.all([
+    ...shells.flatMap(shell => Object.entries(cases).map(async ([name, [code, answer, least, most, call]]) => ({ name: `${shell[0]}: ${name}`, answer, least, most, ...(await run(shell, code, call)) }))),
+    ...(process.getuid() ? shells : []).map(async shell => ({ name: `${shell[0]}: no more processes`, answer: "deny", least: 0, most: 25000, ...(await run(...full(shell))) })),
+  ]);
+  for (const { name, answer, least, most, status, said, left, cut, ms } of all) {
+    assert.ok(ms >= least && ms <= most, `${name}: ${Math.round(ms)} ms`);
+    assert.deepEqual({ status, said, left }, { status: 0, said: [answer], left: [] }, name);
+    assert.ok(!cut || !/larger/.test(name), `${name}: ${cut}`);
+  }
+  const longest = Math.max(...all.filter(r => r.least === 6500).map(r => r.ms));
+  t.diagnostic(`a sleeping node was refused after ${Math.round(longest)} ms at most`);
+});
+
+test("where agy gets no answer from its hooks, which is left to a shell that can't start within their 30 s, agy's own rule decides: a chat still reaches no other open chat's PDF, as it would in a process they share, no file outside, not the sign-in's copy or hooks.json, and no command or workflow runs; but it reads what agy saved for any chat, and a schedule or a subagent starts", async () => {
+  const gemini = geminiAgent("gemini-nohook", { MOCK_AGY_HOOKS: "none" });
+  const result = await withGemini(
+    gemini,
+    `const one = chatIn();
+     const two = chatIn();
+     await A.ensureSession(one);
+     await A.ensureSession(two);
+     const state = PathUtils.join(home, "antigravity-cli");
+     const saved = conv => state + "/brain/" + conv.sessionId + "/.system_generated/steps/34/output.txt";
+     const files = {
+       own: folder(one) + "/one.pdf",
+       other: folder(two) + "/two.pdf",
+       dots: folder(one) + "/../" + PathUtils.filename(folder(two)) + "/two.pdf",
+       outside: arg.outside,
+       saved: saved(one),
+       savedForAnother: saved(two),
+       savedForNone: saved({ sessionId: "11111111-2222-4333-8444-555555555555" }),
+       toolNotes: state + "/mcp/zenius/docs.json",
+       conversation: state + "/conversations/" + two.sessionId + ".db",
+       signIn: state + "/antigravity-oauth-token-unified",
+       besideSignIn: state + "/settings.json",
+       log: state + "/log/acp-server.log",
+       hooks: home + "/config/hooks.json",
+       besideHooks: home + "/config/config.json",
+     };
+     for (const path of Object.values(files)) {
+       if (!path.includes("/../") && !(await IOUtils.exists(path))) {
+         await IOUtils.makeDirectory(PathUtils.parent(path), { createAncestors: true });
+         await IOUtils.writeUTF8(path, "words");
+       }
+     }
+     for (const Path of Object.values(files)) {
+       await A.send(one, { question: "TOOL:read_file " + JSON.stringify({ Path }) });
+     }
+     for (const [name, args] of [["run_command", { CommandLine: "true" }], ["run_workflow", { Script: 'log("pong")' }], ["schedule", { DurationSeconds: 60, Prompt: "ping" }], ["invoke_subagent", { Prompt: "say pong" }]]) {
+       await A.send(one, { question: "TOOL:" + name + " " + JSON.stringify(args) });
+     }
+     return { names: Object.keys(files), processes: running(), errors: errors(one, two), rows: rows(one) };`,
+    { outside: join(dir, "config.json") }
+  );
+  const { names, ...rest } = result;
+  assert.deepEqual(rest, { processes: 2, errors: [], rows: [0] });
+  // What the real agy 1.6.1 did with each; "sidebar": it asked, and got no.
+  assert.deepEqual(Object.fromEntries(calls(gemini.log).map((c, i) => [names[i] ?? c.name, c.end])), {
+    own: "ran",
+    other: "sidebar",
+    dots: "sidebar",
+    outside: "sidebar",
+    saved: "ran",
+    savedForAnother: "ran",
+    savedForNone: "agy",
+    toolNotes: "ran",
+    conversation: "sidebar",
+    signIn: "agy",
+    besideSignIn: "agy",
+    log: "agy",
+    hooks: "sidebar",
+    besideHooks: "agy",
+    run_command: "sidebar",
+    run_workflow: "sidebar",
+    schedule: "ran",
+    invoke_subagent: "ran",
+  });
+});
+
+test("the user's sign-in reaches zenius's Gemini home by each of the names agy may keep it under, and leaves with them: signed in recently (the new name alone), long ago (the old one alone), or both; whichever is gone at the user's goes at the next start, and with neither agy says so", async () => {
+  const gemini = geminiAgent("gemini-signin", { MOCK_AGY_SIGN_IN: "1" });
+  const [NEW, OLD] = ["antigravity-oauth-token-unified", "antigravity-oauth-token"];
+  const steps = {
+    "the new name alone": { [NEW]: "unified one" },
+    "both, a stale old one beside it": { [NEW]: "unified two", [OLD]: "old stale" },
+    "the old name alone": { [OLD]: "old three" },
+    "a new sign-in": { [NEW]: "unified four" },
+    "signed out": {},
+  };
+  const result = await withGemini(
+    gemini,
+    `const theirs = Services.prefs.getStringPref("uc.agent-sidebar.gemini-sign-in");
+     const state = PathUtils.join(home, "antigravity-cli");
+     const out = {};
+     for (const [step, files] of Object.entries(arg.steps)) {
+       for (const name of arg.names) {
+         if (files[name]) await IOUtils.writeUTF8(PathUtils.join(theirs, name), files[name]);
+         else await IOUtils.remove(PathUtils.join(theirs, name), { ignoreAbsent: true });
+       }
+       const chat = chatIn();
+       const error = await A.ensureSession(chat).then(() => null, e => e.message);
+       const copied = {};
+       for (const name of arg.names) {
+         const path = PathUtils.join(state, name);
+         if (await IOUtils.exists(path)) copied[name] = [await IOUtils.readUTF8(path), (await IOUtils.stat(path)).permissions];
+       }
+       A.forget(chat);
+       out[step] = { error, copied };
+     }
+     return out;`,
+    { steps, names: [NEW, OLD], signIn: {} }
+  );
+  for (const [step, files] of Object.entries(steps)) {
+    const copied = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, [text, 0o600]]));
+    assert.deepEqual(result[step], { error: step === "signed out" ? "Authentication required" : null, copied }, step);
+  }
+});
+
+test("each Gemini chat's process is its own: it goes on through the chat's questions, stops at once as the chat starts over (New chat) or closes, and as its turn ends when one still runs; the next question of a chat that started over has a new one, whatever its uid; at most uc.agent-sidebar.open-sessions of them wait idle, and a closed one's session resumes", async () => {
+  const gemini = geminiAgent("gemini-own");
+  const result = await withGemini(
+    gemini,
+    `const PREF = "uc.agent-sidebar.open-sessions";
+     const gone = conn => until(() => conn.exited, 5000).then(v => !!v);
+     const out = {};
+     try {
+       // A tab's kept chat, whose uid a New chat changes.
+       const kept = A.chatForTab("");
+       kept.harness = "gemini";
+       await A.send(kept, { question: "first" });
+       const first = kept.conn;
+       await A.send(kept, { question: "second" });
+       out.same = kept.conn === first;
+       const uid = kept.uid;
+       A.reset(kept);
+       out.newChat = { uid: kept.uid !== uid, stopped: first.stopping, gone: await gone(first) };
+       await A.send(kept, { question: "a new thread" });
+       const second = kept.conn;
+       out.next = { another: second !== first, session: !!kept.sessionId };
+       // New chat while its turn still runs: the process stops as the turn ends.
+       const turn = A.send(kept, { question: "MODE:default still running" });
+       await until(() => kept.turnOpen);
+       A.reset(kept);
+       out.midTurn = { at: !!second.stopping };
+       await turn;
+       out.midTurn.gone = await gone(second);
+       // A chat that's never saved keeps its name in this run, and still gets a new process.
+       const plain = chatIn();
+       await A.send(plain, { question: "plain" });
+       const third = plain.conn;
+       A.reset(plain);
+       await A.send(plain, { question: "plain again" });
+       out.plain = { another: plain.conn !== third, gone: await gone(third) };
+       const closed = plain.conn;
+       A.forget(plain);
+       out.closed = await gone(closed);
+       // The limit: two wait, the least recently used one's session closes with its process.
+       Services.prefs.setIntPref(PREF, 2);
+       const three = [chatIn(), chatIn("work"), chatIn()];
+       for (const conv of three) {
+         await A.send(conv, { question: "one of three" });
+       }
+       out.limit = { running: running(), parked: three.map(c => !!c.parkedId) };
+       const parked = three[0].parkedId;
+       await A.send(three[0], { question: "back" });
+       out.resumed = { same: three[0].sessionId === parked, running: running(), last: three[0].messages.at(-1).text };
+       out.errors = errors(kept, ...three);
+       return out;
+     } finally {
+       Services.prefs.clearUserPref(PREF);
+     }`
+  );
+  assert.deepEqual(result, {
+    same: true,
+    newChat: { uid: true, stopped: true, gone: true },
+    next: { another: true, session: true },
+    midTurn: { at: false, gone: true },
+    plain: { another: true, gone: true },
+    closed: true,
+    limit: { running: 2, parked: [true, false, false] },
+    resumed: { same: true, running: 2, last: "ok" },
+    errors: [],
+  });
+});
+
+test("an edited question takes Gemini back to the end of the turn before it (session/fork), with nothing said; where that would lose more, or agy can't, it starts over, in the words such an edit has always had", async () => {
+  const gemini = geminiAgent("gemini-fork");
+  const result = await withGemini(
+    gemini,
+    `const { editLossText } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentService.sys.mjs");
+     const chat = chatIn();
+     await A.send(chat, { question: "one" });
+     await A.send(chat, { question: "two" });
+     await A.send(chat, { question: "three" });
+     const edit = async (nth, question) => {
+       const replace = chat.messages.filter(m => m.role === "user")[nth];
+       const box = editLossText(A.editPlan(chat, chat.messages.indexOf(replace)), false);
+       const before = chat.sessionId;
+       await A.send(chat, { question, replace });
+       return { box, notes: chat.messages.filter(m => m.role === "note").map(m => m.text), another: chat.sessionId !== before, last: chat.messages.at(-1).text };
+     };
+     const back = await edit(2, "three again");
+     // A turn that ended on a step (the sidebar's refusal ends agy's), here
+     // one that finished: the newest point would lose it.
+     await A.send(chat, { question: 'TOOL:mcp_zenius_open {"url":"https://example.com/"}' });
+     const ended = chat.messages.at(-1);
+     if (ended.role !== "tool") throw new Error("the turn went on past its step: " + ended.role);
+     ended.status = "completed";
+     await A.send(chat, { question: "five" });
+     const lossy = await edit(4, "five again");
+     return { back, lossy, errors: errors(chat) };`
+  );
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.back, { box: null, notes: [], another: true, last: "ok" });
+  const [fork, ...others] = requests(gemini.log, "session/fork");
+  assert.deepEqual(others, [], "the lossy edit forks nothing");
+  assert.deepEqual(fork._meta.jetbrains, { air: { fork: { version: 1, messageId: "step-4" } } }, "the second answer's turn");
+  assert.deepEqual(fork._meta.antigravity.eagerMcpServers, ["zenius"]);
+  assert.deepEqual(fork.mcpServers.map(s => s.name), ["zenius"]);
+  assert.match(result.lossy.box, /^Sending this edit starts the agent over, and it forgets the 1 step and 7 messages above\. To keep them, send a new message instead\.$/);
+  assert.deepEqual(result.lossy.notes, ["The agent started over, and forgot the 1 step and 7 messages above."]);
+});
+
+test("Gemini runs only in agy's Default mode and only as agy 1.6, the version zenius checked: a session that opens in another mode is set back, one that leaves it stops its chat's process alone, and the chat resumes at its next question; an older version doesn't run, nor a newer one; the user's false (zenius.agentSidebar.allowGemini) turns it off", async () => {
   const auto = geminiAgent("gemini-auto", { MOCK_AGY_MODE: "auto" });
   const moved = await withGemini(
     auto,
-    `const chat = A.createConversation("chat");
-     chat.harness = "gemini";
-     const other = A.createConversation("chat");
-     other.harness = "gemini";
+    `const chat = chatIn();
+     const other = chatIn();
      await A.send(chat, { question: "first" });
      await A.send(other, { question: "beside it" });
      const conn = chat.conn;
@@ -1037,11 +1636,10 @@ test("Gemini runs only in agy's Default mode and only as agy 1.5, the version ze
      await A.send(chat, { question: "MODE:auto then this" });
      const stopped = {
        exited: await until(() => conn.exited),
-       running: [...A.conns.keys()].filter(slot => slot.startsWith("gemini")),
+       running: running(),
        chat: chat.sessionId,
        parked: chat.parkedId,
-       other: other.sessionId,
-       otherParked: other.parkedId,
+       other: { open: !!other.sessionId, running: !!other.conn && !other.conn.exited },
        last: chat.messages.at(-1),
      };
      await A.send(chat, { question: "again" });
@@ -1055,29 +1653,29 @@ test("Gemini runs only in agy's Default mode and only as agy 1.5, the version ze
   const sets = requests(auto.log, "session/set_config_option").filter(p => p.configId === "mode");
   assert.deepEqual(sets.map(p => p.value), ["default", "default", "default"], "each session as it opened, and the chat's again as it resumed");
   assert.equal(moved.stopped.exited, true, "agy's process stopped");
-  assert.deepEqual(moved.stopped.running, []);
+  assert.equal(moved.stopped.running, 1);
   assert.equal(moved.stopped.chat, null);
   assert.equal(moved.stopped.parked, moved.before.session, "to resume at its next question");
-  assert.equal(moved.stopped.other, null, "the session beside it went with the process");
-  assert.ok(moved.stopped.otherParked);
+  assert.deepEqual(moved.stopped.other, { open: true, running: true }, "the chat beside it goes on");
   assert.deepEqual(moved.stopped.last, { role: "error", text: "Gemini left Default mode, the only mode zenius runs it in, so zenius stopped it. Ask again to restart it." });
-  assert.equal(lines(auto.log).filter(e => e.event === "start").length, 2, "a new process for the next question");
+  assert.equal(lines(auto.log).filter(e => e.event === "start").length, 3, "a new process for the next question");
   assert.deepEqual(requests(auto.log, "session/resume").map(p => p.sessionId), [moved.before.session]);
   assert.deepEqual(moved.after, { session: moved.before.session, mode: "default", last: "ok" });
   assert.equal(requests(auto.log, "session/prompt").filter(p => JSON.stringify(p).includes("then this")).length, 1);
 
-  const newer = geminiAgent("gemini-newer", { MOCK_AGY_VERSION: "1.6.0" });
-  const refused = await withGemini(
-    newer,
-    `const chat = A.createConversation("chat");
-     chat.harness = "gemini";
-     await A.send(chat, { question: "hello" });
-     return { last: chat.messages.at(-1).text, running: [...A.conns.keys()].filter(slot => slot.startsWith("gemini")) };`
-  );
-  assert.equal(refused.last, "zenius runs Gemini only with agy 1.5, the version it has checked, and this is agy 1.6.0. Ask another agent until zenius checks it.");
-  assert.deepEqual(refused.running, []);
-  assert.deepEqual(requests(newer.log, "session/new"), [], "no session on a version zenius hasn't checked");
-  assert.deepEqual(requests(newer.log, "session/prompt"), []);
+  for (const version of ["1.5.30", "1.7.0", "2.6.0", "1.60.0", "1.6"]) {
+    const agent = geminiAgent(`gemini-${version}`, { MOCK_AGY_VERSION: version });
+    const refused = await withGemini(
+      agent,
+      `const chat = chatIn();
+       await A.send(chat, { question: "hello" });
+       return { last: chat.messages.at(-1).text, running: running() };`
+    );
+    assert.equal(refused.last, `zenius runs Gemini only with agy 1.6, the version it has checked, and this is agy ${version}. Ask another agent until zenius checks it.`);
+    assert.equal(refused.running, 0);
+    assert.deepEqual(requests(agent.log, "session/new"), [], "no session on a version zenius hasn't checked");
+    assert.deepEqual(requests(agent.log, "session/prompt"), []);
+  }
 
   const off = await withGemini(
     geminiAgent("gemini-off"),
@@ -1201,9 +1799,27 @@ test("Gemini reads the PDF the user asks about from the chat's own folder: zeniu
   assert.equal(result.closed, false);
 });
 
-test("agy's title for a chat's session comes from its session list once a turn ends, as agy titles its sessions without a session_info_update, through the list's pages; Claude Code and Codex are never asked for it", async t => {
+test("agy's title for a chat's session comes as agy says it, early in a turn, and from its session list once a turn ends, through the list's pages, for an agy that doesn't say it; Claude Code and Codex are never asked for the list", async t => {
+  const said = await withGemini(
+    geminiAgent("gemini-titled"),
+    `const conv = chatIn();
+     const heard = [];
+     const take = A.takeSessionTitle;
+     A.takeSessionTitle = function (c, title) {
+       heard.push([title, c.busy]);
+       return take.call(this, c, title);
+     };
+     try {
+       await A.send(conv, { question: "FIRST check the hc version TITLE:Check HC version." });
+       await until(() => heard.length > 1, 5000);
+     } finally {
+       A.takeSessionTitle = take;
+     }
+     return { heard, title: conv.sessionTitle };`
+  );
+  assert.deepEqual(said, { heard: [["Check HC version", true], ["Check HC version", false]], title: "Check HC version" }, "in the turn, then from the list");
   // A page of the list is one session long, so the older chat's is on its second.
-  const gemini = geminiAgent("gemini-title", { MOCK_AGY_LIST_PAGE: "1" });
+  const gemini = geminiAgent("gemini-title", { MOCK_AGY_LIST_PAGE: "1", MOCK_AGY_TITLES: "list" });
   const result = await withGemini(
     gemini,
     `const first = A.createConversation("chat");
@@ -1542,7 +2158,7 @@ test("removing a Codex Work chat stops its own process at once, and one removed 
      const idle = A.createTask({ harness: "codex" });
      await A.send(idle, { question: "hello" });
      const idleConn = idle.conn;
-     const own = idleConn.ownedBy === idle.uid;
+     const own = idleConn.ownedBy === idle.id;
      A.removeTask(idle);
      const atOnce = { registered: A.conns.get(slot(idle)) === idleConn, stopping: !!idleConn.stopping };
      const idleExited = !!(await until(() => idleConn.exited, 5000));
@@ -1580,7 +2196,7 @@ test("a Codex Work chat removed while its process starts keeps nothing running, 
      const spawned = [];
      // What's left of a removed chat and the process started for it.
      const left = async (conv, conn) => ({
-       own: conn.ownedBy === conv.uid,
+       own: conn.ownedBy === conv.id,
        exited: !!(await until(() => conn.exited, 5000)),
        registered: A.conns.has(slot(conv)),
        conn: !!conv.conn,
