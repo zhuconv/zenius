@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fetchKey } from "../../runtime/JS/agent-sidebar/fetchable.sys.mjs";
 import { removeScratch, setup } from "./lib.mjs";
+import { geminiAgent as agyIn, SIGN_IN } from "./sidebar/agy.mjs";
 
 const repo = resolve(dirname(new URL(import.meta.url).pathname), "../..");
 const MOCK = join(repo, "tests/observe/sidebar/mock-acp.mjs");
@@ -772,25 +773,8 @@ test("Codex is on by default, its limits merged in memory with zenius's server i
   assert.deepEqual(requests(join(dir, "codex.log"), "session/prompt"), [], "a question reached Codex while the user had it off");
 });
 
-/**
- * A config.json whose one agent is Gemini: a command named agy, which runs
- * the mock as agy 1.6 (--gemini) with `env` set, and arguments a user might
- * write, which zenius replaces. Its log is `name`.log in the test's folder.
- */
-function geminiAgent(name, env = {}) {
-  const bin = join(dir, name);
-  mkdirSync(bin, { recursive: true });
-  const word = text => `'${String(text).replace(/'/g, "'\\''")}'`;
-  const set = Object.entries(env).map(([k, v]) => `${k}=${word(v)} `).join("");
-  writeFileSync(join(bin, "agy"), `#!/bin/sh\n${set}exec ${word(process.execPath)} ${word(MOCK)} ${word(join(dir, `${name}.log`))} --gemini "$@"\n`, { mode: 0o755 });
-  const file = join(dir, `config-${name}.json`);
-  const agent = { name: "Gemini", command: join(bin, "agy"), args: ["acp", "--dangerously-skip-permissions", "--gemini-dir=/"], env: { PATH: process.env.PATH } };
-  writeFileSync(file, JSON.stringify({ default: "gemini", agents: { gemini: agent } }, null, 2));
-  return { log: join(dir, `${name}.log`), config: file };
-}
-
-/** The user's sign-in of a test's own, as an agy signed in recently keeps it: by its new name alone. */
-const SIGN_IN = { "antigravity-oauth-token-unified": "unified zenius-test-sign-in\n" };
+/** A config.json in the test's folder whose one agent is Gemini, on the mock agy with `env` set, and the mock's log. */
+const geminiAgent = (name, env) => agyIn(dir, name, env);
 
 /** Run `code` in the parent with Gemini's config.json and a sign-in of the test's own (`signIn`), then put back the shared config. */
 function withGemini(gemini, code, { signIn = SIGN_IN, ...arg } = {}) {
@@ -1518,6 +1502,127 @@ test("the user's sign-in reaches zenius's Gemini home by each of the names agy m
   }
 });
 
+// What a read of the models does for the picker, whatever the agent, is in
+// tests/ux/sidebar-models.test.mjs: here, what Gemini's leaves behind.
+test("a read of Gemini's models for the picker leaves nothing behind: agy runs in a new Gemini home of its own, with the user's sign-in copied in, 0600, where it opens a session with Chat's limits and closes it, no question asked; then that home goes whole, and the session's folder; so does, before the next one, a home that a crash of Zen's left with a copy of the sign-in; the chats' own home, sessions and processes stay as they were, and a chat answers through the read", async () => {
+  const hold = join(dir, "hold-read");
+  const gemini = geminiAgent("gemini-read", { MOCK_AGY_SIGN_IN: "1", MOCK_AGY_HOLD: hold });
+  const result = await withGemini(
+    gemini,
+    `const models = PathUtils.join(home, "models");
+     const state = PathUtils.join(models, "antigravity-cli");
+     const names = async path => (await IOUtils.getChildren(path, { ignoreAbsent: true })).map(p => PathUtils.filename(p)).sort();
+     const mode = async path => (await IOUtils.stat(path)).permissions;
+     const hooks = path => IOUtils.readUTF8(PathUtils.join(path, "config", "hooks.json"));
+     const chats = async () => ({ home: await names(home), sessions: await names(PathUtils.join(home, "antigravity-cli", "conversations")), folders: await names(PathUtils.parent(folder(chat))) });
+     const picker = () => A.options.get("gemini").find(o => o.id === "model").options.map(o => o.value);
+     const chat = chatIn();
+     await A.send(chat, { question: "first" });
+     const { conn } = chat;
+     const out = { before: await chats() };
+     await IOUtils.makeDirectory(PathUtils.join(state, "conversations"), { createAncestors: true });
+     await IOUtils.writeUTF8(PathUtils.join(state, "conversations", "left.db"), "{}");
+     await IOUtils.writeUTF8(PathUtils.join(state, "antigravity-oauth-token"), "old left by a crash");
+     // The list of an older agy, saved by an earlier run of Zen.
+     A.options.set("gemini", arg.saved);
+     await IOUtils.writeUTF8(arg.hold, "");
+     try {
+       A.learnOptions("gemini", Date.now() + 61000);
+       await until(async () => (await names(PathUtils.join(state, "conversations"))).some(name => name !== "left.db"));
+       out.during = {
+         home: await names(models),
+         state: await names(state),
+         sessions: (await names(PathUtils.join(state, "conversations"))).length,
+         modes: [await mode(models), await mode(state), await mode(PathUtils.join(models, "config")), await mode(PathUtils.join(state, "antigravity-oauth-token-unified"))],
+         sign: await IOUtils.readUTF8(PathUtils.join(state, "antigravity-oauth-token-unified")),
+         limits: (await hooks(models)) === (await hooks(home)),
+         picker: picker(),
+       };
+       await A.send(chat, { question: "beside the read" });
+       out.during.chat = { last: chat.messages.at(-1).text, same: chat.conn === conn };
+     } finally {
+       await IOUtils.remove(arg.hold);
+     }
+     await A.learning.get("gemini").done;
+     out.after = await chats();
+     out.picker = picker();
+     await A.send(chat, { question: "after the read" });
+     out.chat = { last: chat.messages.at(-1).text, same: chat.conn === conn && !conn.stopping, errors: errors(chat) };
+     out.running = running();
+     return { ...out, home };`,
+    { hold, saved: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-3-old", options: [{ value: "gemini-3-old", name: "Gemini 3 Old" }] }] }
+  );
+  assert.equal(result.before.sessions.length, 1, "the chat's own session, in the chats' home");
+  assert.deepEqual(result.during, {
+    home: ["antigravity-cli", "config"],
+    state: ["antigravity-oauth-token-unified", "conversations"],
+    sessions: 1,
+    modes: [0o700, 0o700, 0o700, 0o600],
+    sign: SIGN_IN["antigravity-oauth-token-unified"],
+    limits: true,
+    picker: ["gemini-3-old"],
+    chat: { last: "ok", same: true },
+  });
+  assert.deepEqual(result.after, result.before, "nothing of the read's in the chats' home or beside their folders");
+  assert.deepEqual(result.picker.slice(0, 2), ["gemini-4-neon", "gemini-4-carbon"], "the models agy offers now");
+  assert.deepEqual(result.chat, { last: "ok", same: true, errors: [] });
+  assert.equal(result.running, 1, "the chat's process alone");
+
+  // The read's process: the chats' arguments but for its home, and three requests.
+  const [chat, read, ...others] = lines(gemini.log).filter(e => e.event === "start");
+  assert.deepEqual(others, []);
+  assert.deepEqual(read.argv, [...chat.argv.slice(0, -1), `--gemini-dir=${join(result.home, "models")}`]);
+  assert.equal(read.cwd, chat.cwd);
+  assert.equal(chat.env.AGY_CLI_DISABLE_AUTO_UPDATE, undefined);
+  assert.equal(read.env.AGY_CLI_DISABLE_AUTO_UPDATE, "1", "agy doesn't look for an update of itself in a home that is always new");
+  const asked = pid => lines(gemini.log).filter(e => e.event === "request" && e.pid === pid);
+  assert.deepEqual(asked(read.pid).map(e => e.method), ["initialize", "session/new", "session/close"], "no question");
+  const opened = pid => asked(pid).find(e => e.method === "session/new").params;
+  const { systemPrompt, ...limits } = opened(chat.pid)._meta.antigravity;
+  assert.ok(systemPrompt.append, "the chat's session has the instructions");
+  assert.deepEqual(
+    opened(read.pid),
+    { ...opened(chat.pid), cwd: join(dirname(opened(chat.pid).cwd), "models"), _meta: { antigravity: limits } },
+    "a session as the chat's, without them and in a folder of its own"
+  );
+  assert.throws(() => process.kill(read.pid, 0), { code: "ESRCH" }, "its process is gone");
+});
+
+test("a read of Gemini's models that fails changes nothing and leaves nothing: with the user signed out, with an agy that isn't 1.6, which opens no session, and when agy doesn't answer in time, the picker keeps the list it had, no process stays, and neither does the read's home", async () => {
+  const hold = join(dir, "hold-failing-read");
+  writeFileSync(hold, "");
+  const cases = {
+    "signed out": { env: { MOCK_AGY_SIGN_IN: "1" }, signIn: {}, asked: ["initialize", "session/new"] },
+    "agy 1.7": { env: { MOCK_AGY_VERSION: "1.7.0" }, asked: ["initialize"] },
+    "no answer": { env: { MOCK_AGY_HOLD: hold }, asked: ["initialize", "session/new"] },
+  };
+  for (const [name, { env, signIn, asked }] of Object.entries(cases)) {
+    const gemini = geminiAgent(`gemini-read-${name.replace(/\W/g, "-")}`, env);
+    const result = await withGemini(
+      gemini,
+      `const { readMs } = A;
+       A.readMs = arg.ms;
+       try {
+         A.options.set("gemini", arg.saved);
+         A.learned.delete("gemini");
+         A.learning.delete("gemini");
+         A.learnOptions("gemini");
+         const read = A.learning.get("gemini");
+         await read.done;
+         return { list: A.options.get("gemini"), learned: A.learned.has("gemini"), home: await IOUtils.exists(PathUtils.join(home, "models")), folder: await IOUtils.exists(PathUtils.join(PathUtils.profileDir, "agent-sidebar-workspace", "gemini", "chat", "models")), running: running() };
+       } finally {
+         A.readMs = readMs;
+       }`,
+      { saved: ["the list it had"], ms: name === "no answer" ? 2000 : 20000, ...(signIn ? { signIn } : {}) }
+    );
+    assert.deepEqual(result, { list: ["the list it had"], learned: false, home: false, folder: false, running: 0 }, name);
+    const [start, ...others] = lines(gemini.log).filter(e => e.event === "start");
+    assert.deepEqual(others, [], name);
+    assert.deepEqual(lines(gemini.log).filter(e => e.event === "request").map(e => e.method), asked, name);
+    assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" }, `${name}: its process is gone`);
+  }
+});
+
 test("each Gemini chat's process is its own: it goes on through the chat's questions, stops at once as the chat starts over (New chat) or closes, and as its turn ends when one still runs; the next question of a chat that started over has a new one, whatever its uid; at most uc.agent-sidebar.open-sessions of them wait idle, and a closed one's session resumes", async () => {
   const gemini = geminiAgent("gemini-own");
   const result = await withGemini(
@@ -1582,6 +1687,35 @@ test("each Gemini chat's process is its own: it goes on through the chat's quest
     limit: { running: 2, parked: [true, false, false] },
     resumed: { same: true, running: 2, last: "ok" },
     errors: [],
+  });
+});
+
+test("a Gemini chat whose process stopped before its first question goes on in the session it had, since agy saves each one as it opens and can't delete it; where agy doesn't know that session any more, the question goes to a new one at once, with no word of messages it forgot", async () => {
+  const gemini = geminiAgent("gemini-unasked");
+  const result = await withGemini(
+    gemini,
+    `const opened = async () => {
+       const conv = chatIn();
+       await A.ensureSession(conv);
+       const { sessionId } = conv;
+       A.stop(conv.conn);
+       return { conv, sessionId };
+     };
+     const first = async ({ conv, sessionId }) => {
+       const parked = conv.parkedId === sessionId;
+       const began = Date.now();
+       await A.send(conv, { question: "first" });
+       return { parked, same: conv.sessionId === sessionId, soon: Date.now() - began < 2500, said: conv.messages.map(m => m.role + ": " + (m.text ?? m.question)) };
+     };
+     const kept = await first(await opened());
+     const lost = await opened();
+     await IOUtils.remove(PathUtils.join(PathUtils.profileDir, "agent-sidebar-gemini", "antigravity-cli", "conversations", lost.sessionId + ".db"));
+     return { kept, lost: await first(lost) };`
+  );
+  const said = ["user: first", "assistant: ok"];
+  assert.deepEqual(result, {
+    kept: { parked: true, same: true, soon: true, said },
+    lost: { parked: true, same: false, soon: true, said },
   });
 });
 
@@ -1906,7 +2040,7 @@ test("a Work chat's live zenius task goes to its zenius server, at session/new a
     await chrome(
       `const conv = A.createTask({ harness: "claude" });
        conv.zen = { name: "Sidebar task", id: arg.id };
-       await A.ensureSession(conv);
+       await A.send(conv, { question: "hello" });
        A.park(conv);
        await A.ensureSession(conv);
        const chat = A.createConversation("chat");
@@ -1943,6 +2077,62 @@ test("a Work chat's live zenius task goes to its zenius server, at session/new a
   }
 });
 
+test("a read of Codex's models runs none of the user's hooks, whatever their config.json says: its own process has them off, while a chat's, in Chat and in Work, has the user's own setting and none of zenius's", async () => {
+  const log = join(dir, "codex.log");
+  const file = join(dir, "config-hooks.json");
+  try {
+    for (const hooks of [undefined, true]) {
+      const own = config();
+      const { env } = own.agents.codex;
+      const codex = JSON.parse(env.CODEX_CONFIG);
+      env.CODEX_CONFIG = JSON.stringify({ ...codex, features: { ...codex.features, hooks } });
+      writeFileSync(file, JSON.stringify(own, null, 2));
+      const before = lines(log).length;
+      await chrome(
+        `const was = Services.prefs.getStringPref("uc.agent-sidebar.config");
+         Services.prefs.setStringPref("uc.agent-sidebar.config", arg.file);
+         Services.prefs.setBoolPref("zenius.agentSidebar.allowCodex", true);
+         await A.loadConfig();
+         const made = [];
+         try {
+           for (const conn of [...A.conns.values()]) if (conn.harness === "codex") A.stop(conn);
+           A.learning.delete("codex");
+           A.learnOptions("codex");
+           await A.learning.get("codex").done;
+           for (const kind of ["chat", "work"]) {
+             const conv = kind === "work" ? A.createTask({ harness: "codex" }) : A.createConversation("chat");
+             conv.harness = "codex";
+             made.push(conv);
+             await A.ensureSession(conv);
+           }
+         } finally {
+           for (const conv of made) {
+             const { conn } = conv;
+             if (conv.kind === "work") A.removeTask(conv);
+             A.forget(conv);
+             if (conn && !conn.exited) A.stop(conn);
+           }
+           Services.prefs.setStringPref("uc.agent-sidebar.config", was);
+           await A.loadConfig();
+         }`,
+        { file }
+      );
+      const seen = lines(log).slice(before);
+      const starts = seen.filter(e => e.event === "start");
+      const asked = pid => seen.filter(e => e.event === "request" && e.pid === pid).map(e => e.method);
+      assert.equal(starts.length, 3, "the read, Chat and Work each have a process");
+      assert.deepEqual(asked(starts[0].pid), ["initialize", "session/new", "session/close"], "the first one is the read's");
+      assert.deepEqual(
+        starts.map(e => JSON.parse(e.env.CODEX_CONFIG).features.hooks),
+        [false, hooks, hooks],
+        `the user's own CODEX_CONFIG has features.hooks ${hooks}`
+      );
+    }
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
 test("a Codex Work chat has a process of its own, whose CODEX_CONFIG gives its zenius server the chat's uid and live task: a parked chat resumes, and an edited question forks, in a process that has the task; at most uc.agent-sidebar.open-sessions of them run", async () => {
   // codex-acp starts each session's servers from CODEX_CONFIG, which it reads
   // once per process. A session's own ACP server would replace CODEX_CONFIG's
@@ -1963,7 +2153,7 @@ test("a Codex Work chat has a process of its own, whose CODEX_CONFIG gives its z
          const early = A.createTask({ harness: "codex" });
          made.push(early);
          early.zen = { name: "Codex early", id: arg.early };
-         await A.ensureSession(early);
+         await A.send(early, { question: "hello" });
          const earlyFirst = early.sessionId;
          A.park(early);
          const earlyStopped = !A.conns.has(slot(early));
@@ -2031,6 +2221,69 @@ test("a Codex Work chat has a process of its own, whose CODEX_CONFIG gives its z
     }
   } finally {
     for (const space of [early, late]) await env.call("spaces.finish", { space: space.id, keep: [] }).catch(() => {});
+  }
+});
+
+test("a Codex Work chat whose process the open-sessions limit stopped waits, as the user goes back to it, for the session that the Codex under that process has for 2 s more, and goes on in it; a task that ends meanwhile doesn't stop the process it waits in", async () => {
+  const held = config();
+  held.agents.codex.args = [...held.agents.codex.args, "--holds=2"];
+  const file = join(dir, "config-holds.json");
+  writeFileSync(file, JSON.stringify(held, null, 2));
+  const space = await env.call("spaces.create", { name: `codex held ${Date.now() % 100000}` });
+  try {
+    const out = await chrome(
+      `const was = Services.prefs.getStringPref("uc.agent-sidebar.config");
+       Services.prefs.setStringPref("uc.agent-sidebar.config", arg.file);
+       Services.prefs.setBoolPref("zenius.agentSidebar.allowCodex", true);
+       await A.loadConfig();
+       const made = [];
+       const asked = async question => {
+         const conv = A.createTask({ harness: "codex" });
+         made.push(conv);
+         await A.send(conv, { question });
+         return conv;
+       };
+       try {
+         const one = await asked("one");
+         one.zen = { name: "Codex held", id: arg.space };
+         const { conn, sessionId } = one;
+         await asked("two");
+         await asked("three");
+         const limit = { stopped: conn.stopping, parked: one.parkedId === sessionId };
+         // Its box takes the focus (the panel's warmUp).
+         A.prewarm(one);
+         const next = await until(() => A.conns.get(A.slotFor("codex", "work", one)), 5000);
+         await sleep(500);
+         const waits = { opening: !!one.opening, task: next.taskSpace === arg.space };
+         one.zen = null;
+         await A.send(one, { question: "on" });
+         return {
+           limit,
+           waits,
+           back: { session: one.sessionId === sessionId, process: one.conn === next && next !== conn, stopped: next.stopping },
+           said: one.messages.filter(m => m.role !== "user").map(m => m.role + ": " + m.text),
+         };
+       } finally {
+         for (const conv of made) {
+           const { conn } = conv;
+           A.removeTask(conv);
+           A.forget(conv);
+           if (conn && !conn.exited) A.stop(conn);
+         }
+         Services.prefs.setStringPref("uc.agent-sidebar.config", was);
+         await A.loadConfig();
+       }`,
+      { file, space: space.id }
+    );
+    assert.deepEqual(out, {
+      limit: { stopped: true, parked: true },
+      waits: { opening: true, task: true },
+      back: { session: true, process: true, stopped: false },
+      said: ["assistant: ok", "assistant: ok"],
+    });
+  } finally {
+    await env.call("spaces.finish", { space: space.id, keep: [] }).catch(() => {});
+    rmSync(file, { force: true });
   }
 });
 

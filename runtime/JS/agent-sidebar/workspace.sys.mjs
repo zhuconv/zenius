@@ -133,6 +133,8 @@ const GEMINI_CHECKED = "1.6";
 // Keychain instead, with neither file.
 const GEMINI_HOME = "agent-sidebar-gemini";
 const GEMINI_STATE = "antigravity-cli";
+// The home of a read of Gemini's models, in zenius's (geminiHome's `read`).
+const GEMINI_MODELS = "models";
 const GEMINI_SIGN_IN = ["antigravity-oauth-token-unified", "antigravity-oauth-token"];
 // The folder agy's process starts in, in the workspace's gemini/ (processFolder).
 const GEMINI_PROCESS = "process";
@@ -362,32 +364,54 @@ function allBut(words) {
  * time, so a sign-out or a new sign-in reaches the next start. One start at a
  * time: each chat's process has one, and all of them share the home.
  *
+ * A read of the models (AgentService.readModels) has a new one of its own, a
+ * folder in this one: agy keeps a conversation of about 430 KB for every
+ * session it opens, a question in it or not, and can't delete one (1.6.1).
+ * That home goes whole, the sign-in's copy with it, once its read is over
+ * (dropGeminiModels); one that a crash of Zen's left goes at the next start,
+ * or before the next one is made.
+ *
  * @param {string} base  the sidebar's chrome:// folder
+ * @param {{read?: boolean}} [opts]  read: a read's of the models
  * @returns {Promise<string>}
  */
-export function geminiHome(base) {
-  const ready = geminiHomes.then(() => writeGeminiHome(base));
+export function geminiHome(base, { read = false } = {}) {
+  const ready = geminiHomes.then(() => writeGeminiHome(base, read));
   geminiHomes = ready.catch(() => {});
   return ready;
 }
 let geminiHomes = Promise.resolve();
 
-async function writeGeminiHome(base) {
-  const home = PathUtils.join(PathUtils.profileDir, GEMINI_HOME);
+/** The home of a read of Gemini's models goes, whatever is in it (geminiHome). */
+export function dropGeminiModels() {
+  const gone = geminiHomes.then(removeGeminiModels);
+  geminiHomes = gone.catch(() => {});
+  return gone;
+}
+
+const geminiModelsHome = () => PathUtils.join(PathUtils.profileDir, GEMINI_HOME, GEMINI_MODELS);
+const removeGeminiModels = () => IOUtils.remove(geminiModelsHome(), { recursive: true, ignoreAbsent: true });
+
+async function writeGeminiHome(base, read) {
+  const chats = PathUtils.join(PathUtils.profileDir, GEMINI_HOME);
+  const home = read ? geminiModelsHome() : chats;
+  if (read) {
+    await removeGeminiModels();
+  }
   const state = PathUtils.join(home, GEMINI_STATE);
   const config = PathUtils.join(home, "config");
-  for (const path of [home, state, config]) {
+  for (const path of new Set([chats, home, state, config])) {
     await plainFolder(path);
     await IOUtils.setPermissions(path, 0o700);
   }
   // The node zenius's installer linked for the agents, else the one on agy's PATH.
   const linked = PathUtils.join(agentsFolder(), "node");
-  const read = {
+  const hook = {
     node: (await IOUtils.exists(linked)) ? linked : "node",
     script: hookPath(base, READ_HOOK),
     folders: workspacePath("gemini"),
   };
-  await freshFile(PathUtils.join(config, "hooks.json"), JSON.stringify(geminiHooks(read), null, 2) + "\n");
+  await freshFile(PathUtils.join(config, "hooks.json"), JSON.stringify(geminiHooks(hook), null, 2) + "\n");
   const theirs =
     Services.prefs.getStringPref(PREF_GEMINI_SIGN_IN, "") ||
     PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".gemini", GEMINI_STATE);
@@ -1247,9 +1271,11 @@ function mergeObjects(base, over) {
  * @param {string[]} userServers  the MCP servers ~/.codex/config.toml defines
  * @param {{taskSpace?: number|null, sidebarTask?: string|null}} [task]  the
  *   Work chat's live zenius task and uid
+ * @param {object} [opts]
+ * @param {boolean} [opts.read]  a read's of the models (AgentService.readModels)
  * @returns {Promise<Record<string, string>>}
  */
-export async function codexEnvironment(env, kind, userServers, task = {}) {
+export async function codexEnvironment(env, kind, userServers, task = {}, { read = false } = {}) {
   let own = {};
   try {
     own = JSON.parse(env.CODEX_CONFIG || "{}");
@@ -1296,6 +1322,10 @@ export async function codexEnvironment(env, kind, userServers, task = {}) {
       // its Default mode only with this (as checked on Linux). Chat
       // has no ask.
       default_mode_request_user_input: kindOf(kind) === "work",
+      // The user's hooks are for their chats, and a read of the models is
+      // none. A SessionEnd hook would also leave each read in their history:
+      // Codex 0.180.0 saves a thread for it, even one with no question.
+      ...(read ? { hooks: false } : {}),
     },
     // Newer Codex's own switches (checked with a real login): there, the
     // features multi_agent and web_search_request are deprecated and leave

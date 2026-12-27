@@ -11,13 +11,14 @@
 // startRestart().
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import http from "node:http";
 import { join } from "node:path";
 import { connect } from "../../scripts/lib/rpc.mjs";
+import { killDevZen } from "../lib/dev-zen.mjs";
 import { untilTakesInput } from "../lib/user-input.mjs";
-import { setup, sleep } from "./lib.mjs";
+import { setup } from "./lib.mjs";
 
 export let h;
 export const dir = mkdtempSync(join(tmpdir(), "zenius-restart-"));
@@ -91,49 +92,6 @@ export async function restart(prefs, opts) {
 }
 
 /**
- * This instance's dev Zen, checked before the crash below SIGKILLs it: its
- * command line must name the instance's profile under ~/.zenius-dev. A pid
- * file can be stale and its pid reused by any process, the user's daily Zen
- * included (pids get recycled, on the Mac too). The pid file's pid if it is
- * that Zen, else the one found by the profile's path, as zen-dev.sh's
- * profile_pid finds a Zen that relaunched itself; else a loud error, and no
- * kill.
- */
-function devZenPid() {
-  const home = process.env.ZENIUS_DEV_HOME || join(homedir(), ".zenius-dev");
-  const profile = join(home, "profiles", h.instance);
-  const commandOf = pid => {
-    try {
-      return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trim();
-    } catch {
-      return "";
-    }
-  };
-  // Exact arguments, so profile "x" never matches "x-2"; never a content process.
-  const names = command => {
-    const args = command.split(/\s+/);
-    return !args.includes("-contentproc") && args.some((arg, i) => arg === "--profile" && args[i + 1] === profile);
-  };
-  const recorded = Number(readFileSync(join(home, "run", `${h.instance}.pid`), "utf8").trim());
-  if (Number.isInteger(recorded) && recorded > 1 && names(commandOf(recorded))) {
-    return recorded;
-  }
-  // Every process's command line, which on a busy machine passes
-  // execFileSync's 1 MiB default.
-  for (const row of execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n")) {
-    const m = /^\s*(\d+)\s+(.*)$/.exec(row);
-    if (m && names(m[2])) {
-      return Number(m[1]);
-    }
-  }
-  throw new Error(
-    `Not killing pid ${recorded}: the pid file names it, but its command line ` +
-      `(${JSON.stringify(commandOf(recorded).slice(0, 200))}) doesn't name the dev profile ${profile}, ` +
-      "and no process does. It may be another process, such as the user's own Zen."
-  );
-}
-
-/**
  * Save the session as Zen's periodic save would, and wait until Zen's own
  * file (zen-sessions.jsonlz4, from which it restores its Spaces and a
  * crashed session) has every one of these strings: URLs, Space uuids.
@@ -176,23 +134,10 @@ export async function crash(prefs, urls) {
   await killAndStart(prefs);
 }
 
-/** SIGKILL this instance's Zen (devZenPid checks it's ours), then start it with these prefs. */
+/** SIGKILL this instance's Zen (killDevZen checks it's ours), then start it with these prefs. */
 export async function killAndStart(prefs) {
   h.client.close();
-  const pid = devZenPid();
-  process.kill(pid, "SIGKILL");
-  for (let alive = true, end = Date.now() + 10000; alive; ) {
-    try {
-      process.kill(pid, 0);
-      assert.ok(Date.now() < end, `Zen (pid ${pid}) still runs 10 s after SIGKILL`);
-      await sleep(50);
-    } catch (e) {
-      if (e.code !== "ESRCH") {
-        throw e;
-      }
-      alive = false;
-    }
-  }
+  await killDevZen(h.instance);
   execFileSync(process.env.ZENIUS_DEV, [h.instance, "start"], {
     env: { ...process.env, ZENIUS_DEV_PREFS: prefsFile(prefs) },
     stdio: "ignore",

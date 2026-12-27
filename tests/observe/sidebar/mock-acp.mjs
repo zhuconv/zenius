@@ -14,6 +14,12 @@
 // sends an error notice instead (the sidebar), as claude-agent-acp's v2
 // sends an API error.
 // --no-close: an agent that declares no sessionCapabilities.close.
+// --holds=<seconds>: ends as codex-acp 2.6.0 does over the real Codex
+// (0.180.0), whose own process goes on for a while after the adapter's (2.0
+// to 2.1 s on Linux) and has its sessions until then: one of this one's does,
+// and another mock's resume or load of a session is refused meanwhile, in
+// Codex's words (LOG.held.json: the process that has each session). Its
+// session ids have its pid, so that no two processes give the same.
 // --gemini: agy 1.6's ACP server, in the shapes and with the behavior
 // measured with agy 1.6.1 (the capabilities are 1.6.4's too): its name and
 // version (MOCK_AGY_VERSION, else 1.6.4), a mode option that starts as
@@ -51,9 +57,12 @@
 // MOCK_AGY_SIGN_IN=1: it opens a session only when signed in, as 1.6.1 reads
 // its files: antigravity-oauth-token-unified first, which must hold a token
 // of that kind ("unified ..."), then antigravity-oauth-token.
+// MOCK_AGY_HOLD=<file>: while that file is there, session/new has its
+// conversation on disk and no answer yet, and SIGTERM doesn't end the
+// process, as when agy is busy: only a kill or its stdin's end does.
 // agy's own arguments follow --gemini, as a wrapper named agy passes them.
-//   node mock-acp.mjs LOG [--no-close] [--gemini ...agy's arguments]
-import { spawnSync } from "node:child_process";
+//   node mock-acp.mjs LOG [--no-close] [--holds=<seconds>] [--gemini ...agy's arguments]
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -61,6 +70,7 @@ import { createInterface } from "node:readline";
 
 const LOG = process.argv[2];
 const NO_CLOSE = process.argv.includes("--no-close");
+const HOLDS = Number(process.argv.find(arg => arg.startsWith("--holds="))?.slice("--holds=".length)) || 0;
 const GEMINI = process.argv.includes("--gemini");
 const MODES = ["default", "accept-edits", "auto", "plan"];
 // agy's own folder in its Gemini home, with a file for each conversation.
@@ -81,6 +91,35 @@ const waiting = new Map();
 
 function answer(id, result) {
   send({ id, result });
+}
+
+// --- Codex under codex-acp (--holds) -------------------------------------------
+
+const HELD = `${LOG}.held.json`;
+const codex = HOLDS ? spawn("/bin/sh", ["-c", `cat >/dev/null; sleep ${HOLDS}`], { stdio: ["pipe", "ignore", "ignore"] }) : null;
+codex?.unref();
+codex?.stdin.unref();
+const holders = () => (existsSync(HELD) ? JSON.parse(readFileSync(HELD, "utf8")) : {});
+
+/** This process's Codex has the session from now on. */
+function hold(sessionId) {
+  if (codex) {
+    writeFileSync(HELD, JSON.stringify({ ...holders(), [sessionId]: codex.pid }));
+  }
+}
+
+/** Whether another process's Codex has the session still. */
+function heldElsewhere(sessionId) {
+  const pid = codex ? holders()[sessionId] : null;
+  if (!pid || pid === codex.pid) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // --- agy (--gemini) -----------------------------------------------------------
@@ -448,6 +487,19 @@ function geminiOptions(sessionId) {
   ];
 }
 
+/** Waits while the test holds a new session's answer (MOCK_AGY_HOLD), and ends with its stdin meanwhile, as when Zen crashed. */
+async function released() {
+  const busy = () => {};
+  process.on("SIGTERM", busy);
+  while (process.env.MOCK_AGY_HOLD && existsSync(process.env.MOCK_AGY_HOLD)) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (process.stdin.readableEnded) {
+      process.exit();
+    }
+  }
+  process.off("SIGTERM", busy);
+}
+
 /** What agy answers a session it opens or reopens. */
 function geminiSession(sessionId) {
   if (!modes.has(sessionId)) {
@@ -460,7 +512,7 @@ function geminiSession(sessionId) {
   };
 }
 
-createInterface({ input: process.stdin }).on("line", line => {
+createInterface({ input: process.stdin }).on("line", async line => {
   let message;
   try {
     message = JSON.parse(line);
@@ -504,7 +556,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     case "session/new":
     case "session/fork": {
       if (!GEMINI) {
-        answer(message.id, { sessionId: `mock-${nextSession++}` });
+        const sessionId = HOLDS ? `mock-${process.pid}-${nextSession++}` : `mock-${nextSession++}`;
+        hold(sessionId);
+        answer(message.id, { sessionId });
         break;
       }
       if (!signedIn()) {
@@ -525,6 +579,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       const sessionId = randomUUID();
       folders.set(sessionId, message.params.cwd);
       keepConversation(sessionId, { ...kept, started: Date.now() });
+      await released();
       answer(message.id, geminiSession(sessionId));
       break;
     }
@@ -534,6 +589,11 @@ createInterface({ input: process.stdin }).on("line", line => {
         send({ id: message.id, error: { code: -32002, message: "Resource not found" } });
         break;
       }
+      if (heldElsewhere(message.params.sessionId)) {
+        send({ id: message.id, error: { code: -32600, message: "Invalid request: This Codex session is in use by another Codex client (the Codex app, the CLI or an IDE extension)." } });
+        break;
+      }
+      hold(message.params.sessionId);
       folders.set(message.params.sessionId, message.params.cwd);
       answer(message.id, GEMINI ? geminiSession(message.params.sessionId) : {});
       break;

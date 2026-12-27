@@ -1793,7 +1793,8 @@ function renderOptions() {
 // lists (aria-activedescendant): ↑ ↓ move, → opens the efforts and ← closes
 // them, Enter picks, Esc closes, and typing filters.
 
-const picking = { family: null, active: null, flyFor: null, flyActive: null, hover: null };
+// `asked` is the family whose agent the picker last asked for its models.
+const picking = { family: null, asked: null, active: null, flyFor: null, flyActive: null, hover: null };
 
 /** The bar's families: every agent that may run here, and the chat's own.
  * Claude first, then GPT; other agents after, in
@@ -1854,6 +1855,10 @@ function renderPicker() {
     picking.family = list.some(f => f.harness === conv.harness) ? conv.harness : list[0]?.harness ?? conv.harness;
   }
   els.pickFam.hidden = list.length < 2;
+  // The tabs are made anew, also as a read's models come: the selected one
+  // takes the focus that one of them had, or the keys would no longer reach
+  // the picker.
+  const onTab = els.pickFam.contains(document.activeElement);
   els.pickFam.replaceChildren(
     ...list.map(f => {
       const tab = document.createElement("button");
@@ -1876,6 +1881,9 @@ function renderPicker() {
       return tab;
     })
   );
+  if (onTab) {
+    els.pickFam.querySelector('[aria-selected="true"]')?.focus();
+  }
   // A session can't move to another agent, so in a chat with messages
   // another family's model starts the chat over (setHarness). The rows say
   // so, with no question to answer, which would interrupt.
@@ -1891,10 +1899,11 @@ function renderPicker() {
       el.removeAttribute("aria-describedby");
     }
   }
-  // Another family whose agent hasn't reported its models here yet would
-  // offer only its name: the agent is asked for them, and the picker redraws
-  // when they come. Not the chat's own, whose session reports them.
-  if (picking.family !== conv.harness && !settingsOf(picking.family).model) {
+  // As the picker comes to a family's tab, its agent is asked for the models
+  // its CLI offers now, and the picker redraws if they're others than the
+  // ones it shows until then.
+  if (picking.asked !== picking.family) {
+    picking.asked = picking.family;
     AgentService.learnOptions(picking.family);
   }
   const words = els.pickSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -1989,6 +1998,7 @@ function openPicker() {
   }
   closeMenu();
   picking.family = conv.harness;
+  picking.asked = null;
   picking.active = null;
   els.pickSearch.value = "";
   els.picker.hidden = false;
@@ -2083,7 +2093,7 @@ async function pickModel(value, effort = null) {
   }
 }
 
-function selectFamily(harness, { focusTab = false } = {}) {
+function selectFamily(harness) {
   if (harness === picking.family) {
     return;
   }
@@ -2091,9 +2101,6 @@ function selectFamily(harness, { focusTab = false } = {}) {
   picking.active = null;
   closeFly();
   renderPicker();
-  if (focusTab) {
-    els.pickFam.querySelector(`[data-harness="${CSS.escape(harness)}"]`)?.focus();
-  }
 }
 
 /** Move through the rows, or through the efforts while the flyout is open. */
@@ -2165,7 +2172,7 @@ els.pickFam.addEventListener("keydown", event => {
     event.preventDefault();
     const next = tabs[(i + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
     if (next) {
-      selectFamily(next.dataset.harness, { focusTab: true });
+      selectFamily(next.dataset.harness);
     }
   } else if (event.key === "Escape") {
     event.preventDefault();

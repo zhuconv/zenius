@@ -1111,8 +1111,8 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#attach`, `#switch` > `#to-chat`, `#to-work` | '+' and the switch; the shown mode's button has `aria-pressed="true"` |
 | `#needs` | Inside `#to-work`: the tasks that need the user, hidden at 0; its orange is `var(--needs-color)` |
 | `#pickers` > `#pick` > `#pick-model`, `#pick-effort` | The chat's model and its effort ("Opus 5.5 Low", the effort in gray), one button (`aria-expanded` while the picker is open). It opens `#picker`, while the agent answers too: a pick then, of a model or an effort, shows here and is saved at once, with no note, and the running turn keeps its model, as a steer into it does. The session gets the pick when the turn ends, however it ends, before anything queued goes out, so the next answer runs with it (`AgentService.pickModel`, `modelToSession`; claude-agent-acp 0.107.0 would switch the running turn's model, codex-acp 2.6.0 keeps it for its next turn). One the agent refuses then says "Could not change the model", and the label goes back to the session's. There is no `#harness` |
-| `#picker` > `#pick-search`, `#pick-fam`, `#pick-list` | The model picker, an opaque card over the chat that opens upward from the composer. `#pick-search` (role `combobox`) keeps the focus and filters the open family; its `aria-activedescendant` is the active row or effort. `#pick-fam` (role `tablist`) has a `button[role=tab][data-harness]` per family: Claude (Claude Code's models), then GPT (Codex's), then other agents by name. It holds every agent that may run here (`AgentService.harnessAvailable(id)`) and the chat's own. It's hidden while only one family is left, as when the user sets `zenius.agentSidebar.allowCodex` to false. A task keeps its agent, so there the other families are disabled. So they are while the agent answers: another family's model starts a new chat, which would take the answer with it, so its tab says it waits for the answer to end |
-| `#pick-list` > `.pick-row[data-value][data-effort]` | The open family's models, role `option`, of each maker's newest generation only (`newestModels`): the major version in each name, read from the agent's own list, so a new generation replaces the old by itself, and Gemini's family keeps Claude 5 beside Gemini 4. Claude Code's "Default (recommended)" isn't one, since it names no model. A chat on it shows, and checks, the model the agent names for it (the entry's description, "Opus 5.5"), and where the agent names none it runs on the newest generation's first model, the one shown in its place (`concreteModel`, `applyPreferredOptions`). Models without a version come first, then a `.pick-rule`; agy's Orchestrators ("Orchestrator (Carbon)": a planner model that hands its plan to another) aren't rows, but the chat's own model always is. Each row shows the effort its model runs with: `AgentService.effortFor`, each model's own, in `uc.agent-sidebar.<harness>.efforts`. `aria-selected="true"` and a ✓ mark the chat's model; `.active` is the row the keys or the pointer are on. A click picks the model with its own effort. An agent that hasn't reported its models in this profile has one row, its name, which starts a chat on it. On another family's tab, the sidebar asks that agent for them (`AgentService.learnOptions`), once per agent while Zen runs: a session opened only for that in the chat's folder, with no question, and closed. The rows fill in when they come |
+| `#picker` > `#pick-search`, `#pick-fam`, `#pick-list` | The model picker, an opaque card over the chat that opens upward from the composer. `#pick-search` (role `combobox`) keeps the focus and filters the open family; its `aria-activedescendant` is the active row or effort. `#pick-fam` (role `tablist`) has a `button[role=tab][data-harness]` per family: Claude (Claude Code's models), then GPT (Codex's), then other agents by name. The arrow keys move from tab to tab, and the focus stays on the open family's tab as its models come. It holds every agent that may run here (`AgentService.harnessAvailable(id)`) and the chat's own. It's hidden while only one family is left, as when the user sets `zenius.agentSidebar.allowCodex` to false. A task keeps its agent, so there the other families are disabled. So they are while the agent answers: another family's model starts a new chat, which would take the answer with it, so its tab says it waits for the answer to end |
+| `#pick-list` > `.pick-row[data-value][data-effort]` | The open family's models, role `option`, of each maker's newest generation only (`newestModels`): the major version in each name, read from the agent's own list, so a new generation replaces the old by itself, and Gemini's family keeps Claude 5 beside Gemini 4. Claude Code's "Default (recommended)" isn't one, since it names no model. A chat on it shows, and checks, the model the agent names for it (the entry's description, "Opus 5.5"), and where the agent names none it runs on the newest generation's first model, the one shown in its place (`concreteModel`, `applyPreferredOptions`). Models without a version come first, then a `.pick-rule`; agy's Orchestrators ("Orchestrator (Carbon)": a planner model that hands its plan to another) aren't rows, but the chat's own model always is. Each row shows the effort its model runs with: `AgentService.effortFor`, each model's own, in `uc.agent-sidebar.<harness>.efforts`. `aria-selected="true"` and a ✓ mark the chat's model; `.active` is the row the keys or the pointer are on. A click picks the model with its own effort. An agent that hasn't reported its models in this profile has one row, its name, which starts a chat on it. As the picker comes to a family's tab, the sidebar reads the models that agent's CLI offers now (`AgentService.learnOptions`; Model lists, under State), and the rows change when they come |
 | `#pick-fly` > `.pick-eff[data-value]` | The efforts the agent offers, in a flyout beside the active row, role `listbox`. It opens when the pointer rests on a row or on → (← closes it). A click, or Enter, picks the row's model with that effort, which becomes the model's own. Esc closes the flyout, then the picker, with the focus back in `#input` |
 | `#stop`, `#send` | One shows at a time |
 | `#queue` > `#queue-head`, `#queue-list > li` > `.text`, `.count`, `.queue-buttons` > `.pill`, `.actions > .edit`, `.remove` | Over the box while messages wait for the agent's turn to end, one row each, oldest first: the message's text, cut with an ellipsis, its files' count ("1 file"), then Steer, Edit (the pencil) and ✕ ("Don't send it"). The buttons wrap under the text where it would get under 4em |
@@ -1357,7 +1357,8 @@ token and shows no row.
   used for `uc.agent-sidebar.idle-minutes` (10; 0 never), and at most
   `uc.agent-sidebar.open-sessions` (2) sessions per agent stay open: the
   least recently used close (`park`). A closed session resumes with its
-  next question.
+  next question, or sooner, as the chat's box takes the focus or the user
+  types in it.
   - Neither ever closes a session in use (`inUse`): while its turn runs or
     it opens, while its agent works on its own (above), and for up to 11
     minutes after Claude Code moved one of its calls to the background,
@@ -1367,6 +1368,105 @@ token and shows no row.
     never closing a busy one. The sweep (every 30 s) closes the extra
     sessions as soon as they're not in use, least recently used first,
     and no more: the limit keeps no session open for any other reason.
+  - An adapter the sidebar stops ends at once, but the Codex under codex-acp
+    goes on for about 2 s and has its sessions until then (2.04 to 2.09 s in
+    14 stops on Linux, with codex-acp 2.6.0 and Codex 0.180.0; not measured
+    on a Mac). A new process that asks for one meanwhile is refused: "This
+    Codex session is in use by another Codex client". So until 5 s after the
+    sidebar stopped a process of an agent, a chat whose session is refused
+    asks for it again, every 0.3 s (`restoreSession`), and a question waits
+    for it, as for any session that opens. Any later refusal is final: a
+    task starts over and says so, and a tab's chat gives the new session its
+    thread (above).
+  - A session that had no question isn't reopened (`reopenedBy`): Claude
+    Code and Codex have no conversation saved for one, so the chat's first
+    question goes to a new session. agy saves each session as it opens and
+    can't delete one, so Gemini's goes on in the one it had.
+  - A process from before an update of its CLI stops too, whatever the idle
+    time (`outdated`): one that lacks a model which a read of the models
+    (Model lists, below) named for the first time after the process
+    started. Codex's Chat sessions share a process that names the models
+    its CLI had when it started, so without this a chat there would neither
+    show nor take a new one until that process had sat idle.
+    - Its chats come back as after the idle stop: in a new process, with
+      their session's history and the user's pick. An answer asked for right
+      after the stop starts a little later, and nothing else shows. The
+      longest wait measured was 2.4 s, with the real Codex on Linux (above).
+    - It never stops while something in it runs or waits (`atRest`,
+      `asked`): a session in use, a question, permission or upload card
+      that waits for the user, a queued message or a steer still to go, a
+      task the user holds, or a request of the sidebar's with no answer
+      yet, such as a pick on its way to the session. Once nothing does, it
+      stops at the read's end, as a chat opens a session, or at the next
+      sweep.
+    - It stops once for each new model. A process that started after a read
+      named the model, and lacks it all the same (another account's, say),
+      goes on, and its chats show the list it has.
+- **Model lists**: the picker shows the models each agent's CLI offers now,
+  with no chat on that agent first. As the picker comes to an agent's tab,
+  opened there or switched to it, the sidebar reads them (`learnOptions`).
+  A process of its own, which no chat uses, opens a session with Chat's
+  limits, whose answer names the models, closes it, and stops
+  (`readModels`). It sends no question.
+  - What a read stops is the agent's adapter, the process the sidebar
+    started. The CLI that the adapter started, Claude Code's or Codex's,
+    ends by itself after that, as after the idle stop: within about 2.5 s
+    (four reads on a Mac, with Claude Code 2.1.358 and Codex 0.180.0: three
+    took under half a second, one of Claude Code's 2.4 s). So it can still
+    run while the next agent is read, and nothing waits for it, or ends one
+    that hangs. agy has no adapter: the sidebar stops agy itself.
+  - The rows it had stay until the new ones come, and after a read that
+    fails, which says nothing in the chat. They're the last list from a
+    session or a read, kept in `agent-sidebar-options.json` (The agents'
+    limits), so they're there at Zen's start too. A session in a process
+    from before the last read never puts an older list back.
+  - Each agent is read at most once a minute, a failed read included, and
+    only while the picker shows its tab. A minute is short enough that a
+    model from an update the user just made is there at their next look, and
+    going back and forth between the tabs starts nothing more. A process
+    that a chat started within the last minute counts as a read. Reads go
+    one at a time, since each runs the agent's CLI, and none comes with
+    Zen's start. Measured: 1.3 s and about 380 MB with Codex 0.180.0, 0.6 s
+    and about 460 MB with Claude Code 2.1.358, 1.0 to 1.4 s with agy 1.6.1.
+    One that takes over 20 s is stopped, and so is one under way as Zen
+    quits, which waits for its end.
+  - A read leaves no session in the user's Claude Code or Codex history:
+    neither CLI saves one that had no question, unless Codex has a
+    `SessionEnd` hook to run as it ends, and a read has none (below). Codex
+    leaves nothing new. Claude Code leaves three small things all the same:
+    once, its project folder for Chat's folder, with only an empty `memory/`
+    in it; for each read, a log of zenius's MCP server, under 3 KB, in its
+    cache folder (`mcp-logs-zenius/`, under the project folder's name; on a
+    Mac in `~/Library/Caches/claude-cli-nodejs/`); and for each read, an
+    empty folder in its temp folder. agy saves about 430 KB for each session
+    it opens and can't delete one, so each of Gemini's reads has a new
+    Gemini home of its own, `<profile>/agent-sidebar-gemini/models/`, with
+    the same limits and a copy of the sign-in (`geminiHome`). That home goes
+    whole as the read ends, which Zen's quit waits for; one that a crash of
+    Zen's left goes at the next start, or before the next read.
+  - A read runs none of the user's hooks: they're for the user's chats, and
+    a read is none. Codex's own process for it has hooks off
+    (`features.hooks` false, `codexEnvironment`), over the user's setting.
+    With them on, Codex 0.180.0 ran a `SessionEnd` hook the user had trusted
+    at each read, and first saved an empty thread for it, a file and a row
+    in the user's history (two reads of two). With them off it did neither,
+    and the read still named the models. Claude Code's session loads no
+    settings but those in zenius's workspace (`settingSources: ["project"]`,
+    in place of claude-agent-acp's default, which has the user's too), and
+    they name no such hook: with a `SessionStart` and a `SessionEnd` hook in
+    the user's settings, two reads of Claude Code 2.1.358 ran neither, and
+    left no session file and no line in its history. Gemini's read runs with
+    the `hooks.json` that zenius writes in the read's home, which has rules
+    for tool calls alone.
+  - The model the user picked stays picked: it's a pref, which no read
+    changes. While the agent offers that model, the label and the chats keep
+    it, with its effort. Once it doesn't, they go by the agent's own default
+    model; the pick stays saved, and counts again if the model comes back.
+  - A chat with an open session shows that session's own models, the ones it
+    can take. So an agent's process that lacks a model the read named stops,
+    and its chats go on in a new one (Sessions, above); while something in
+    the old one runs or waits, its chats, a new one there too, have the old
+    list.
 - The agents come from `config.json`, by default
   `~/Library/Application Support/zenius-agent-sidebar/config.json`, in the
   sidebar's own folder, which it only reads.
@@ -1536,14 +1636,15 @@ config.json is only read.
   Codex's own warnings (such as one about a key in the user's
   `config.toml`) as notices, which the sidebar logs, and not as the start
   of an answer. An agent's error notice shows in the chat as a note.
-  Codex hooks run in its sessions as in a terminal: the user's own and a
-  project's, each one the user trusts in Codex, a project's only where
-  the Zen profile lies in a repository the user trusts; and an
-  organization's, as its policy says. A PostToolUse hook among them that
-  matches zenius's tools gets each tool's result, a page's text or
-  `look_at_page`'s image, whole. The sidebar turns Codex's plugins off, so
-  a plugin's hooks don't run in its chats and tasks. Claude Code's and
-  Gemini's sessions keep the user's own hooks out.
+  Codex hooks run in its chats' sessions as in a terminal: the user's own
+  and a project's, each one the user trusts in Codex, a project's only
+  where the Zen profile lies in a repository the user trusts; and an
+  organization's, as its policy says. None runs at a read of the models
+  (Model lists, above). A PostToolUse hook among them that matches zenius's
+  tools gets each tool's result, a page's text or `look_at_page`'s image,
+  whole. The sidebar turns Codex's plugins off, so a plugin's hooks don't
+  run in its chats and tasks. Claude Code's and Gemini's sessions keep the
+  user's own hooks out.
 - Gemini is a config.json agent whose command is named `agy` and whose
   first argument is `acp` (`adapterOf`). Its limits hold whatever
   config.json says:
@@ -1553,8 +1654,11 @@ config.json is only read.
     zenius's (`geminiHome`), so the user's own `~/.gemini` settings, MCP
     servers, hooks, skills and GEMINI.md stay out. Before each start zenius
     writes its `config/hooks.json` and copies the user's sign-in in, 0600,
-    in folders of 0700. Undo backs up that home, then removes it, as it does
-    the workspace.
+    in folders of 0700. A read of the models has a home of its own in it,
+    `models/`, with both, for as long as the read runs (Model lists, under
+    State); it runs with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, since agy may
+    look for an update of itself at each first run in a home. Undo backs up
+    zenius's Gemini home, then removes it, as it does the workspace.
   - The sign-in is one of two files in `~/.gemini/antigravity-cli/`:
     `antigravity-oauth-token-unified`, which agy 1.6 reads first and writes
     as it renews a token, or `antigravity-oauth-token`, which an older
@@ -1569,9 +1673,9 @@ config.json is only read.
     `uc.agent-sidebar.gemini-sign-in` names another folder to copy from.
   - Each Gemini chat, of either kind, has an agy process of its own
     (`slotFor`), which stops as the chat starts over or closes: about 270 MB
-    and 1.2 s to a session (agy 1.6.1), where Codex's Chat shares one and
-    each of its Work chats has its own. One process for all would take two
-    limits away. agy lets a session read in the folder of every session its
+    and 1.2 to 1.5 s to a session (agy 1.6.1), where Codex's Chat shares one
+    and each of its Work chats has its own. One process for all would take
+    two limits away. agy lets a session read in the folder of every session its
     process has open, and it renames the second zenius server that differs
     from the first (`zenius_4b7e19c2`), as each Work chat's does, whose calls
     then don't count as zenius's.
@@ -1583,8 +1687,8 @@ config.json is only read.
     before it runs. That takes in commands, edits, schedules, subagents,
     workflows, swarms, messages to other agents, background tasks, and any
     tool a later agy adds. A refused call tells the model so, and the turn
-    goes on. Default mode alone wouldn't do: agy 1.6.1 starts a schedule or a
-    subagent in it without asking first.
+    goes on. Default mode alone wouldn't do: agy 1.6.1 asks first in it for a
+    command or a workflow, but starts a schedule or a subagent unasked.
   - A read runs when the file lies in the session's own folder, which
     `gemini-read.mjs` judges by what is on the disk: another chat's file, one
     by `..` or by a link out of the folder, a relative path, a URL and a
@@ -1601,7 +1705,8 @@ config.json is only read.
     leaves it without an answer. agy's own rule decides then, and two limits
     give way (measured with agy 1.6.1, no hook answering): a chat could read
     what agy saved for zenius's other Gemini chats, and start a schedule or a
-    subagent. Before a workflow it asks the sidebar, which refuses. A read
+    subagent. Before a command or a workflow it asks the sidebar, which
+    refuses. A read
     - runs unasked in the chat's own folder, in its process's
       (`gemini/process/`, empty), and in zenius's Gemini home where agy saved
       something for any chat there (`antigravity-cli/brain/<session>/`: its
@@ -1671,6 +1776,11 @@ config.json is only read.
   - zenius runs only agy 1.6, the version it checked (`geminiUnsupported`,
     by initialize's `agentInfo`): a process of another version, older or
     newer, stops before its first session, and the chat says why.
+  - Not measured: agy 1.6 on a session that agy 1.5 saved, which every
+    Gemini chat from before that update has. If agy refuses it, the chat
+    goes on in a new session, as any chat does whose agent can't resume: a
+    tab's chat sends its thread along as text, and a task says that it
+    starts over without the earlier messages.
   - It's on by default (`zenius.agentSidebar.allowGemini`, as Codex's
     pref). Its picker family is Gemini, which lists each maker's newest
     models: agy offers Claude's beside Gemini's. agy's Orchestrators, a
@@ -1681,7 +1791,8 @@ config.json is only read.
   an agent is off isn't kept as a pick.
 - The options cache moves into the profile, as `agent-sidebar-options.json`:
   each agent's model and effort lists, under its own name and only from a
-  session of its own (`{format: 2, agents}`). A chat that switches agents
+  session of its own, a chat's or a read's (`{format: 2, agents}`; Model
+  lists, above). A chat that switches agents
   closes a session of the old agent that opens late. A file from before
   the format is left out whole, since such a session could have saved one
   agent's list under another's name, and each agent's next session reports

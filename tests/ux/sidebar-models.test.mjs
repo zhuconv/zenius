@@ -1,13 +1,16 @@
 // zenius's agent sidebar (docs/agent-sidebar.md), headless: the model picker
 // (each family's newest models, each model's effort, no Default row, its
 // note, a pick while the agent answers), a chat switched to another agent,
-// the options file, and the models of an agent that hasn't reported them yet.
+// the options file, the reads of the models each agent offers now, and how a
+// chat comes back after its agent's process stopped. The reads of Gemini's
+// are in tests/observe/sidebarlimits.test.mjs, and what Zen's quit or crash
+// makes of one in sidebar-quit.test.mjs.
 // The shared setup is in sidebar-lib.mjs.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { chrome, config, dir, lastLine, PICKER, received, run, startSidebar, stopSidebar, useMock, www } from "./sidebar-lib.mjs";
+import { chrome, config, dir, h, lastLine, PICKER, PREF, received, run, startSidebar, stopSidebar, useMock, www } from "./sidebar-lib.mjs";
 
 before(async () => {
   await startSidebar();
@@ -499,14 +502,15 @@ test("the model picker while the agent answers: it stays usable, and a pick ther
 // GPT tab listed no models, and the options file held Claude Code's list
 // under Codex's name). Each case has agents of its own, <name>claude and
 // <name>gpt: a slow flag applies only to a process started with it, and the
-// other tests' agents may be running.
-function switchConfig(name, { claude = [], gpt = [], gptAgent = {} } = {}) {
+// other tests' agents may be running. `file` names a second config with the
+// same agents, which may offer other models (`gptModels`).
+function switchConfig(name, { claude = [], gpt = [], gptAgent = {}, gptModels = GPT_MODELS, file = name } = {}) {
   const base = JSON.parse(readFileSync(config, "utf8")).agents.mockclaude;
   const log = id => join(dir, "logs", `switch-${name}-${id}.log`);
   const agent = (id, label, models, flags) => ({ ...base, name: label, args: [...base.args.slice(0, 2), log(id), ...flags], env: { ...base.env, MOCK_MODELS: JSON.stringify(models) } });
   const ids = { claude: `${name}claude`, gpt: `${name}gpt` };
-  const agents = { [ids.claude]: agent("claude", "Mock Claude", CLAUDE_MODELS, ["--claude", ...claude]), [ids.gpt]: { ...agent("gpt", "Mock GPT", GPT_MODELS, gpt), ...gptAgent } };
-  const path = join(dir, `config-switch-${name}.json`);
+  const agents = { [ids.claude]: agent("claude", "Mock Claude", CLAUDE_MODELS, ["--claude", ...claude]), [ids.gpt]: { ...agent("gpt", "Mock GPT", gptModels, gpt), ...gptAgent } };
+  const path = join(dir, `config-switch-${file}.json`);
   writeFileSync(path, JSON.stringify({ default: ids.claude, agents }, null, 2));
   return { path, log, ...ids };
 }
@@ -790,71 +794,973 @@ test("the user's own model and effort for an agent come back after a file from b
   }
 });
 
-test("the picker asks an agent that hasn't reported its models in this profile for them: its family's tab offers the agent's name until they come, from a session of its own opened only for that and closed, with no question; the chat keeps its agent; one that can't start is asked once while Zen runs", async () => {
+// The picker's reads of the agents' models (AgentService.learnOptions). The
+// models a mock offers are those of the config its process starts by, as a
+// CLI's are those of the version installed then: a second config with the
+// same agents (`file`) is the CLI after an update.
+const NEWER_GPT = [["gpt-6-3-astra", "GPT-6.3 Astra"], ["gpt-6-2", "GPT-6.2"], ["gpt-6-2-sol", "GPT-6.2 Sol"]];
+const OLD_ROWS = ["GPT-6.2", "GPT-6.2 Sol"];
+const NEW_ROWS = ["GPT-6.3 Astra", "GPT-6.2", "GPT-6.2 Sol"];
+/** An agent's options as an earlier run of Zen saved them: its models, the one its last session ran on, and that model's efforts. */
+const savedOptions = (models, model = models[0][0], efforts = ["low", "medium", "high", "xhigh"], effort = efforts[0]) => [
+  { id: "model", name: "Model", type: "select", currentValue: model, options: models.map(([value, name]) => ({ value, name })) },
+  { id: "reasoning_effort", name: "Effort", type: "select", currentValue: effort, options: efforts.map(value => ({ value, name: value })) },
+];
+/** Whether each process a mock had still runs, oldest first, by its log's pids. */
+const processesOf = log =>
+  (existsSync(`${log}.pids`) ? readFileSync(`${log}.pids`, "utf8").split("\n").filter(Boolean) : []).map(pid => {
+    try {
+      process.kill(Number(pid), 0);
+      return "runs";
+    } catch {
+      return "gone";
+    }
+  });
+/** What a mock was asked, by the calls' names. */
+const callsOf = log => received(log).filter(m => m.id !== undefined && m.method).map(m => m.method);
+const ONE_READ = ["initialize", "session/new", "session/close"];
+/** Chrome JS: a chat with no session yet, a look at an agent's tab, and its last read. `clear()` puts the agents' prefs back. */
+const READS = `
+  ${PICKER}
+  const values = options => options?.find(o => o.id === "model")?.options.map(o => o.value) ?? null;
+  const names = () => rows().map(r => r.name);
+  const read = harness => AS.learning.get(harness);
+  const pref = (harness, name) => "uc.agent-sidebar." + harness + "." + name;
+  const clear = () => {
+    for (const id of arg.ids) for (const name of ["model", "reasoning_effort", "effort", "efforts"]) Services.prefs.clearUserPref(pref(id, name));
+  };
+  // A new tab's chat on the user's last agent: no session until they type.
+  const idle = async (harness, url) => {
+    Services.prefs.setStringPref("uc.agent-sidebar.harness", harness);
+    const tab = win.gBrowser.addTab(url, { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+    tabs.push(tab);
+    win.gBrowser.selectedTab = tab;
+    await S.until(() => tab.linkedBrowser.currentURI.spec === url && !tab.hasAttribute("busy"));
+    const conv = g.conversationFor(tab);
+    if (conv.harness !== harness || conv.sessionId) throw new Error("not a new chat on " + harness);
+    await S.until(() => $("pick").title.startsWith(AS.config.agents[harness].name));
+    return conv;
+  };
+  // The picker on an agent's tab, and the rows it has at once. A panel that
+  // just opened gets a resize event with its first frame, which closes a picker.
+  const look = async harness => {
+    const { requestAnimationFrame } = doc.defaultView;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await openPicker();
+    const tab = () => $("pick-fam").querySelector('[data-harness="' + harness + '"]');
+    if (tab().getAttribute("aria-selected") !== "true") tab().click();
+    if (tab().getAttribute("aria-selected") !== "true") throw new Error("not on the tab of " + harness);
+    return names();
+  };
+  // The picker closes with no focus for the composer, which would open the chat's session.
+  const shut = () => doc.defaultView.dispatchEvent(new doc.defaultView.Event("resize"));
+  // More than a minute goes by for an agent: its reads and its processes.
+  const later = harness => {
+    const learned = AS.learned.get(harness);
+    for (const entry of [read(harness), learned]) if (entry) entry.at -= 61000;
+    for (const [model, at] of learned?.since ?? []) learned.since.set(model, at - 61000);
+    for (const conn of AS.conns.values()) if (conn.harness === harness) conn.startedAt -= 61000;
+  };
+  const word = conv => conv.messages.findLast(m => m.role === "assistant")?.text.split(" | ").at(-1) ?? null;
+`;
+
+test("the picker offers the models an agent's CLI has now, with no chat on it first: the list an earlier run of Zen saved, older than the CLI, stays up until a read brings the new one, in the picker and in the options file from then on; the read is a process of its own that opens a session, closes it and stops, with no question; the model the user picked stays picked, with its effort", async () => {
   await useMock();
-  const c = switchConfig("learn");
-  const broken = switchConfig("learnbroken", { gptAgent: { command: join(dir, "no-such-agent") } });
+  const c = switchConfig("learn", { gpt: ["--slow-session", "1"], gptModels: NEWER_GPT });
   try {
     const out = await chrome(
-      `${PICKER}
-      const values = options => options?.find(o => o.id === "model")?.options.map(o => o.value) ?? null;
-      const gptTab = () => $("pick-fam").querySelector('[data-harness="' + current.gpt + '"]');
-      let current = arg.c;
-      const look = async () => {
-        await openPicker();
-        gptTab().click();
-        await S.until(() => gptTab().getAttribute("aria-selected") === "true");
-        return rows().map(r => r.name);
-      };
-      const started = [];
-      const connection = AS.connection;
-      AS.connection = function (harness, ...rest) {
-        started.push(harness);
-        return connection.call(this, harness, ...rest);
-      };
+      `${READS}
       try {
-        await useConfig(arg.c.path);
-        const conv = await chat(arg.c.claude, arg.url + "?learn", "PICK learn " + arg.run);
+        await useConfig(arg.path);
+        AS.options.set(arg.gpt, arg.saved);
+        Services.prefs.setStringPref(pref(arg.gpt, "model"), "gpt-6-2-sol");
+        Services.prefs.setStringPref(pref(arg.gpt, "efforts"), JSON.stringify({ "gpt-6-2-sol": "max" }));
+        // From a chat on the other agent.
+        const conv = await chat(arg.claude, arg.url + "?learn", "PICK learn " + arg.run);
         await S.until(() => label() === "Opus 5.5 · xhigh");
-        const res = { before: values(AS.options.get(arg.c.gpt)) };
-        res.first = await look();
-        await S.until(() => rows()[0]?.name.startsWith("GPT"), 15000);
-        res.rows = rows().map(r => r.name);
+        const conns = [...AS.conns.keys()];
+        const res = { first: await look(arg.gpt) };
+        await S.until(() => rows()[0]?.name === "GPT-6.3 Astra", 15000);
+        res.then = names();
+        await read(arg.gpt)?.done;
         key("Escape");
-        res.again = await look();
-        key("Escape");
-        res.chat = { agent: conv.harness, label: label() };
-        res.kept = values(AS.options.get(arg.c.gpt));
-        // An agent that can't start: its name stays, and a second look doesn't start it again.
-        current = arg.broken;
-        await useConfig(arg.broken.path);
-        await chat(arg.broken.claude, arg.url + "?broken", "PICK broken " + arg.run);
-        res.broken = await look();
-        key("Escape");
-        await S.until(() => AS.learning.has(arg.broken.gpt));
-        await AS.learning.get(arg.broken.gpt).catch(() => {});
-        res.brokenAgain = await look();
-        key("Escape");
-        res.tries = started.filter(h => h === arg.broken.gpt).length;
+        res.conns = JSON.stringify([...AS.conns.keys()]) === JSON.stringify(conns);
+        res.chat = { agent: conv.harness, label: label(), said: conv.messages.length };
+        AS.saveOptions();
+        res.file = await S.until(async () => {
+          const kept = values((await IOUtils.readJSON(AS.optionsPath())).agents[arg.gpt]);
+          return kept?.includes("gpt-6-3-astra") && kept;
+        }, 5000, { soft: true });
+        // A new chat on that agent, on the pick.
+        await idle(arg.gpt, arg.url + "?learned");
+        res.label = label();
+        res.pick = Services.prefs.getStringPref(pref(arg.gpt, "model"), "");
         return res;
       } finally {
-        AS.connection = connection;
+        clear();
         done();
       }
     `,
-      { c, broken, url: `${www()}/zen-ux/links.html`, run }
+      { path: c.path, claude: c.claude, gpt: c.gpt, ids: [c.claude, c.gpt], saved: savedOptions(GPT_MODELS, "gpt-6-2-sol", ["low", "high", "max"], "max"), url: `${www()}/zen-ux/links.html`, run }
     );
-    assert.equal(out.before, null, "no list of the GPT agent's yet");
-    assert.deepEqual(out.first, ["Mock GPT"], "the agent's name until its models come");
-    assert.deepEqual(out.rows, ["GPT-6.2", "GPT-6.2 Sol"], "then its newest models");
-    assert.deepEqual(out.again, ["GPT-6.2", "GPT-6.2 Sol"], "kept from then on");
-    assert.deepEqual(out.kept, GPT_MODELS.map(m => m[0]), "in the options too");
-    assert.deepEqual(out.chat, { agent: c.claude, label: "Opus 5.5 · xhigh" }, "the chat stays on its agent");
-    const gpt = received(c.log("gpt"));
-    assert.deepEqual(gpt.filter(m => m.method.startsWith("session/")).map(m => m.method), ["session/new", "session/close"], "one session, opened for the models and closed, with no question");
-    assert.deepEqual(out.broken, ["Mock GPT"], "an agent that can't start keeps its name");
-    assert.deepEqual(out.brokenAgain, ["Mock GPT"]);
-    assert.equal(out.tries, 1, "and is asked once");
+    assert.deepEqual(out.first, OLD_ROWS, "the saved list until the new one is there");
+    assert.deepEqual(out.then, NEW_ROWS);
+    assert.deepEqual(out.file, NEWER_GPT.map(m => m[0]), "the options file has it");
+    assert.equal(out.conns, true, "the read's process isn't one of the chats'");
+    assert.deepEqual(out.chat, { agent: c.claude, label: "Opus 5.5 · xhigh", said: 2 }, "the chat stays as it was");
+    assert.equal(out.pick, "gpt-6-2-sol");
+    assert.equal(out.label, "GPT-6.2 Sol · max", "the pick, with the effort its own last session had, which the read's model doesn't");
+    assert.deepEqual(callsOf(c.log("gpt")), ONE_READ, "one session, opened and closed, with no question");
+    assert.deepEqual(processesOf(c.log("gpt")), ["gone"], "and its process stopped");
+  } finally {
+    await useMock();
+  }
+});
+
+test("a read of an agent's models leaves its chats alone: an idle one keeps its process and session while that offers what the CLI does now, and a turn goes on, whatever the read brings; a process from before an update stops once no turn runs in it, and its chats go on in a new one with their sessions, on the model picked meanwhile; its older list doesn't come back in the picker", async () => {
+  await useMock();
+  const c = switchConfig("beside");
+  const updated = switchConfig("beside", { gptModels: NEWER_GPT, file: "beside-updated" });
+  try {
+    const out = await chrome(
+      `${READS}
+      try {
+        await useConfig(arg.before);
+        const one = await chat(arg.gpt, arg.url + "?one", "PICK one " + arg.run);
+        const { conn, sessionId } = one;
+        const there = () => one.conn === conn && one.sessionId === sessionId && !conn.exited && !conn.stopping;
+        later(arg.gpt);
+        await look(arg.gpt);
+        const first = read(arg.gpt);
+        await first?.done;
+        const res = { same: { read: !!first, there: there(), rows: names() } };
+        key("Escape");
+        // The CLI is updated while the chat's turn runs.
+        await useConfig(arg.after);
+        later(arg.gpt);
+        const held = g.submit(one, { question: "HOLDTURN " + arg.run, selection: "", attachments: [] });
+        held.catch(() => {});
+        await S.until(() => one.busy && one.messages.at(-1)?.role === "assistant", 10000);
+        const two = await idle(arg.gpt, arg.url + "?two");
+        await look(arg.gpt);
+        await S.until(() => rows()[0]?.name === "GPT-6.3 Astra", 15000);
+        await read(arg.gpt).done;
+        res.working = { rows: names(), there: there(), busy: one.busy };
+        shut();
+        await AS.setSessionOption(one, "model", "gpt-6-2-sol");
+        res.older = values(AS.options.get(arg.gpt));
+        await AS.setSessionOption(one, "model", "gpt-6-2");
+        // A pick only the new CLI has, while the older process must stay.
+        await AS.pickModel(two, "gpt-6-3-astra");
+        await ask(two, "PICK two " + arg.run);
+        res.meanwhile = { answer: word(two), there: two.conn === conn && there(), busy: one.busy };
+        AS.cancel(one);
+        await S.until(() => !one.busy, 5000);
+        AS.sweep();
+        res.swept = { there: there(), open: [one.sessionId, two.sessionId] };
+        await ask(two, "PICK then " + arg.run);
+        await ask(one, "PICK again " + arg.run);
+        res.then = [word(two), word(one), one.sessionId === sessionId, one.conn === two.conn && one.conn !== conn];
+        res.said = [one, two].flatMap(conv => conv.messages.filter(m => m.role === "note" || m.role === "error").map(m => m.text));
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { before: c.path, after: updated.path, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html`, run }
+    );
+    assert.deepEqual(out.same, { read: true, there: true, rows: OLD_ROWS }, "the same models: the chat's process and session stay");
+    assert.deepEqual(out.working, { rows: NEW_ROWS, there: true, busy: true }, "a turn goes on through a read that brings others");
+    assert.deepEqual(out.older, NEWER_GPT.map(m => m[0]), "the older process's list doesn't replace the read's");
+    assert.deepEqual(out.meanwhile, { answer: "model=gpt-6-2 effort=low", there: true, busy: true }, "a process at work stays, and has no such model");
+    assert.deepEqual(out.swept, { there: false, open: [null, null] }, "with no turn in it, it stops at the next sweep");
+    const picked = "model=gpt-6-3-astra effort=low";
+    assert.deepEqual(out.then, [picked, picked, true, true], "both chats go on in one new process, on the pick, the first with its session");
+    assert.deepEqual(out.said, []);
+    assert.deepEqual(processesOf(c.log("gpt")).slice(0, 3), ["gone", "gone", "gone"], "the older process and the two reads'");
+  } finally {
+    await useMock();
+  }
+});
+
+test("after an update of an agent's CLI, the picker of a chat with an open session shows the new models too: the read finds that the chat's process lacks one, so the process stops, with nothing at work in it, and the chat goes on in a new one with its session, its history and the user's pick, then on the model picked there; within a minute of a process's start its own list counts as new, and the picker reads none", async () => {
+  await useMock();
+  const c = switchConfig("updated");
+  const updated = switchConfig("updated", { gptModels: NEWER_GPT, file: "updated-after" });
+  try {
+    const out = await chrome(
+      `${READS}
+      try {
+        await useConfig(arg.before);
+        const conv = await chat(arg.gpt, arg.url + "?updated", "PICK updated " + arg.run);
+        const { conn, sessionId } = conv;
+        await AS.pickModel(conv, "gpt-6-2-sol");
+        const res = { fresh: { rows: await look(arg.gpt), read: !!read(arg.gpt) } };
+        key("Escape");
+        await useConfig(arg.after);
+        later(arg.gpt);
+        res.first = await look(arg.gpt);
+        await S.until(() => rows()[0]?.name === "GPT-6.3 Astra", 15000);
+        res.then = { rows: names(), label: label(), stopped: conn.stopping };
+        key("Escape");
+        // The user asks on, then picks the new model.
+        await ask(conv, "HISTORY " + arg.run);
+        res.back = { answer: conv.messages.at(-1).text, session: conv.sessionId === sessionId, process: conv.conn !== conn, now: now(conv) };
+        await openPicker();
+        type("astra");
+        key("Enter");
+        await S.until(() => label() === "GPT-6.3 Astra · low", 5000, { soft: true });
+        res.label = label();
+        await ask(conv, "PICK on " + arg.run);
+        res.on = { answer: word(conv), session: conv.sessionId === sessionId, thread: conv.messages.filter(m => m.role === "user").map(m => m.text), said: conv.messages.filter(m => m.role === "note" || m.role === "error").map(m => m.text) };
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { before: c.path, after: updated.path, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html`, run }
+    );
+    assert.deepEqual(out.fresh, { rows: OLD_ROWS, read: false });
+    assert.deepEqual(out.first, OLD_ROWS);
+    assert.deepEqual(out.then, { rows: NEW_ROWS, label: "GPT-6.2 Sol · low", stopped: true }, "the new list, and the chat's pick as it was");
+    assert.deepEqual(out.back, { answer: `History: PICK updated ${run} | resources=0`, session: true, process: true, now: { model: "gpt-6-2-sol", effort: "low" } });
+    assert.equal(out.label, "GPT-6.3 Astra · low");
+    assert.deepEqual(out.on, { answer: "model=gpt-6-3-astra effort=low", session: true, thread: [`PICK updated ${run}`, `HISTORY ${run}`, `PICK on ${run}`], said: [] });
+  } finally {
+    await useMock();
+  }
+});
+
+// The real Codex (0.180.0) goes on for 2 s after its adapter, codex-acp, which
+// the sidebar stopped, and has the chats' sessions until then: another
+// process that asks for one is refused (mock_agent.py's --holds). AgentService
+// asks again (restoreSession).
+const HOLDS = ["--holds", "2"];
+/** Chrome JS: what a chat has, against what it had before its process stopped. */
+const BACK = `
+  const back = (conv, { conn, sessionId }) => ({
+    session: conv.sessionId === sessionId,
+    process: !!conv.conn && conv.conn !== conn,
+    said: conv.messages.filter(m => m.role === "note" || m.role === "error").map(m => m.text),
+  });
+  const answer = conv => conv.messages.findLast(m => m.role === "assistant")?.text ?? null;
+`;
+/** How often a mock was asked for a session it had before, by session/resume. */
+const resumesOf = (log, session) => received(log).filter(m => m.method === "session/resume" && m.params.sessionId === session).length;
+
+for (const kind of ["tab's chat", "task"]) {
+  test(`a new model picked as soon as the picker shows it, in a ${kind}: the pick closes the picker and reopens the chat's session, which the Codex under the process that just stopped still has; the chat comes back with its history, on that model, and says nothing`, async () => {
+    await useMock();
+    const name = kind === "task" ? "heldtask" : "heldchat";
+    const c = switchConfig(name, { gpt: HOLDS });
+    const updated = switchConfig(name, { gpt: HOLDS, gptModels: NEWER_GPT, file: `${name}-updated` });
+    try {
+      const out = await chrome(
+        `${READS}
+        ${BACK}
+        let task = null;
+        try {
+          await useConfig(arg.before);
+          let conv = null;
+          if (arg.task) {
+            conv = task = await g.newTask();
+            AS.setHarness(conv, arg.gpt, { pick: false });
+            await S.until(() => doc.documentElement.dataset.mode === "work");
+            await ask(conv, "PICK soon " + arg.run);
+          } else {
+            conv = await chat(arg.gpt, arg.url + "?soon", "PICK soon " + arg.run);
+          }
+          const before = { conn: conv.conn, sessionId: conv.sessionId };
+          await AS.loadConfig(Services.prefs.setStringPref(arg.pref, arg.after));
+          later(arg.gpt);
+          await look(arg.gpt);
+          await S.until(() => rows()[0]?.name === "GPT-6.3 Astra", 15000);
+          const res = { harness: conv.harness, stopped: before.conn.stopping };
+          await S.sleep(300);
+          doc.querySelector("#pick-list .pick-row").click();
+          // No question: the composer has the focus, which opens the session.
+          res.focus = doc.activeElement?.id;
+          await S.until(() => conv.sessionId && !conv.opening, 9000, { soft: true });
+          Object.assign(res, back(conv, before), { now: now(conv), label: label(), replay: conv.replay });
+          await ask(conv, "HISTORY " + arg.run);
+          res.answer = answer(conv);
+          return res;
+        } finally {
+          if (task) {
+            AS.removeTask(task);
+            g.setMode("chat");
+          }
+          clear();
+          done();
+        }
+      `,
+        { before: c.path, after: updated.path, pref: PREF, task: kind === "task", gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html`, run }
+      );
+      assert.deepEqual(out, {
+        harness: c.gpt,
+        stopped: true,
+        focus: "input",
+        session: true,
+        process: true,
+        said: [],
+        now: { model: "gpt-6-3-astra", effort: "low" },
+        label: "GPT-6.3 Astra · low",
+        replay: false,
+        answer: `History: PICK soon ${run} | resources=0`,
+      });
+    } finally {
+      await useMock();
+    }
+  });
+}
+
+test("a question right after the sidebar stopped its agent's process waits for the chat's session, which the Codex under that process still has, and goes on in it: after an update's stop and the idle stop, and where the question itself finds the shared process from before the update and stops it", async () => {
+  await useMock();
+  const c = switchConfig("heldask", { gpt: HOLDS });
+  const updated = switchConfig("heldask", { gpt: HOLDS, gptModels: NEWER_GPT, file: "heldask-updated" });
+  const newest = switchConfig("heldask", { gpt: HOLDS, gptModels: [["gpt-6-4-nova", "GPT-6.4 Nova"], ...NEWER_GPT], file: "heldask-newest" });
+  try {
+    const out = await chrome(
+      `${READS}
+      ${BACK}
+      const { sweep } = AS;
+      AS.sweep = () => {}; // the timer's: this test sweeps itself
+      const had = conv => ({ conn: conv.conn, sessionId: conv.sessionId });
+      const asks = async (conv, before) => {
+        const began = Date.now();
+        await ask(conv, "HISTORY");
+        const waited = Date.now() - began;
+        return { ...back(conv, before), waited: waited > 1200 && waited < 4500 ? "for it" : waited, answer: answer(conv) };
+      };
+      // A read by the config at path, as the picker's.
+      const reads = async path => {
+        await AS.loadConfig(Services.prefs.setStringPref(arg.pref, path));
+        later(arg.gpt);
+        AS.learnOptions(arg.gpt);
+        await read(arg.gpt).done;
+      };
+      const res = {};
+      try {
+        await useConfig(arg.before);
+        const one = await chat(arg.gpt, arg.url + "?heldone", "PICK one");
+        let before = had(one);
+        await reads(arg.updated);
+        res.update = { stopped: before.conn.stopping, ...(await asks(one, before)) };
+
+        before = had(one);
+        sweep.call(AS, Date.now() + 11 * 60000);
+        res.idle = { stopped: before.conn.stopping, ...(await asks(one, before)) };
+
+        // One chat's session is closed, as the open-sessions limit closes it,
+        // and another's turn keeps the process past the read's end.
+        before = had(one);
+        AS.park(one);
+        const two = await chat(arg.gpt, arg.url + "?heldtwo", "PICK two");
+        res.shared = two.conn === before.conn;
+        AS.send(two, { question: "HOLDTURN" }).catch(() => {});
+        await S.until(() => two.busy && two.messages.at(-1)?.role === "assistant", 10000);
+        await reads(arg.newest);
+        res.kept = !before.conn.stopping;
+        AS.cancel(two);
+        await S.until(() => !two.busy, 10000);
+        const twoBefore = had(two);
+        res.question = await asks(one, before);
+        res.stopped = before.conn.stopping;
+        await ask(two, "HISTORY");
+        res.other = { ...back(two, twoBefore), answer: answer(two) };
+        return res;
+      } catch (e) {
+        throw new Error(e.message + " after " + JSON.stringify(res));
+      } finally {
+        AS.sweep = sweep;
+        clear();
+        done();
+      }
+    `,
+      { before: c.path, updated: updated.path, newest: newest.path, pref: PREF, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html` }
+    );
+    const came = answer => ({ session: true, process: true, said: [], waited: "for it", answer });
+    assert.deepEqual(out.update, { stopped: true, ...came("History: PICK one | resources=0") });
+    assert.deepEqual(out.idle, { stopped: true, ...came("History: PICK one / HISTORY | resources=0") });
+    assert.deepEqual([out.shared, out.kept, out.stopped], [true, true, true], "the premise: the question itself stopped the process");
+    assert.deepEqual(out.question, came("History: PICK one / HISTORY / HISTORY | resources=0"));
+    assert.equal(out.other.session, true, "the chat whose session was open there comes back too");
+    assert.match(out.other.answer, /^History: PICK two \/ HOLDTURN \|/);
+  } finally {
+    await useMock();
+  }
+});
+
+test("the wait for a chat's session has its ends: a chat whose agent never lets go of it starts over 5 s after the stop, and says so, and at once when it's asked for later than that; New chat ends the wait; and when the sidebar stops the new process meanwhile, as Zen's quit does, the chat keeps its session for the next question", async () => {
+  await useMock();
+  // Past the 5 s, and it ends by itself soon after the test.
+  const c = switchConfig("heldlong", { gpt: ["--holds", "8"] });
+  const short = switchConfig("heldshort", { gpt: HOLDS });
+  try {
+    const out = await chrome(
+      `${READS}
+      ${BACK}
+      const res = {};
+      const made = [];
+      const task = async harness => {
+        const conv = AS.createTask({ harness });
+        made.push(conv);
+        await AS.send(conv, { question: "PICK first" });
+        return conv;
+      };
+      const stops = conv => {
+        const before = { conn: conv.conn, sessionId: conv.sessionId, at: Date.now() };
+        AS.stop(conv.conn);
+        return before;
+      };
+      try {
+        await useConfig(arg.long);
+        const never = await task(arg.gpt);
+        let before = stops(never);
+        await AS.send(never, { question: "HISTORY" });
+        const ms = Date.now() - before.at;
+        res.never = { ...back(never, before), after: ms >= 5000 && ms < 7000 ? "5 s" : ms, answer: answer(never), was: before.sessionId };
+
+        const later = await task(arg.gpt);
+        before = stops(later);
+        AS.stoppedAt.set(arg.gpt, before.at - 5000);
+        await AS.send(later, { question: "HISTORY" });
+        res.later = { session: later.sessionId === before.sessionId, soon: Date.now() - before.at < 1500 };
+
+        const anew = await task(arg.gpt);
+        before = stops(anew);
+        AS.prewarm(anew);
+        await S.sleep(1000);
+        AS.reset(anew);
+        res.anew = { was: before.sessionId, at: Date.now() };
+        await S.sleep(1500);
+        res.anew.opening = !!anew.opening;
+
+        await useConfig(arg.short);
+        const quit = await task(arg.gptShort);
+        before = stops(quit);
+        AS.prewarm(quit);
+        await S.until(() => AS.conns.get(arg.gptShort), 5000);
+        await S.sleep(500);
+        AS.stop(AS.conns.get(arg.gptShort));
+        await S.until(() => !quit.opening, 3000);
+        res.quit = { kept: quit.parkedId === before.sessionId, said: back(quit, before).said };
+        await AS.send(quit, { question: "HISTORY" });
+        res.after = { ...back(quit, before), answer: answer(quit) };
+        return res;
+      } finally {
+        for (const conv of made) {
+          AS.removeTask(conv);
+          AS.forget(conv);
+        }
+        clear();
+        done();
+      }
+    `,
+      { long: c.path, short: short.path, gpt: c.gpt, gptShort: short.gpt, ids: [c.claude, c.gpt, short.claude, short.gpt] }
+    );
+    const { was, ...never } = out.never;
+    assert.deepEqual(never, {
+      session: false,
+      process: true,
+      said: ["The agent could not reopen this conversation, so it starts over without the earlier messages."],
+      after: "5 s",
+      answer: "History: (none) | resources=0",
+    });
+    const tries = resumesOf(c.log("gpt"), was);
+    assert.ok(tries > 5 && tries < 20, `asked for ${tries} times`);
+    assert.deepEqual(out.later, { session: false, soon: true });
+    assert.equal(out.anew.opening, false);
+    const late = received(c.log("gpt")).filter(m => m.method === "session/resume" && m.params.sessionId === out.anew.was).length;
+    assert.ok(late >= 2 && late <= 5, `asked for ${late} times, in the second before New chat`);
+    assert.deepEqual(out.quit, { kept: true, said: [] });
+    assert.deepEqual(out.after, { session: true, process: true, said: [], answer: "History: PICK first | resources=0" });
+  } finally {
+    await useMock();
+  }
+});
+
+test("a session that opened early and had no question is left when its process stops or ends by itself, since Codex can't reopen it: the first question goes to a new one at once, in a tab's chat and in a task, and the chat doesn't say that it forgot messages there never were", async () => {
+  await useMock();
+  const c = switchConfig("unasked", { gpt: HOLDS });
+  try {
+    const out = await chrome(
+      `${READS}
+      ${BACK}
+      const res = {};
+      const tasks = [];
+      try {
+        await useConfig(arg.path);
+        const first = async (conv, end = conn => AS.stop(conn)) => {
+          await AS.ensureSession(conv);
+          const before = { conn: conv.conn, sessionId: conv.sessionId };
+          await end(conv.conn);
+          const parked = conv.parkedId;
+          const began = Date.now();
+          await AS.send(conv, { question: "PICK first" });
+          return { ...back(conv, before), parked, soon: Date.now() - began < 1500, answer: word(conv), was: before.sessionId };
+        };
+        res.chat = await first(await idle(arg.gpt, arg.url + "?unasked"));
+        tasks.push(AS.createTask({ harness: arg.gpt }));
+        res.ended = await first(tasks[0], async conn => {
+          conn.kill();
+          await S.until(() => conn.exited, 5000);
+        });
+        const task = AS.createTask({ harness: arg.gpt });
+        tasks.push(task);
+        res.task = await first(task);
+        // Its session had a question now, so it comes back.
+        const before = { conn: task.conn, sessionId: task.sessionId };
+        AS.stop(task.conn);
+        await AS.send(task, { question: "HISTORY" });
+        res.then = { ...back(task, before), answer: answer(task) };
+        return res;
+      } finally {
+        for (const conv of tasks) {
+          AS.removeTask(conv);
+          AS.forget(conv);
+        }
+        clear();
+        done();
+      }
+    `,
+      { path: c.path, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html` }
+    );
+    for (const name of ["chat", "ended", "task"]) {
+      const { was, ...rest } = out[name];
+      assert.deepEqual(rest, { session: false, process: true, said: [], parked: null, soon: true, answer: "model=gpt-6-2 effort=low" }, name);
+      assert.equal(resumesOf(c.log("gpt"), was), 0, "nothing asked for the session that had no question");
+    }
+    assert.deepEqual(out.then, { session: true, process: true, said: [], answer: "History: PICK first | resources=0" });
+  } finally {
+    await useMock();
+  }
+});
+
+test("a process that lacks a new model stops once for it, not again: one that started since and lacks it too, as with another account, goes on with the list it has, whatever the reads after it name; only a model they name for the first time stops it", async () => {
+  await useMock();
+  const old = switchConfig("again");
+  const newer = switchConfig("again", { gptModels: NEWER_GPT, file: "again-newer" });
+  const newest = switchConfig("again", { gptModels: [["gpt-6-4-nova", "GPT-6.4 Nova"], ...NEWER_GPT], file: "again-newest" });
+  try {
+    const out = await chrome(
+      `${READS}
+      // The picker reads the models of the config at path, on this chat's own tab.
+      const looked = async (path, conv) => {
+        const { conn } = conv;
+        await useConfig(path);
+        later(arg.gpt);
+        await look(arg.gpt);
+        await read(arg.gpt).done;
+        AS.sweep();
+        const res = { rows: names(), stopped: conn.stopping };
+        shut();
+        return res;
+      };
+      try {
+        await useConfig(arg.old);
+        const conv = await chat(arg.gpt, arg.url + "?again", "PICK one " + arg.run);
+        const first = conv.conn;
+        const res = { first: await looked(arg.newer, conv) };
+        await useConfig(arg.old);
+        await ask(conv, "PICK two " + arg.run);
+        const second = conv.conn;
+        res.second = { process: second !== first, ...(await looked(arg.newer, conv)) };
+        res.third = await looked(arg.newer, conv);
+        await ask(conv, "PICK three " + arg.run);
+        res.on = { same: conv.conn === second, answer: word(conv) };
+        res.newest = await looked(arg.newest, conv);
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { old: old.path, newer: newer.path, newest: newest.path, gpt: old.gpt, ids: [old.claude, old.gpt], url: `${www()}/zen-ux/links.html`, run }
+    );
+    assert.deepEqual(out.first, { rows: NEW_ROWS, stopped: true }, "a process from before the read");
+    assert.deepEqual(out.second, { process: true, rows: OLD_ROWS, stopped: false }, "the one after it lacks the model too, and stays, with its own list");
+    assert.deepEqual(out.third, { rows: OLD_ROWS, stopped: false });
+    assert.deepEqual(out.on, { same: true, answer: "model=gpt-6-2 effort=low" });
+    assert.deepEqual(out.newest, { rows: ["GPT-6.4 Nova", ...NEW_ROWS], stopped: true }, "another new model");
+  } finally {
+    await useMock();
+  }
+});
+
+test("a process from before an update never stops while something in it runs or waits: a turn, a question or a permission for the user, a queued message or a steer between two turns, and with no turn an upload card, a task the user holds or a pick on its way to the session; then it stops, and the chat comes back in a new one with its history and the pick", async () => {
+  await useMock();
+  const c = switchConfig("waits", { gpt: ["--slow-config", "1"] });
+  const updated = switchConfig("waits", { gptModels: NEWER_GPT, file: "waits-updated" });
+  try {
+    const out = await chrome(
+      `${READS}
+      const { sweep, next } = AS;
+      AS.sweep = () => {}; // the timer's: this test sweeps itself
+      const res = { goesOn: {}, space: null };
+      let conv = null;
+      let task = null;
+      try {
+        await useConfig(arg.before);
+        conv = AS.createConversation("chat");
+        conv.harness = arg.gpt;
+        task = AS.createTask({ harness: arg.gpt });
+        AS.addTask(task, "PICK task");
+        await AS.send(conv, { question: "PICK first" });
+        await AS.send(task, { question: "PICK task" });
+        const { conn, sessionId } = conv;
+        if (task.conn !== conn) throw new Error("the chat and the task have a process each");
+        // The process goes on, or not, when the sidebar sweeps now.
+        const sweeps = name => {
+          sweep.call(AS);
+          res.goesOn[name] = conv.conn === conn && task.conn === conn && !conn.stopping;
+        };
+        const card = (chat, role) => S.until(() => chat.messages.find(m => m.role === role && m.answer === null), 10000);
+        const begins = async question => {
+          AS.send(conv, { question }).catch(() => {});
+          await S.until(() => conv.messages.at(-1)?.role === "assistant" && conv.busy, 10000);
+        };
+
+        // The read finds the process outdated in the middle of a turn.
+        await begins("HOLDTURN");
+        await useConfig(arg.after);
+        later(arg.gpt);
+        AS.learnOptions(arg.gpt);
+        await read(arg.gpt).done;
+        res.named = AS.learned.get(arg.gpt).models[0].value;
+        sweeps("turn");
+        AS.cancel(conv);
+        await S.until(() => !conv.busy, 10000);
+
+        // Between two turns: what waits is about to go (next).
+        AS.next = chat => {
+          if (!chat.busy && chat.queue.length) sweeps("queued message");
+          if (!chat.busy && chat.steers.length) sweeps("steer");
+          return next.call(AS, chat);
+        };
+        AS.send(conv, { question: "ASKCODEX" }).catch(() => {});
+        const question = await card(conv, "ask");
+        sweeps("question");
+        AS.enqueue(conv, { question: "PICK queued" });
+        AS.settleAsk(conv, question, "decline");
+        await S.until(() => !conv.busy && conv.messages.at(-1).text?.startsWith("Echo: PICK queued"), 15000);
+        await begins("SLOW");
+        await AS.steer(conv, { question: "RACE steered" });
+        await S.until(() => !conv.busy && conv.messages.at(-1).text?.startsWith("Echo: RACE steered"), 15000);
+
+        AS.send(task, { question: "ASKSTEER" }).catch(() => {});
+        const permission = await card(task, "permission");
+        sweeps("permission");
+        AS.answerPermission(task, permission, permission.options.find(o => o.kind.startsWith("reject")).id);
+        await S.until(() => !task.busy, 15000);
+
+        // With no turn running.
+        const idle = () => !conv.busy && !task.busy && !AS.inUse(conv) && !AS.inUse(task);
+        res.idle = [idle()];
+        AS.askUpload(task, { files: [], host: "upload.example", perform: async () => {}, onSettle: () => {} });
+        sweeps("upload card");
+        AS.settleUploads(task, "ended");
+        AS.pickModel(conv, "gpt-6-2-sol").catch(() => {});
+        await S.until(() => conn.asked, 1000);
+        res.idle.push(idle());
+        sweeps("pick");
+        await S.until(() => !conv.modelChange, 10000);
+        AS.send(task, { question: "SCENARIO:handoff-ends" }).catch(() => {});
+        await S.until(() => AS.isHeld(task) && !task.busy, 60000);
+        res.space = AS.zenRecord(task).id;
+        res.idle.push(idle());
+        sweeps("held task");
+        await AS.handBack(task);
+        await S.until(() => !task.busy && task.messages.at(-1).text?.includes("Thanks, I'm in."), 30000);
+
+        sweeps("nothing");
+        res.open = [conv.sessionId, task.sessionId];
+        await AS.send(conv, { question: "HISTORY" });
+        res.back = { process: conv.conn !== conn, session: conv.sessionId === sessionId, answer: conv.messages.at(-1).text, now: now(conv) };
+        res.errors = [conv, task].flatMap(chat => chat.messages.filter(m => m.role === "error").map(m => m.text));
+        return res;
+      } catch (e) {
+        throw new Error(e.message + " after " + JSON.stringify(res));
+      } finally {
+        Object.assign(AS, { sweep, next });
+        if (task) AS.removeTask(task);
+        if (conv) AS.forget(conv);
+        clear();
+        done();
+      }
+    `,
+      { before: c.path, after: updated.path, gpt: c.gpt, ids: [c.claude, c.gpt] }
+    );
+    if (out.space) {
+      await h.call("spaces.finish", { space: out.space, keep: [] }).catch(() => {});
+    }
+    assert.equal(out.named, "gpt-6-3-astra", "the premise: a read named a model the process lacks");
+    assert.deepEqual(out.idle, [true, true, true], "the premise: no turn runs with the upload card, the pick and the hold");
+    assert.deepEqual(out.goesOn, {
+      turn: true,
+      question: true,
+      "queued message": true,
+      steer: true,
+      permission: true,
+      "upload card": true,
+      pick: true,
+      "held task": true,
+      nothing: false,
+    });
+    assert.deepEqual(out.open, [null, null]);
+    assert.deepEqual(out.errors, []);
+    assert.deepEqual({ ...out.back, answer: undefined }, { process: true, session: true, answer: undefined, now: { model: "gpt-6-2-sol", effort: "low" } });
+    assert.match(out.back.answer, /^History: PICK first \/ HOLDTURN \/ ASKCODEX \/ PICK queued \/ SLOW \/ RACE steered \|/);
+  } finally {
+    await useMock();
+  }
+});
+
+test("a chat on a model that the update removed, in use in its old process as the read ends, doesn't put the old list back: what its session reports next, as after an effort change, leaves the read's list to every other chat", async () => {
+  await useMock();
+  const c = switchConfig("removed");
+  const updated = switchConfig("removed", { gptModels: NEWER_GPT, file: "removed-updated" });
+  try {
+    const out = await chrome(
+      `${READS}
+      const { sweep } = AS;
+      AS.sweep = () => {}; // the timer's would stop the old process
+      const kept = () => values(AS.options.get(arg.gpt));
+      const res = {};
+      try {
+        await useConfig(arg.before);
+        const conv = await chat(arg.gpt, arg.url + "?removed", "PICK removed");
+        await AS.pickModel(conv, "gpt-5-6");
+        AS.send(conv, { question: "HOLDTURN" }).catch(() => {});
+        await S.until(() => conv.busy && conv.messages.at(-1)?.role === "assistant", 10000);
+        await AS.loadConfig(Services.prefs.setStringPref(arg.pref, arg.after));
+        later(arg.gpt);
+        AS.learnOptions(arg.gpt);
+        await read(arg.gpt).done;
+        res.read = kept();
+        AS.cancel(conv);
+        await S.until(() => !conv.busy, 10000);
+        await AS.pickModel(conv, "gpt-5-6", "high");
+        res.session = { now: now(conv), offers: values(conv.configOptions) };
+        res.kept = kept();
+        // Another chat's picker, within the minute: no read comes.
+        await idle(arg.gpt, arg.url + "?removednew");
+        const last = read(arg.gpt);
+        res.other = { rows: await look(arg.gpt), sameRead: read(arg.gpt) === last };
+        return res;
+      } finally {
+        AS.sweep = sweep;
+        clear();
+        done();
+      }
+    `,
+      { before: c.path, after: updated.path, pref: PREF, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html` }
+    );
+    const newer = NEWER_GPT.map(m => m[0]);
+    assert.deepEqual(out.read, newer);
+    assert.deepEqual(out.session, { now: { model: "gpt-5-6", effort: "high" }, offers: GPT_MODELS.map(m => m[0]) }, "the premise: the session's report has the old list, on the model that's gone");
+    assert.deepEqual(out.kept, newer);
+    assert.deepEqual(out.other, { rows: NEW_ROWS, sameRead: true });
+  } finally {
+    await useMock();
+  }
+});
+
+test("an agent's tab that the arrow keys came to keeps the focus as the read's models come, so that the arrows and Esc go on working in the picker", async () => {
+  await useMock();
+  const c = switchConfig("tabfocus", { gpt: ["--slow-session", "1"], gptModels: NEWER_GPT });
+  try {
+    const out = await chrome(
+      `${READS}
+      const focus = () => doc.activeElement?.dataset?.harness ?? doc.activeElement?.id ?? null;
+      const press = k => doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      const res = {};
+      try {
+        await useConfig(arg.path);
+        AS.options.set(arg.gpt, arg.saved);
+        await chat(arg.claude, arg.url + "?tabfocus", "PICK tabfocus");
+        await look(arg.claude);
+        $("pick-fam").querySelector('[aria-selected="true"]').focus();
+        press("ArrowRight");
+        res.came = { focus: focus(), rows: names() };
+        await S.until(() => rows()[0]?.name === "GPT-6.3 Astra", 15000);
+        res.then = { focus: focus(), selected: $("pick-fam").querySelector('[aria-selected="true"]').dataset.harness, rows: names() };
+        press("ArrowLeft");
+        res.left = focus();
+        press("ArrowRight");
+        press("Escape");
+        res.closed = $("picker").hidden;
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { path: c.path, claude: c.claude, gpt: c.gpt, ids: [c.claude, c.gpt], saved: savedOptions(GPT_MODELS), url: `${www()}/zen-ux/links.html` }
+    );
+    assert.deepEqual(out.came, { focus: c.gpt, rows: OLD_ROWS });
+    assert.deepEqual(out.then, { focus: c.gpt, selected: c.gpt, rows: NEW_ROWS });
+    assert.equal(out.left, c.claude);
+    assert.equal(out.closed, true);
+  } finally {
+    await useMock();
+  }
+});
+
+test("a read that fails leaves the picker's list as it was and says nothing in the chat: an agent that can't start, one that ends at once, one that refuses to initialize or to open a session, and one that doesn't answer in time; its process stops, as that of a read whose session never closes, which brings its models all the same; it isn't started again at the next look, only once a minute went by", async () => {
+  await useMock();
+  const cases = {
+    missing: switchConfig("missing", { gptAgent: { command: join(dir, "no-such-agent") } }),
+    ends: switchConfig("ends", { gptModels: [] }),
+    refuses: switchConfig("refuses", { gpt: ["--refuse", "initialize"] }),
+    opensNone: switchConfig("opensnone", { gpt: ["--refuse", "session/new"] }),
+    hangs: switchConfig("hangs", { gpt: ["--slow-session", "60"] }),
+    neverCloses: switchConfig("nevercloses", { gpt: ["--mute", "session/close"], gptModels: NEWER_GPT }),
+  };
+  try {
+    const out = await chrome(
+      `${READS}
+      const { readMs } = AS;
+      AS.readMs = 1500;
+      try {
+        const res = {};
+        for (const [name, c] of Object.entries(arg.cases)) {
+          await useConfig(c.path);
+          AS.options.set(c.gpt, arg.saved);
+          const conv = await idle(c.gpt, arg.url + "?" + name);
+          const first = await look(c.gpt);
+          const failed = read(c.gpt);
+          await failed.done;
+          const after = names();
+          shut();
+          const next = await look(c.gpt);
+          const same = read(c.gpt) === failed;
+          shut();
+          later(c.gpt);
+          await look(c.gpt);
+          const again = read(c.gpt) !== failed;
+          await read(c.gpt).done;
+          shut();
+          res[name] = { first, after, next, same, again, kept: JSON.stringify(AS.options.get(c.gpt)) === JSON.stringify(arg.saved), said: conv.messages.length };
+        }
+        return res;
+      } finally {
+        AS.readMs = readMs;
+        clear();
+        done();
+      }
+    `,
+      { cases: Object.fromEntries(Object.entries(cases).map(([name, { path, gpt }]) => [name, { path, gpt }])), ids: Object.values(cases).map(c => c.gpt), saved: savedOptions(GPT_MODELS), url: `${www()}/zen-ux/links.html`, run }
+    );
+    const kept = { first: OLD_ROWS, after: OLD_ROWS, next: OLD_ROWS, same: true, again: true, kept: true, said: 0 };
+    const brought = { ...kept, after: NEW_ROWS, next: NEW_ROWS, kept: false };
+    assert.deepEqual(out, { missing: kept, ends: kept, refuses: kept, opensNone: kept, hangs: kept, neverCloses: brought });
+    for (const name of ["ends", "refuses", "opensNone", "hangs", "neverCloses"]) {
+      assert.deepEqual(processesOf(cases[name].log("gpt")), ["gone", "gone"], `${name}: one process each time`);
+    }
+    assert.deepEqual(callsOf(cases.opensNone.log("gpt")), ["initialize", "session/new", "initialize", "session/new"]);
+    assert.deepEqual(callsOf(cases.neverCloses.log("gpt")), [...ONE_READ, ...ONE_READ]);
+  } finally {
+    await useMock();
+  }
+});
+
+test("the picker reads one agent's models at a time, and each agent's at most once a minute, however often it opens and changes tabs; with no agents, as in a dev profile, and for a name that isn't one, it starts nothing", async () => {
+  await useMock();
+  const c = switchConfig("pace", { claude: ["--slow-session", "1"], gpt: ["--slow-session", "1"] });
+  try {
+    const out = await chrome(
+      `${READS}
+      try {
+        await useConfig(arg.path);
+        await idle(arg.claude, arg.url + "?pace");
+        await look(arg.claude);
+        await look(arg.gpt);
+        const [claude, gpt] = [read(arg.claude), read(arg.gpt)];
+        const { startAgent } = AS;
+        const res = {};
+        AS.startAgent = function (harness, ...rest) {
+          if (harness === arg.gpt) res.order = claude.over;
+          return startAgent.call(this, harness, ...rest);
+        };
+        for (let i = 0; i < 3; i++) {
+          shut();
+          await look(arg.claude);
+          await look(arg.gpt);
+          await S.sleep(200);
+        }
+        await gpt.done;
+        AS.startAgent = startAgent;
+        res.same = read(arg.claude) === claude && read(arg.gpt) === gpt;
+        // A minute later for one of them alone.
+        later(arg.claude);
+        await look(arg.claude);
+        await look(arg.gpt);
+        res.next = [read(arg.claude) !== claude, read(arg.gpt) !== gpt];
+        await read(arg.claude).done;
+        shut();
+        // The names of the built-in agents, whose CLIs may be on this machine.
+        const all = [...AS.learning.keys()];
+        const builtin = ["claude", "codex", "gemini"];
+        for (const id of builtin) AS.learnOptions(id);
+        Services.prefs.setStringPref(arg.pref, "none");
+        await AS.loadConfig();
+        for (const id of [...builtin, arg.gpt]) AS.learnOptions(id, Date.now() + 61000);
+        res.none = AS.learning.size === all.length && read(arg.gpt) === gpt;
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { path: c.path, claude: c.claude, gpt: c.gpt, ids: [c.claude, c.gpt], pref: PREF, url: `${www()}/zen-ux/links.html`, run }
+    );
+    assert.deepEqual(out, { order: true, same: true, next: [true, false], none: true });
+    assert.deepEqual(callsOf(c.log("claude")), [...ONE_READ, ...ONE_READ]);
+    assert.deepEqual(callsOf(c.log("gpt")), ONE_READ);
+    assert.deepEqual([processesOf(c.log("claude")), processesOf(c.log("gpt"))], [["gone", "gone"], ["gone"]]);
+  } finally {
+    await useMock();
+  }
+});
+
+test("a model the user picked that the agent no longer offers: the label and new chats go by the agent's own default, and the pick stays saved and counts again once the agent offers that model again", async () => {
+  await useMock();
+  const c = switchConfig("dropped", { gptModels: NEWER_GPT.filter(([value]) => value !== "gpt-6-2-sol") });
+  const back = switchConfig("dropped", { gptModels: NEWER_GPT, file: "dropped-back" });
+  try {
+    const out = await chrome(
+      `${READS}
+      const chatOn = async name => {
+        const conv = await idle(arg.gpt, arg.url + "?" + name);
+        const before = label();
+        await look(arg.gpt);
+        await read(arg.gpt).done;
+        const res = { before, after: label(), pick: Services.prefs.getStringPref(pref(arg.gpt, "model"), "") };
+        shut();
+        await ask(conv, "PICK " + name + " " + arg.run);
+        return { ...res, answer: word(conv) };
+      };
+      try {
+        await useConfig(arg.path);
+        AS.options.set(arg.gpt, arg.saved);
+        Services.prefs.setStringPref(pref(arg.gpt, "model"), "gpt-6-2-sol");
+        const res = { gone: await chatOn("dropped") };
+        await useConfig(arg.back);
+        later(arg.gpt);
+        res.back = await chatOn("back");
+        return res;
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { path: c.path, back: back.path, gpt: c.gpt, ids: [c.gpt], saved: savedOptions(GPT_MODELS, "gpt-6-2-sol"), url: `${www()}/zen-ux/links.html`, run }
+    );
+    assert.deepEqual(out.gone, { before: "GPT-6.2 Sol · low", after: "GPT-6.3 Astra · low", pick: "gpt-6-2-sol", answer: "model=gpt-6-3-astra effort=low" });
+    assert.deepEqual(out.back, { before: "GPT-6.3 Astra · low", after: "GPT-6.2 Sol · low", pick: "gpt-6-2-sol", answer: "model=gpt-6-2-sol effort=low" });
   } finally {
     await useMock();
   }

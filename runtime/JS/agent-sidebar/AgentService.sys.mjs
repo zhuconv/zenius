@@ -25,10 +25,12 @@
  * uc.agent-sidebar.open-sessions sessions per agent stay open (a Claude Code
  * session is a claude process of 200-300 MB, a Gemini one an agy process of
  * about 300 MB); older ones are closed and resumed from the agent's own
- * transcript when their tab asks again.
+ * transcript when their tab asks again. A read of an agent's models for the
+ * picker (learnOptions) has a process of its own for a second or so.
  */
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
+import { AsyncShutdown } from "resource://gre/modules/AsyncShutdown.sys.mjs";
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
@@ -38,6 +40,7 @@ import {
   availability,
   claudeEnvironment,
   codexEnvironment,
+  dropGeminiModels,
   geminiArguments,
   geminiChatPath,
   geminiChatsPath,
@@ -104,6 +107,18 @@ const OPTIONS_CACHE = "agent-sidebar-options.json";
 // session opened: adopt), so lists in that form are left out, and each
 // agent's next session reports its own.
 const OPTIONS_FORMAT = 2;
+// How often the picker has an agent's models read again (learnOptions), at
+// most, for each agent. A model that an update of its CLI brought is there
+// the next time the user looks, and going back and forth between the tabs
+// starts nothing more.
+const MODELS_EVERY_MS = 60000;
+// An adapter the sidebar stops is gone at once, but the CLI under it ends by
+// itself, and Codex holds its sessions until then: on Linux codex 0.180.0 ran
+// on for 2.0 to 2.1 s after codex-acp, and another process's session/resume
+// was refused meanwhile ("in use by another Codex client"). So for this long
+// after a stop a refused session is tried again, this often (restoreSession).
+const HELD_MS = 5000;
+const HELD_EVERY_MS = 300;
 
 /** Session settings the panel header offers: the model and the effort. */
 export const MODEL_OPTION = "model";
@@ -420,6 +435,25 @@ export function concreteModel(option, value) {
   return namedDefault(option) ?? newestModels(choices)[0]?.value ?? value;
 }
 
+/** The models an agent's options offer, by their values. */
+function modelsOf(options) {
+  return optionValues(options?.find(o => o.id === MODEL_OPTION));
+}
+
+/**
+ * An agent's options, as a session of it had them, with the models a read of
+ * them named instead (AgentService.learnOptions). Null when the read didn't
+ * name the model they're set to: the efforts they hold are that model's.
+ *
+ * @param {object[]} options
+ * @param {object[]} models  a model option's options
+ */
+function withModels(options, models) {
+  const own = options.find(o => o.id === MODEL_OPTION);
+  const named = !!own && optionValues({ options: models }).includes(own.currentValue);
+  return named ? options.map(o => (o === own ? { ...o, options: models } : o)) : null;
+}
+
 /** One JSON-RPC connection to an ACP agent over the agent's stdin/stdout. */
 class AcpConnection {
   #proc = null;
@@ -429,6 +463,9 @@ class AcpConnection {
   #stderr = [];
 
   exited = false;
+  ended = Promise.resolve(); // settles once its process is gone
+  startedAt = Date.now();
+  models = null; // the models its last session offered (AgentService.outdated)
   stopping = false; // stopped on purpose, after it sat unused
   // Why zenius stopped it, for the user: what it still had to answer ends
   // with this (AgentService.stopGemini).
@@ -497,7 +534,11 @@ class AcpConnection {
     });
     this.#readStdout();
     this.#readStderr();
-    this.#proc.wait().then(({ exitCode }) => this.#exited(exitCode));
+    this.ended = this.#proc.wait().then(({ exitCode }) => this.#exited(exitCode));
+    if (this.stopping) {
+      // Stopped while its process started: there was none to stop then.
+      this.kill();
+    }
     this.initResult = await this.request(
       "initialize",
       {
@@ -536,6 +577,11 @@ class AcpConnection {
       this.#pending.set(id, { resolve, reject, timer });
       this.#write({ jsonrpc: "2.0", id, method, params });
     });
+  }
+
+  /** Whether it still owes an answer to a request of the sidebar's. */
+  get asked() {
+    return this.#pending.size > 0;
   }
 
   notify(method, params) {
@@ -748,7 +794,8 @@ class Conversation {
   onStop = null; // ends the wait for the page's text when the user stops
   sessionId = null;
   conn = null;
-  parkedId = null; // a session closed to save memory, to resume on the next question
+  parkedId = null; // a session closed to save memory, to resume on the next question (reopenedBy)
+  unasked = false; // its session is a new one that had no question yet
   // How many times the chat started over (reset: New chat, another agent).
   // A session that finishes opening after that belongs to the chat as it
   // was, on the agent it had then, so adopt closes it: taken, it would put
@@ -1055,8 +1102,8 @@ function orList(names) {
  * geminiChatPath): its uid, the same across restarts, so that its session
  * resumes in the folder it started in; else, for a chat that's never saved
  * (a private window's) or a uid that isn't one of the sidebar's, its id in
- * this run. The read of the models for the picker (learnOptions), which has
- * no chat, has a folder of its own.
+ * this run. A read of the models for the picker (readModels), which has no
+ * chat, has a folder of its own, gone with the read.
  */
 function chatFolder(conv) {
   if (!conv) {
@@ -1561,6 +1608,17 @@ function quoteLines(text) {
 // Characters that change how a line reads without showing: bidi controls,
 // zero-width and other format characters, controls.
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+
+/**
+ * What a chat reopens its closed session by: the session's id, or null for one
+ * that had no question yet. Codex and Claude Code have no conversation saved
+ * for such a session, so they can't reopen it, and a chat would say that it
+ * forgot messages the session never had. agy saves a session as it opens and
+ * can't delete one, so its id stays, and the next question goes on in it.
+ */
+function reopenedBy(conv) {
+  return conv.unasked && !conv.conn?.gemini ? null : conv.sessionId;
+}
 
 /** A chat's own process (AgentService.slotFor), while it runs: nothing else
  * uses it. By the chat's id in this run, since a New chat gives a kept one
@@ -3973,9 +4031,18 @@ export const AgentService = {
   refreshing: null, // refreshAgents' read, while it's under way
   conns: new Map(), // harness -> AcpConnection
   connecting: new Map(), // harness -> Promise<AcpConnection>
-  options: new Map(), // harness -> the latest session's configOptions
+  stoppedAt: new Map(), // harness -> when stop() last stopped a process of it (restoreSession)
+  options: new Map(), // harness -> its configOptions, from its latest session or read (learnOptions)
   optionsReady: null, // reading OPTIONS_CACHE at startup
-  learning: new Map(), // harness -> the session that reads its models for the picker (learnOptions)
+  // The picker's reads of the agents' models (learnOptions): each agent's
+  // last one, {at, over, stop, done}; the last that brought a list, {at,
+  // models, since}, `since` being when each of its models was first named, by
+  // it or by a read from which on all named it; and the end of all so far, as
+  // they go one after another.
+  learning: new Map(),
+  learned: new Map(),
+  reading: Promise.resolve(),
+  readMs: 20000, // how long one may take; the tests shorten it
   savedOptions: "",
   saveTimer: null,
   sweeper: null, // stops idle agents; runs only while an agent runs
@@ -4055,6 +4122,9 @@ export const AgentService = {
     this.chatFolders = IOUtils.remove(geminiChatsPath(), { recursive: true, ignoreAbsent: true }).catch(e =>
       debug("could not clear Gemini's chat folders:", e.message)
     );
+    // A read of Gemini's models that a crash cut short left its home there,
+    // with a copy of the user's sign-in (readModels).
+    dropGeminiModels().catch(e => debug("could not clear a read of Gemini's models:", e.message));
     // And so do the bytes Work tasks' attachments kept for uploads
     // (attached.sys.mjs): a task's end, or Zen's quit, takes them.
     sweepKept().catch(e => debug("could not clear kept attachments:", e.message));
@@ -4093,35 +4163,145 @@ export const AgentService = {
   },
 
   /**
-   * An agent's models for the picker when no session of it has reported them
-   * in this profile, where its family's tab would offer only the agent's
-   * name: a session opens only to read them, and closes. The panels redraw
-   * when they come. Once per agent while Zen runs, so a tab opened again
-   * doesn't start an agent that failed again; a chat on it still says why.
+   * The picker shows an agent's tab: read the models its CLI offers now,
+   * which may be others than the ones it said before, as after an update of
+   * it. Those stay until the new ones are there, and after a read that fails.
+   * At most once in MODELS_EVERY_MS for each agent, a read that failed
+   * included, and none while a process that a chat started within that time
+   * says them; one read at a time, since each starts the agent's CLI (up to
+   * 460 MB while it runs, docs/agent-sidebar.md).
+   *
+   * @param {string} harness
+   * @param {number} [now]
    */
-  learnOptions(harness) {
-    if (this.options.has(harness) || this.learning.has(harness) || !this.config?.agents?.[harness] || harness === SELF_CHECK_HARNESS) {
+  learnOptions(harness, now = Date.now()) {
+    if (!this.config?.agents?.[harness] || harness === SELF_CHECK_HARNESS) {
       return;
     }
-    const learn = (async () => {
-      const conn = await this.connection(harness, "chat");
-      const result = await conn.request("session/new", await this.sessionParams(conn, null), 60000);
-      if (result?.sessionId && !conn.exited) {
-        conn.request("session/close", { sessionId: result.sessionId }, 10000).catch(() => {});
+    const recent = at => now >= at && now - at < MODELS_EVERY_MS;
+    const last = this.learning.get(harness);
+    if (last && (!last.over || recent(last.at))) {
+      return;
+    }
+    const starting = [...this.connecting.keys()].some(slot => slot === harness || slot.startsWith(`${harness}#`));
+    if (starting || [...this.conns.values()].some(conn => conn.harness === harness && recent(conn.startedAt))) {
+      return;
+    }
+    const read = { at: now, over: false, stop: new AbortController(), done: null };
+    read.done = this.reading
+      .then(() => this.readModels(harness, read))
+      .catch(e => debug(`could not read ${harness}'s models:`, e.message))
+      .then(() => {
+        read.over = true;
+      });
+    this.reading = read.done;
+    this.learning.set(harness, read);
+  },
+
+  /**
+   * One read of an agent's models (learnOptions). A process of its own, which
+   * no chat uses, opens a session with Chat's limits, whose answer names the
+   * models, and closes it, with no prompt; then the process stops. So it does
+   * after readMs, and as Zen quits (shutdown), which waits for it here: with
+   * the process goes what a read of Gemini's leaves (dropGeminiRead).
+   */
+  async readModels(harness, read) {
+    const { signal } = read.stop;
+    signal.throwIfAborted();
+    read.at = Date.now();
+    let conn = null;
+    let gemini = false;
+    const stop = () => {
+      if (conn) {
+        conn.stopping = true;
+        conn.kill();
       }
-      if (conn.gemini) {
-        this.stop(conn); // no chat's (slotFor)
+    };
+    signal.addEventListener("abort", stop);
+    const late = setTimeout(() => read.stop.abort(), this.readMs);
+    const quit = () => read.done;
+    AsyncShutdown.appShutdownConfirmed.addBlocker("zenius: the end of a read of an agent's models", quit);
+    try {
+      await this.optionsReady;
+      const agent = await this.agentToStart(harness);
+      gemini = adapterOf(agent) === "gemini";
+      await this.startAgent(harness, agent, {
+        read: true,
+        made: made => {
+          signal.throwIfAborted();
+          conn = made;
+          conn.onRequest = message => conn.respondError(message.id, -32601, `${message.method} is not supported by this client`);
+        },
+      });
+      const result = await conn.request("session/new", await this.sessionParams(conn, null));
+      this.takeModels(harness, result?.configOptions ?? [], read.at);
+      if (result?.sessionId) {
+        await conn.request("session/close", { sessionId: result.sessionId }).catch(() => {});
       }
-      if (!result?.configOptions?.length || this.options.has(harness)) {
-        return;
+    } finally {
+      clearTimeout(late);
+      signal.removeEventListener("abort", stop);
+      stop();
+      // Not for long: a kill ends it within 300 ms, unless the system is stuck.
+      await Promise.race([conn?.ended, new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (gemini) {
+        await this.dropGeminiRead();
       }
-      this.keepOptions(harness, result.configOptions);
+      AsyncShutdown.appShutdownConfirmed.removeBlocker(quit);
+    }
+  },
+
+  /**
+   * The models a read brought, which every chat with no session open shows:
+   * one that has a session shows that session's own, the ones it can take, so
+   * a process that lacks one of these stops (outdated). The user's pick is a
+   * pref, which no read changes: a chat runs on it while its agent offers it
+   * (settingsOf in panel.js, applyPreferredOptions), and otherwise on the
+   * agent's own default. A read that names no model changes nothing.
+   *
+   * @param {string} harness
+   * @param {object[]} options  what the read's session answered
+   * @param {number} at  when the read began
+   */
+  takeModels(harness, options, at) {
+    const model = options.find(o => o.id === MODEL_OPTION);
+    if (!optionValues(model).length) {
+      debug(`${harness} named no models`);
+      return;
+    }
+    const named = this.learned.get(harness)?.since;
+    const since = new Map(optionValues(model).map(value => [value, named?.get(value) ?? at]));
+    this.learned.set(harness, { at, models: model.options, since });
+    const before = this.options.get(harness) ?? [];
+    // The efforts a session reports are its model's: the read's are the
+    // default model's. So a pick keeps the ones its own last session had.
+    const pick = this.preferredValue(harness, MODEL_OPTION);
+    const picked = !!pick && pick !== model.currentValue && before.find(o => o.id === MODEL_OPTION)?.currentValue === pick && optionValues(model).includes(pick);
+    const now = picked ? withModels(before, model.options) : options;
+    const same = JSON.stringify(now) === JSON.stringify(before);
+    if (!same) {
+      this.keepOptions(harness, now);
+    }
+    for (const conn of [...this.conns.values()]) {
+      if (conn.harness === harness && this.outdated(conn)) {
+        this.stop(conn);
+      }
+    }
+    if (!same) {
       for (const conv of this.conversations.values()) {
         conv.emit({ type: "options" });
       }
-    })();
-    learn.catch(e => debug(`could not read ${harness}'s models:`, e.message));
-    this.learning.set(harness, learn);
+    }
+  },
+
+  /** What a read of Gemini's models leaves: its home (geminiHome), and its session's folder (chatFolder). */
+  async dropGeminiRead() {
+    const folder = geminiChatPath(chatFolder(null));
+    this.chatFolders = this.chatFolders
+      .then(() => IOUtils.remove(folder, { recursive: true, ignoreAbsent: true }))
+      .catch(e => debug("could not remove the folder of a read:", e.message));
+    await this.chatFolders;
+    await dropGeminiModels().catch(e => debug("could not remove the home of a read:", e.message));
   },
 
   saveOptions() {
@@ -6732,14 +6912,59 @@ export const AgentService = {
   /**
    * Whether a chat's own process (slotFor) is from before the chat's live
    * task (a Work chat's), so that a new session there would get a zenius
-   * server without it. The session open there keeps its server; `fresh` is
-   * for a session that starts beside it (rewind's fork).
+   * server without it. The session open there keeps its server, and so does
+   * one still opening there, which may wait to be reopened (restoreSession);
+   * `fresh` is for a session that starts beside it (rewind's fork).
    */
   staleFor(conn, conv, fresh = false) {
-    if (!conn.ownedBy || (!fresh && conv?.conn === conn && conv.sessionId)) {
+    const there = conv?.conn === conn ? conv.sessionId : conv?.opening && conv.openingFor === conv.resets;
+    if (!conn.ownedBy || (!fresh && there)) {
       return false;
     }
     return conn.taskSpace !== this.zeniusTask(conv).taskSpace;
+  },
+
+  /**
+   * Whether an agent's process is from before an update of its CLI, and is to
+   * stop for a new one: it lacks a model that a read of them (learnOptions)
+   * named for the first time after it started. Codex's names the ones its CLI
+   * had then for as long as it runs, so a chat there could see and take no
+   * newer one. It stops as the idle stop stops one, and its chats resume at
+   * their next question: once the read is over (takeModels), else when a chat
+   * opens a session or at a sweep. Never while something in it runs or waits
+   * (atRest, asked), or when the agent can't resume its chats.
+   *
+   * Once for each model: a process that started after a read named it, and
+   * lacks it all the same (another account's, say), goes on with the list it
+   * has.
+   *
+   * @param {AcpConnection} conn
+   */
+  outdated(conn) {
+    const read = this.learned.get(conn.harness);
+    const newer = [...(read?.since ?? [])].filter(([, at]) => conn.startedAt < at).map(([model]) => model);
+    if (!newer.length || conn.stopping || conn.asked || !conn.restoreMethods.length) {
+      return false;
+    }
+    const chats = [...this.conversations.values()];
+    if (chats.some(c => (c.conn === conn && !this.atRest(c)) || (c.harness === conn.harness && c.opening))) {
+      return false;
+    }
+    // Claude Code's sessions have a CLI process each, so their lists may differ.
+    const lists = [conn.models, ...chats.map(c => (c.conn === conn && c.configOptions ? modelsOf(c.configOptions) : null))];
+    return lists.some(list => list && newer.some(model => !list.includes(model)));
+  },
+
+  /**
+   * Whether nothing in a chat runs or waits: its session isn't in use
+   * (inUse), no message or steer of the user's is still to go, no card waits
+   * for their answer, and they don't hold its task (isHeld).
+   *
+   * @param {Conversation} conv
+   */
+  atRest(conv) {
+    const waits = m => ["ask", "permission", "upload"].includes(m.role) && m.answer === null;
+    return !this.inUse(conv) && !conv.queue.length && !conv.steers.length && !conv.messages.some(waits) && !this.isHeld(conv);
   },
 
   /** The running connection for a harness and a kind of session, started on first use. */
@@ -6755,61 +6980,31 @@ export const AgentService = {
       // (Codex's pref in about:config): from then on it gets no session and
       // no question, and stops once it's idle.
       this.mustRun(harness);
-      if (!this.staleFor(running, conv, fresh)) {
+      if (!this.staleFor(running, conv, fresh) && (!conv || conv.sessionId || !this.outdated(running))) {
         return running;
       }
-      // The chat's alone: its open session, if any, parks to go on in the new one.
+      // Its open sessions, if any, park to go on in the new one.
       this.stop(running);
     }
     if (!this.connecting.has(slot)) {
       const starting = (async () => {
-        const config = await this.loadConfig();
-        const agent = config?.agents?.[harness];
-        if (!agent) {
-          // With the built-in agents, as a chat that keeps its session on a
-          // CLI removed since: it isn't installed (harnessAvailable).
-          throw new Error(this.builtin ? `${AGENT_NAMES[harness] ?? harness} isn't installed.` : `config.json has no agent called "${harness}".`);
-        }
-        this.mustRun(harness);
-        let env = await leanCodexEnv(agent);
+        const agent = await this.agentToStart(harness);
         // A chat's own process: in Work, its zenius server takes the chat's task.
         const task = slot !== this.slotFor(harness, kind) ? this.zeniusTask(conv) : null;
-        const adapter = adapterOf(agent);
-        if (adapter === "codex") {
-          env = await codexEnvironment(env, kind, await codexUserServers(env), task ?? {});
-        } else if (adapter === "claude") {
-          env = claudeEnvironment(env);
-        }
-        // Gemini's arguments are zenius's, with its own Gemini home.
-        const args = adapter === "gemini" ? geminiArguments(await geminiHome(this.base)) : agent.args;
-        const conn = new AcpConnection(
-          harness,
-          { ...agent, args, env: agentEnvironment({ env }), workdir: await processFolder(agent) },
-          slot
-        );
-        conn.gemini = adapter === "gemini";
-        if (task) {
-          conn.ownedBy = conv.id;
-          conn.taskSpace = task.taskSpace;
-        }
-        conn.onNotification = message => this.onNotification(message, conn);
-        conn.onRequest = message => this.onRequest(conn, message);
-        conn.onExit = code => this.onExit(conn, code);
-        try {
-          await conn.start();
-        } catch (e) {
-          conn.kill();
-          const tail = conn.stderrTail(3);
-          throw new Error(`Could not start ${agent.name || harness}: ${e.message}${tail ? `\n${tail}` : ""}`);
-        }
-        // Only the Gemini server zenius checked: another may ask before
-        // other tools, or not at all.
-        const unsupported = conn.gemini ? geminiUnsupported(conn.initResult?.agentInfo) : null;
-        if (unsupported) {
-          conn.stopping = true;
-          conn.kill();
-          throw new Error(unsupported);
-        }
+        const conn = await this.startAgent(harness, agent, {
+          kind,
+          slot,
+          task,
+          made: conn => {
+            if (task) {
+              conn.ownedBy = conv.id;
+              conn.taskSpace = task.taskSpace;
+            }
+            conn.onNotification = message => this.onNotification(message, conn);
+            conn.onRequest = message => this.onRequest(conn, message);
+            conn.onExit = code => this.onExit(conn, code);
+          },
+        });
         this.conns.set(slot, conn);
         this.startSweeper();
         debug("agent started", slot, conn.initResult?.agentInfo);
@@ -6818,6 +7013,68 @@ export const AgentService = {
       this.connecting.set(slot, starting);
     }
     return this.connecting.get(slot);
+  },
+
+  /** config.json's entry for an agent that is to start, read afresh, or a built-in one's; an error says why it can't. */
+  async agentToStart(harness) {
+    const config = await this.loadConfig();
+    const agent = config?.agents?.[harness];
+    if (!agent) {
+      // With the built-in agents, as a chat that keeps its session on a
+      // CLI removed since: it isn't installed (harnessAvailable).
+      throw new Error(this.builtin ? `${AGENT_NAMES[harness] ?? harness} isn't installed.` : `config.json has no agent called "${harness}".`);
+    }
+    this.mustRun(harness);
+    return agent;
+  },
+
+  /**
+   * Start an agent's process, held to its kind's limits, up to its answer to
+   * initialize: a slot's (connection), or a read's of its models (readModels).
+   *
+   * @param {string} harness
+   * @param {object} agent  its entry (agentToStart)
+   * @param {object} opts
+   * @param {"chat"|"work"} [opts.kind]
+   * @param {string} [opts.slot]  its key in conns
+   * @param {object|null} [opts.task]  the zenius task of the Work chat it's for (zeniusTask)
+   * @param {boolean} [opts.read]  a read's
+   * @param {(conn: AcpConnection) => void} opts.made  sets who hears it, before its process starts
+   * @returns {Promise<AcpConnection>}
+   */
+  async startAgent(harness, agent, { kind = "chat", slot = harness, task = null, read = false, made }) {
+    let env = await leanCodexEnv(agent);
+    const adapter = adapterOf(agent);
+    if (adapter === "codex") {
+      env = await codexEnvironment(env, kind, await codexUserServers(env), task ?? {}, { read });
+    } else if (adapter === "claude") {
+      env = claudeEnvironment(env);
+    } else if (adapter === "gemini" && read) {
+      // agy updates itself, and may look for an update at each first run in
+      // a home, as every read's is: that's for the chats' and the user's runs.
+      env = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" };
+    }
+    // Gemini's arguments are zenius's, with its own Gemini home.
+    const args = adapter === "gemini" ? geminiArguments(await geminiHome(this.base, { read })) : agent.args;
+    const conn = new AcpConnection(harness, { ...agent, args, env: agentEnvironment({ env }), workdir: await processFolder(agent) }, slot);
+    conn.gemini = adapter === "gemini";
+    made(conn);
+    try {
+      await conn.start();
+    } catch (e) {
+      conn.kill();
+      const tail = conn.stderrTail(3);
+      throw new Error(`Could not start ${agent.name || harness}: ${e.message}${tail ? `\n${tail}` : ""}`);
+    }
+    // Only the Gemini server zenius checked: another may ask before
+    // other tools, or not at all.
+    const unsupported = conn.gemini ? geminiUnsupported(conn.initResult?.agentInfo) : null;
+    if (unsupported) {
+      conn.stopping = true;
+      conn.kill();
+      throw new Error(unsupported);
+    }
+    return conn;
   },
 
   async ensureSession(conv) {
@@ -6909,9 +7166,14 @@ export const AgentService = {
     let result = null;
     const parked = conv.parkedId;
     if (parked) {
-      result = await this.restoreSession(conn, parked, params);
+      result = await this.restoreSession(conv, conn, params, resets);
       if (this.tooLate(conv, conn, result ? parked : null, resets)) {
         return;
+      }
+      if (!result && conn.stopping) {
+        // The sidebar stopped the process meanwhile, as when Zen quits: the
+        // session stays the chat's, for its next question.
+        throw new Error("the agent stopped while it reopened the conversation");
       }
       if (result) {
         sessionId = parked;
@@ -6924,7 +7186,7 @@ export const AgentService = {
         // A tab's saved chat: the thread as shown goes to the new session
         // as its context instead (send()).
         conv.replay = conv.messages.length > 0;
-      } else if (conv.messages.length) {
+      } else if (conv.messages.length && !conv.unasked) {
         conv.push({
           role: "note",
           text: "The agent could not reopen this conversation, so it starts over without the earlier messages.",
@@ -6953,6 +7215,7 @@ export const AgentService = {
       }
       sessionId = result.sessionId;
       const system = !!params.systemPrompt || !!params._meta?.antigravity?.systemPrompt;
+      conv.unasked = true;
       conv.instructed = system;
       conv.instructedBy = system ? "system" : null;
       conv.sentPages.clear();
@@ -7180,18 +7443,42 @@ export const AgentService = {
     conn.kill();
   },
 
-  /** Reopen a closed session with its history; null when the agent cannot.
-   * session/load replays the history as updates first; nothing listens for
-   * this session yet, so they are dropped. */
-  async restoreSession(conn, sessionId, params) {
-    for (const method of conn.restoreMethods) {
-      try {
-        return (await conn.request(method, { ...params, sessionId }, 60000)) ?? {};
-      } catch (e) {
-        debug(`${method} failed:`, e.message);
+  /**
+   * Reopen a chat's closed session with its history; null when the agent
+   * cannot. session/load replays the history as updates first; nothing
+   * listens for this session yet, so they are dropped.
+   *
+   * Until HELD_MS after the sidebar stopped a process of this agent (stop), a
+   * refusal may only mean that the CLI under that one still has the session,
+   * so it's asked for again. A question waits for it, as for any session that
+   * opens. The wait ends early as the chat starts over or goes (`resets`,
+   * tooLate) and as the new process stops too.
+   *
+   * @param {Conversation} conv
+   * @param {AcpConnection} conn
+   * @param {object} params  the session's (sessionParams)
+   * @param {number} resets  the chat's count of them as it asked
+   */
+  async restoreSession(conv, conn, params, resets) {
+    const sessionId = conv.parkedId;
+    const stopped = this.stoppedAt.get(conn.harness) ?? -Infinity;
+    for (;;) {
+      for (const method of conn.restoreMethods) {
+        try {
+          return (await conn.request(method, { ...params, sessionId }, 60000)) ?? {};
+        } catch (e) {
+          debug(`${method} failed:`, e.message);
+        }
+      }
+      const since = Date.now() - stopped;
+      if (conv.unasked || since < 0 || since >= HELD_MS) {
+        return null;
+      }
+      await new Promise(resolve => setTimeout(resolve, HELD_EVERY_MS));
+      if (conn.exited || conn.stopping || conv.resets !== resets || !this.conversations.has(conv.id)) {
+        return null;
       }
     }
-    return null;
   },
 
   /** Close a conversation's session to free the agent's memory. The next
@@ -7203,7 +7490,7 @@ export const AgentService = {
     const { conn, sessionId } = conv;
     debug("closing idle session", sessionId);
     this.bySession.delete(sessionId);
-    conv.parkedId = sessionId;
+    conv.parkedId = reopenedBy(conv);
     conv.sessionId = null;
     conv.conn = null;
     conv.configOptions = null;
@@ -7356,9 +7643,10 @@ export const AgentService = {
     }
   },
 
-  /** Stop agents nobody used for uc.agent-sidebar.idle-minutes (0: never),
-   * and close the sessions over the open-sessions limit that idled long
-   * enough (limitOpenSessions). A session in use (inUse) keeps its agent. */
+  /** Stop agents nobody used for uc.agent-sidebar.idle-minutes (0: never) or
+   * from before an update (outdated), and close the sessions over the
+   * open-sessions limit that idled long enough (limitOpenSessions). A
+   * session in use (inUse) keeps its agent. */
   sweep(now = Date.now()) {
     const minutes = Services.prefs.getIntPref(PREF_IDLE_MINUTES, 10);
     for (const conn of [...this.conns.values()]) {
@@ -7367,7 +7655,7 @@ export const AgentService = {
         continue;
       }
       const working = [...this.conversations.values()].some(c => c.conn === conn && this.inUse(c, now));
-      if (minutes > 0 && !working && now - conn.lastUsed >= minutes * 60000) {
+      if ((minutes > 0 && !working && now - conn.lastUsed >= minutes * 60000) || this.outdated(conn)) {
         this.stop(conn);
       } else {
         this.limitOpenSessions(null, conn, now);
@@ -7379,9 +7667,11 @@ export const AgentService = {
     }
   },
 
-  /** Stop an agent process. Its conversations resume on their next question. */
+  /** Stop an agent process. Its conversations resume on their next question
+   * (restoreSession). */
   stop(conn) {
     debug("stopping idle agent", conn.harness);
+    this.stoppedAt.set(conn.harness, Date.now());
     for (const conv of this.conversations.values()) {
       if (conv.conn === conn) {
         this.park(conv, { close: false });
@@ -7626,7 +7916,17 @@ export const AgentService = {
     // Only under the agent whose session reported them: the file keeps each
     // agent's under its name.
     if (conv.configOptions && !conv.scope && conv.conn?.harness === conv.harness) {
-      this.keepOptions(conv.harness, conv.configOptions);
+      conv.conn.models = modelsOf(conv.configOptions);
+      // A process from before the last read of the models may list the ones
+      // of an older CLI (outdated): the read's stay. All of what's kept does
+      // while the session is on a model the read didn't name, as one that an
+      // update removed.
+      const read = this.learned.get(conv.harness);
+      const older = !!read && conv.conn.startedAt < read.at;
+      const options = older ? withModels(conv.configOptions, read.models) : conv.configOptions;
+      if (options) {
+        this.keepOptions(conv.harness, options);
+      }
     }
   },
 
@@ -8052,6 +8352,7 @@ export const AgentService = {
       conv.setStatus("Thinking…");
       this.startThought(conv);
       this.refreshTask(conv);
+      conv.unasked = false;
       const turn = conn.request("session/prompt", {
         sessionId: conv.sessionId,
         prompt: conn.gemini ? noCommand(prompt) : prompt,
@@ -9487,7 +9788,7 @@ export const AgentService = {
     for (const conv of this.conversations.values()) {
       if (conv.conn === conn) {
         this.bySession.delete(conv.sessionId);
-        conv.parkedId = conv.sessionId;
+        conv.parkedId = reopenedBy(conv);
         conv.sessionId = null;
         conv.conn = null;
         conv.configOptions = null;
@@ -9521,6 +9822,9 @@ export const AgentService = {
     this.sweeper = null;
     for (const conn of [...this.conns.values()]) {
       this.stop(conn);
+    }
+    for (const read of this.learning.values()) {
+      read.stop.abort();
     }
   },
 };

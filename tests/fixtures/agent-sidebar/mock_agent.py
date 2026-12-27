@@ -3,8 +3,10 @@
 
     mock_agent.py LOG [--claude] [--uuid] [--slow-start SECONDS] [--slow-session SECONDS]
                   [--slow-config SECONDS] [--slow-fork SECONDS] [--no-steer]
+                  [--refuse METHOD] [--mute METHOD] [--holds SECONDS]
 
-It writes every message it receives to LOG (one JSON object per line). By
+It writes every message it receives to LOG (one JSON object per line), and
+its pid to LOG.pids as it starts (one line for each process). By
 default it looks like codex-acp: settings `model` and `reasoning_effort`, a
 system prompt it appends, and sessions it can close, resume (any session id,
 as if from a transcript on disk) and fork at a message. With --claude it looks
@@ -19,7 +21,14 @@ fork's first prompt starts, as claude-agent-acp 0.107.0 does.
 `session/new` and --slow-config the one to `session/set_config_option`, as
 a busy agent's, while it reads nothing else. --slow-fork answers
 `session/fork` that much later while it reads the rest, as an agent copying
-a long transcript does. MOCK_MODELS in its
+a long transcript does. --refuse answers a method with an error, and --mute
+never answers it. --holds makes it end as codex-acp 2.6.0 does over the real
+Codex (0.180.0), whose own process goes on for a while after the adapter's
+(2.0 to 2.1 s on Linux) and has its sessions until then: a process of this
+one's does, for SECONDS, and another mock's session/resume or load of a
+session is refused meanwhile, in Codex's words, closed or not (LOG.held.json
+has the process each session is held by). One that never had a question is
+refused too, as Codex saves none. MOCK_MODELS in its
 environment replaces its models, as [[value, name, description?], ...].
 It refuses a model it doesn't list, as both adapters do (the sidebar).
 
@@ -228,14 +237,21 @@ UUID = "--uuid" in sys.argv
 STEER = "--no-steer" not in sys.argv
 
 
+def value(flag):
+    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
+
+
 def seconds(flag):
-    return float(sys.argv[sys.argv.index(flag) + 1]) if flag in sys.argv else 0
+    return float(value(flag) or 0)
 
 
 SLOW_START = seconds("--slow-start")
 SLOW_SESSION = seconds("--slow-session")
 SLOW_CONFIG = seconds("--slow-config")
 SLOW_FORK = seconds("--slow-fork")
+REFUSE = value("--refuse")
+MUTE = value("--mute")
+HOLDS = seconds("--holds")
 EFFORT = "effort" if CLAUDE else "reasoning_effort"
 MODELS = [("opus", "Opus"), ("sonnet", "Sonnet")] if CLAUDE else [("mock-model", "Mock Model"), ("mock-fast", "Mock Fast")]
 # A test's own list, as [[value, name, description?], ...] (the model picker's
@@ -283,6 +299,47 @@ def save_histories():
 def save_titles():
     with open(TITLES, "w") as f:
         json.dump(titles, f)
+
+
+# --holds: this process's own "Codex", which ends HOLDS after its stdin does,
+# and the one that has each session, by its pid.
+codex = None
+HELD = LOG + ".held.json"
+
+
+def holders():
+    try:
+        with open(HELD) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def hold(session):
+    if codex:
+        held = {**holders(), session: codex.pid}
+        with open(HELD, "w") as f:
+            json.dump(held, f)
+
+
+def runs(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def reopening_error(session):
+    """Why Codex wouldn't reopen a session now, or None."""
+    if not codex:
+        return None
+    holder = holders().get(session)
+    if holder and holder != codex.pid and runs(holder):
+        return {"code": -32600, "message": "Invalid request: This Codex session is in use by another Codex client (the Codex app, the CLI or an IDE extension)."}
+    if not histories.get(session):
+        return {"code": -32603, "message": "Internal error"}
+    return None
 
 
 def gate_opens(session, name):
@@ -1264,12 +1321,20 @@ def prompt(request):
 
 
 load_histories()
+with open(LOG + ".pids", "a") as pids:
+    pids.write(f"{os.getpid()}\n")
+if HOLDS:
+    codex = subprocess.Popen(["/bin/sh", "-c", f"cat >/dev/null; sleep {HOLDS}"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for line in sys.stdin:
     message = json.loads(line)
     log(message)
     method = message.get("method")
     if method and "id" in message:
-        if method == "initialize":
+        if method == REFUSE:
+            send({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": f"no {method} today"}})
+        elif method == MUTE:
+            continue
+        elif method == "initialize":
             time.sleep(SLOW_START)
             if CLAUDE:
                 session_caps = {"systemPrompt": {"mode": {"override": {}}}, "close": {}, **({"fork": {}} if UUID else {})}
@@ -1298,6 +1363,7 @@ for line in sys.stdin:
             with history_lock:
                 histories[session] = []
                 save_histories()
+            hold(session)
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"sessionId": session, "configOptions": options(session)}})
         elif method == "session/fork" and (not CLAUDE or UUID):
             def answer_fork(message=message):
@@ -1306,13 +1372,19 @@ for line in sys.stdin:
                     send({"jsonrpc": "2.0", "id": message["id"], "error": error})
                 else:
                     zenius_specs[session] = zenius_spec(message["params"])
+                    hold(session)
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"sessionId": session, "configOptions": options(session)}})
             if SLOW_FORK:
                 threading.Timer(SLOW_FORK, answer_fork).start()
             else:
                 answer_fork()
-        elif method == "session/resume" and not CLAUDE:
+        elif (method == "session/resume" or method == "session/load" and codex) and not CLAUDE:
             session = message["params"]["sessionId"]
+            refused = reopening_error(session)
+            if refused:
+                send({"jsonrpc": "2.0", "id": message["id"], "error": refused})
+                continue
+            hold(session)
             sessions.setdefault(session, {"model": MODELS[0][0], "effort": "low"})
             zenius_specs[session] = zenius_spec(message["params"])
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"configOptions": options(session)}})
