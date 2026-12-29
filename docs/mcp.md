@@ -364,13 +364,38 @@ The same text is there in three other forms:
   while they differ.
 
 `zenius mcp --docs-only` serves the `docs` tool and `offer_work` alone, and
-never reaches Zen. The agent sidebar's Chat runs it that way: Chat can say
-what an error means, and has none of the browser tools. `offer_work` is
+never reaches Zen. Started for a chat of the sidebar's, it has two tools
+more, which do (The sidebar's earlier chats, below). The agent sidebar's
+Chat runs it that way: Chat can say what an error means, and has none of the
+browser tools. `offer_work` is
 Chat's alone, and no other server offers it: a signal with no arguments,
 which Chat's agent calls when the user asks for something done that only
 Work can do, so the sidebar offers Continue in Work (agent-sidebar.md). It
 changes nothing else. A CLI older than the flag refuses it and doesn't
 start.
+
+## The sidebar's earlier chats
+
+`search_chats` and `read_chat` let the agent sidebar's own agents look the
+user's earlier chats up there (agent-sidebar.md, "Earlier chats"). Only a
+server started with `--docs-only` or `--sidebar` whose env names its chat
+(`ZENIUS_SIDEBAR_TASK`) offers them. The sidebar starts each of its agents'
+servers so, except those of a private window's Chats, whose env names none.
+
+- `search_chats {words?, limit?}` finds chats by words, or lists the newest.
+  Its description ends by telling the agent to read a chat before it says
+  which one it was.
+  Its step reads `Search earlier chats for "<words>"`, or `List recent
+  chats`.
+- `read_chat {id, at?}` reads one, from its start or from `at`, a part at a
+  time. Its step reads `Read an earlier chat`, and the sidebar shows it with
+  the chat's name, which the server doesn't know.
+
+They only read, through `chats.search` and `chats.read` (PROTOCOL "Earlier
+chats"), and the sidebar decides at each call whether this chat may look
+now. When it may not, the call fails with the sidebar's sentence for the
+agent. In Work that's so once a step of the turn may have brought in a page's
+words, and `search_chats`'s description there says so.
 
 ## What the one-step tools never offer
 
@@ -476,4 +501,6 @@ beyond these tools is offered. `sdk/test/mcp.test.ts` checks the download
 lines, `wait`'s and `finish`'s rules on a mock runtime.
 `sdk/test/docs.test.ts` checks the docs, their resources and `--docs-only`
 with `offer_work` without a Zen, and `tests/ux/chatdocs.test.mjs` checks Chat's server as the
-sidebar starts it.
+sidebar starts it. `sdk/test/mcp.test.ts` checks which servers offer
+`search_chats` and `read_chat`, and `tests/ux/earlier-chats-agents.test.mjs`
+runs them as the sidebar's agents do.

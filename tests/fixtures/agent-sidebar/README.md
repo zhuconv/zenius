@@ -45,6 +45,14 @@ The mock's keywords that matter here:
   tab. Round two's open starts another task and hands it off. The chat keeps
   round one's name.
 - `ROUND:<name>` is such a round in one go, with `<name>` as its task's name.
+- `DONETOOL:<name> <args>` and `FAILTOOL:<name> <args> <words>`, a line each,
+  are zenius calls the mock answers itself, done or failed with `<words>`: a
+  step in any state, whatever the server would say. `HOLDTOOL:<name> <args>`
+  is one that runs until Stop. A line `SAY:<text>` is the answer after them.
+  `search_chats` and `read_chat` read as they do in a real chat, with
+  `read_chat`'s `id` the uid of a chat the profile has. One that fails with
+  AgentService's `LATE_LOOK` as its `<words>` reads as skipped, as Work's
+  rule leaves it.
 
 ## A run
 

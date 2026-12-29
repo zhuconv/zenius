@@ -321,11 +321,11 @@ async function withSession(
     call: (name: string, args?: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>;
     download: (id: string, state: string, more?: Record<string, unknown>) => void;
   }) => Promise<void>,
+  { session = new Session({}), open = true }: { session?: Session; open?: boolean } = {},
 ): Promise<void> {
   const mock = await new MockRuntime().start();
   const socket = process.env.ZENIUS_SOCKET;
   process.env.ZENIUS_SOCKET = mock.socketPath;
-  const session = new Session({});
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const result = await callTool(session, name, args);
     return { text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), isError: result.isError };
@@ -333,7 +333,7 @@ async function withSession(
   const download = (id: string, state: string, more: Record<string, unknown> = {}) =>
     mock.emit("download", { space: session.task.id, page: "p1", download: id, url: "https://shop.example.com/r", suggestedFilename: "report.pdf", state, ...more });
   try {
-    await call("open", { url: "https://shop.example.com/" });
+    if (open) await call("open", { url: "https://shop.example.com/" });
     await body({ session, mock, call, download });
   } finally {
     session.drop();
@@ -470,6 +470,124 @@ describe("zenius mcp look_at_page", () => {
     assert.match(properties.target!.description, /Give it only with element: the image shows that element\.$/);
     const chat = (await handle(new Session({}, { docsOnly: true }), { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: Array<{ name: string }> } };
     assert.ok(chat.result.tools.length > 0 && !chat.result.tools.some((entry) => entry.name === "look_at_page"));
+  });
+});
+
+// The look at the user's earlier chats, for the agent sidebar's own agents
+// (chats.search, chats.read). Zen decides who may look and what the result
+// says (tests/ux/earlier-chats.test.mjs); the server offers the tools to the
+// right servers, and passes on what they're given.
+describe("zenius mcp search_chats and read_chat", () => {
+  const CHAT = { ZENIUS_SIDEBAR_TASK: "conv-1" };
+  const LOOKS = ["search_chats", "read_chat"];
+  const offered = async (env: Record<string, string>, options: { docsOnly?: boolean; sidebar?: boolean }) => {
+    const session = new Session(env, options);
+    const ask = async (method: string, params = {}) => ((await handle(session, { jsonrpc: "2.0", id: 1, method, params })) as { result: any }).result;
+    const { tools } = (await ask("tools/list")) as { tools: Array<Record<string, any>> };
+    const { instructions } = await ask("initialize", { protocolVersion: "2025-06-18" });
+    return { session, names: tools.map((tool) => tool.name), tools, instructions: String(instructions) };
+  };
+
+  it("are offered only by the sidebar's servers, and only with a chat of theirs", async () => {
+    const chat = await offered(CHAT, { docsOnly: true });
+    assert.deepEqual(chat.names, ["docs", "offer_work", ...LOOKS]);
+    const work = await offered(CHAT, { sidebar: true });
+    const workAlone = await offered({}, { sidebar: true });
+    assert.deepEqual(work.names, [...workAlone.names, ...LOOKS]);
+    for (const { tools } of [chat, work]) {
+      for (const name of LOOKS) {
+        const { annotations, inputSchema } = tools.find((tool) => tool.name === name)!;
+        assert.deepEqual([annotations.readOnlyHint, annotations.destructiveHint, annotations.openWorldHint], [true, false, false], name);
+        assert.deepEqual(Object.keys(inputSchema.properties), name === "search_chats" ? ["words", "limit"] : ["id", "at"]);
+      }
+    }
+    // A private window's Chat (no chat of its own), a server an agent
+    // registers itself, whatever its env, and a name the launcher drops.
+    for (const [env, options] of [
+      [{}, { docsOnly: true }],
+      [{}, { sidebar: true }],
+      [CHAT, {}],
+      [{ ZENIUS_SIDEBAR_TASK: "not a name" }, { docsOnly: true }],
+    ] as const) {
+      const none = await offered(env, options);
+      assert.deepEqual(none.names.filter((name) => LOOKS.includes(name)), [], JSON.stringify([env, options]));
+      assert.doesNotMatch(none.instructions, /search_chats|earlier chat/);
+      const refused = await callTool(none.session, "search_chats", { words: "Kyoto" });
+      assert.equal(refused.isError, true);
+      assert.equal((refused.content[0] as { text: string }).text, 'There is no tool named "search_chats".');
+    }
+    assert.ok(!toolList().some((tool) => LOOKS.includes(String(tool.name))));
+  });
+
+  it("say when to look: before anything else, and in Work before a page is read; to read a chat before saying which one it was; and to write a chat's name in quote marks", async () => {
+    const [chat, work] = [await offered(CHAT, { docsOnly: true }), await offered(CHAT, { sidebar: true })];
+    const search = (from: typeof chat) => String(from.tools.find((tool) => tool.name === "search_chats")!.description);
+    const readFirst =
+      "Before you tell the user which chat it was, read it with read_chat. Whenever you tell the user about a chat, write its name in quote marks, exactly as the result gives it: the sidebar makes it a link to that chat.";
+    assert.match(search(chat), /Call it first whenever the user mentions an earlier chat .* never on a website\. .* for a name, give it in each language the user writes in; separate Chinese words with spaces\. Before /);
+    assert.ok(search(chat).endsWith(` ${readFirst}`));
+    assert.equal(search(work), search(chat).replace(readFirst, `In Work, call it before you open or read a page in this turn. ${readFirst}`));
+    // A client that shows its model no more of a description than 4,096 characters shows both whole.
+    assert.ok(search(work).length < 1000);
+    assert.match(chat.instructions, /When the user mentions an earlier chat, look it up with search_chats before anything else\./);
+    // Work's server can't tell a task that has no look (another program's, a
+    // private window's): the sidebar's own instructions say the rule.
+    assert.doesNotMatch(work.instructions, /search_chats/);
+  });
+
+  it("send Zen the call with the chat it comes from, and give its words, or its refusal as an error", async () => {
+    await withSession(
+      async ({ mock, call }) => {
+        const asked: Array<Record<string, unknown>> = [];
+        let answer: Record<string, unknown> = { text: "Records.\n1. Chat" };
+        for (const method of ["chats.search", "chats.read"]) {
+          mock.handle(method, (params) => {
+            asked.push({ method, ...params });
+            return answer;
+          });
+        }
+        assert.deepEqual(await call("search_chats", { words: "Kyoto hotel", limit: 3 }), { text: 'Search earlier chats for "Kyoto hotel"\nRecords.\n1. Chat', isError: undefined });
+        // More than 10 is 10; with no words, the newest.
+        assert.deepEqual(await call("search_chats", { limit: 50 }), { text: "List recent chats\nRecords.\n1. Chat", isError: undefined });
+        await call("search_chats", { words: "" });
+        assert.deepEqual(await call("read_chat", { id: "chat-1" }), { text: "Read an earlier chat\nRecords.\n1. Chat", isError: undefined });
+        await call("read_chat", { id: "chat-1", at: "12.4000" });
+        await call("read_chat", { id: "chat-1", at: 12, toolSummary: "Reading on" });
+        const from = "conv-1";
+        assert.deepEqual(asked, [
+          { method: "chats.search", from, words: "Kyoto hotel", limit: 3 },
+          { method: "chats.search", from, limit: 10 },
+          { method: "chats.search", from, limit: 5 },
+          { method: "chats.read", from, id: "chat-1" },
+          { method: "chats.read", from, id: "chat-1", at: "12.4000" },
+          { method: "chats.read", from, id: "chat-1", at: "12" },
+        ]);
+
+        // Zen isn't asked: 12.4 as a number may have been 12.4000.
+        asked.length = 0;
+        for (const [name, args, why] of [
+          ["read_chat", { id: "chat-1", at: 12.4 }, "at must be a string"],
+          ["read_chat", {}, "id is required"],
+          ["search_chats", { words: ["Kyoto"] }, "words must be a string"],
+          ["search_chats", { limit: "5" }, "limit must be a positive number"],
+        ] as const) {
+          const wrong = await call(name, args);
+          assert.equal(wrong.isError, true, why);
+          assert.ok(wrong.text.endsWith(` failed.\n${why}`), wrong.text);
+        }
+        assert.deepEqual(asked, []);
+
+        answer = { refused: "This task came from another program, so it can't read the user's earlier chats." };
+        assert.deepEqual(await call("search_chats", { words: "Kyoto" }), {
+          text: "Search earlier chats for \"Kyoto\" failed.\nThis task came from another program, so it can't read the user's earlier chats.",
+          isError: true,
+        });
+        assert.deepEqual(asked, [{ method: "chats.search", from, words: "Kyoto", limit: 5 }]);
+        // It reaches Zen for these two alone.
+        assert.deepEqual([...new Set(mock.requests.map((request) => request.method))].sort(), ["chats.read", "chats.search"]);
+      },
+      { session: new Session(CHAT, { docsOnly: true }), open: false },
+    );
   });
 });
 

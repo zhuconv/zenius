@@ -362,6 +362,120 @@ test("a chat in a private window is never saved and its tab gets no value, and a
   assert.equal(out.back, 0, "a stored chat never comes into a private window");
 });
 
+test("a Work chat begun in a private window, or gone on from a Chat there, keeps its mark over a restart: a look at earlier chats finds neither, and their own agents may not look; one begun in a normal window is found, and may", async () => {
+  const word = `PRIVLOOK${run}`;
+  const uids = await chrome(
+    `
+    const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
+    const pwin = win.OpenBrowserWindow({ private: true });
+    try {
+      await S.until(() => pwin.ucAgentSidebar?.AgentService && pwin.gBrowser, 30000);
+      await pwin.delayedStartupPromise;
+      const begun = A.tasks.get(await startWorkChat(pwin, { text: arg.word + " typed there", source: "new" }));
+      const chat = await ask(await openTab(arg.url, pwin), arg.word + " in a Chat there", pwin);
+      const goneOn = await pwin.ucAgentSidebar.branchIntoWork(chat, { question: "" });
+      const plain = A.tasks.get(await startWorkChat(win, { text: arg.word + " here", source: "new" }));
+      const all = [begun, goneOn, plain];
+      await S.until(() => all.every(c => !c.busy && c.messages.at(-1)?.role === "assistant"), 30000);
+      return all.map(c => c.uid);
+    } finally {
+      pwin.close();
+    }
+  `,
+    { word, url: `${www()}/chat/private-look-${run}.html` }
+  );
+  await restart({ [PREF]: config, [PREF_UNKNOWN]: true });
+  const out = await chrome(
+    `
+    await A.tasksReady;
+    const { ZeniusService } = ChromeUtils.importESModule("chrome://userscripts/content/zenius/modules/service.sys.mjs");
+    const asker = A.createTask({ source: "new" });
+    A.tasks.set(asker.uid, asker);
+    const chats = arg.uids.map(uid => A.tasks.get(uid));
+    // Each as if its agent answered the user's next message now.
+    for (const conv of [asker, ...chats]) Object.assign(conv, { busy: true, turn: 1 });
+    try {
+      const { text } = await ZeniusService.dispatch("chats.search", { from: asker.uid, words: arg.word });
+      return { back: chats.map(c => c !== undefined), text, may: arg.uids.map(uid => A.lookBack(uid, { tool: "search_chats", args: {} }).refused ?? "yes") };
+    } finally {
+      for (const conv of [asker, ...chats]) {
+        Object.assign(conv, { busy: false, turn: 0 });
+        A.removeTask(conv);
+      }
+    }
+  `,
+    { uids, word }
+  );
+  assert.deepEqual(uids.map(uid => out.text.includes(uid)), [false, false, true], out.text);
+  const no = "This task began in a private window, so it can't read earlier chats.";
+  assert.deepEqual(out.may, [no, no, "yes"]);
+});
+
+test("the link in a read step and those in the answer open their chats after a restart too, in a Work chat and in a Chat, whose files keep the read chat's id and the names a look gave with the step", async () => {
+  const made = await chrome(
+    `
+    const { startWorkChat } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/AgentSidebar.sys.mjs");
+    const work = async text => {
+      const conv = A.tasks.get(await startWorkChat(win, { text, source: "new" }));
+      await S.until(() => !conv.busy && conv.messages.at(-1)?.role === "assistant", 30000);
+      return conv.uid;
+    };
+    const tabs = [await openTab(arg.read), await openTab(arg.asks)];
+    const read = [(await ask(tabs[0], "LINKCHAT " + arg.run)).uid, await work("LINKWORK " + arg.run)];
+    // Each of the two that ask reads both, by the mock's DONETOOL lines: a
+    // result is the chat's own line in what read_chat gives.
+    const gave = ['Chat "LINKCHAT ' + arg.run, 'Work chat "LINKWORK ' + arg.run];
+    const both = [
+      ...read.map((id, i) => "DONETOOL:read_chat " + JSON.stringify({ id }) + " " + gave[i] + '" (id ' + id + ", 2 messages)"),
+      'SAY:One is "LINKCHAT ' + arg.run + '", the other **LINKWORK ' + arg.run + "**.",
+    ].join("\\n");
+    const asked = { work: await work(both), chat: (await ask(tabs[1], both)).uid };
+    for (const tab of tabs) win.gBrowser.removeTab(tab, { animate: false });
+    return { read, asked };
+  `,
+    { run, read: `${www()}/chat/link-read-${run}.html`, asks: `${www()}/chat/link-asks-${run}.html` }
+  );
+  await restart({ [PREF]: config, [PREF_UNKNOWN]: true });
+  const out = await chrome(
+    `
+    await A.tasksReady;
+    await A.chatsReady;
+    await S.openPanel();
+    const tabs = new Set(win.gBrowser.tabs);
+    const res = {};
+    try {
+      for (const [kind, uid] of Object.entries(arg.asked)) {
+        for (const where of [".steps > .step .step-chat", ".msg.assistant .answer-chat"]) {
+          const links = () => [...V.pdoc().querySelectorAll("#messages " + where)];
+          const opened = (res[kind + (where.includes("answer") ? "Answer" : "Step")] = []);
+          for (const [i, read] of arg.read.entries()) {
+            await (kind === "work" ? g.openTask(uid) : g.openChat(uid));
+            await S.until(() => V.conv()?.uid === uid && links().length === 2, 5000, { soft: true });
+            const name = links()[i]?.textContent ?? null;
+            links()[i]?.click();
+            await S.until(() => V.conv()?.uid === read, 5000, { soft: true });
+            opened.push([name, g.mode, V.conv()?.uid === read, V.conv()?.messages[0].text]);
+          }
+        }
+      }
+      return res;
+    } finally {
+      for (const tab of win.gBrowser.tabs) if (!tabs.has(tab)) win.gBrowser.removeTab(tab, { animate: false });
+      g.setMode("chat");
+      for (const uid of [arg.asked.work, arg.read[1]]) A.removeTask(A.tasks.get(uid));
+      for (const uid of [arg.asked.chat, arg.read[0]]) A.savedChats.delete(uid);
+      await A.saveChats();
+    }
+  `,
+    made
+  );
+  const each = [
+    [`LINKCHAT ${run}`, "chat", true, `LINKCHAT ${run}`],
+    [`LINKWORK ${run}`, "work", true, `LINKWORK ${run}`],
+  ];
+  assert.deepEqual(out, { workStep: each, workAnswer: each, chatStep: each, chatAnswer: each });
+});
+
 test("the file keeps what the panel shows and nothing else: an answer to an ask for a code stays masked, the page text the agent was sent isn't there, and an attached file is there by its name alone", async () => {
   const out = await chrome(
     `
@@ -2022,6 +2136,9 @@ test("a tab's chat in a Space its window doesn't show stays that tab's: a questi
       w2 = win.OpenBrowserWindow();
       await S.until(() => w2.ucAgentSidebar?.AgentService && w2.gBrowser, 30000);
       await w2.delayedStartupPromise;
+      // Zen's own switch to the window's Space may come later still, and would
+      // undo the one below.
+      await w2.gZenWorkspaces.promiseInitialized;
       const w2Space = w2.gZenWorkspaces.activeWorkspace;
       await w2.gZenWorkspaces.changeWorkspaceWithID(zenSpace.uuid);
       await S.until(() => w2.gZenWorkspaces.activeWorkspace === zenSpace.uuid, 5000);

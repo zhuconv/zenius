@@ -20,4 +20,5 @@ export const methodModules = [
   "script", // zen-runtime: script.begin and script.end, a script tool call's step
   "update", // the UI: update.offer and update.withdraw, the installer's update prompt
   "uploads", // the input layer: uploads.wait, the answer to a Work task's upload card
+  "chats", // the UI's sidebar: chats.search and chats.read, its own agents' look at earlier chats
 ];

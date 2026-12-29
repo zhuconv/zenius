@@ -59,6 +59,9 @@ export const RUNTIME_METHODS: Readonly<Record<string, readonly string[]>> = {
   "download.failure": ["download.failure"],
   "download.cancel": ["download.cancel"],
   "download.delete": ["download.delete"],
+  // The look at the user's earlier chats, for the agent sidebar's own agents.
+  "chats.search": ["zenius mcp's search_chats"],
+  "chats.read": ["zenius mcp's read_chat"],
   // Remote tasks in the sidebar (a command in src/extensions/ may call them too).
   "sidebar.start": ["zenius sidebar start"],
   "sidebar.send": ["zenius sidebar send"],

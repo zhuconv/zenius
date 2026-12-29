@@ -549,6 +549,11 @@
 
     // --- Tasks (Work mode) --------------------------------------------------------
 
+    /** A new task of this window's: one that begins in a private window is marked so, for good (Conversation.fromPrivate). */
+    function createTask(options) {
+      return AgentService.createTask({ ...options, fromPrivate: !keepChats });
+    }
+
     /**
      * A new task to type into; an empty one that's waiting is used again,
      * but not one the user removed (forgotten), which still has its uid,
@@ -556,7 +561,7 @@
      */
     function newDraft() {
       if (!draft || draft.forgotten || AgentService.tasks.has(draft.uid) || draft.messages.length || draft.busy) {
-        draft = AgentService.createTask({ source: "new" });
+        draft = createTask({ source: "new" });
       }
       return draft;
     }
@@ -700,7 +705,7 @@
      */
     async function branchIntoWork(chat, { upTo = null, question = "" } = {}) {
       const waiting = newDraft();
-      const conv = begun(waiting) ? AgentService.createTask({ source: "new", harness: waiting.harness }) : waiting;
+      const conv = begun(waiting) ? createTask({ source: "new", harness: waiting.harness }) : waiting;
       // Before the panel shows it: the send lists the task at once, and a
       // task the directory doesn't list would give way to the newest listed
       // one as a panel attaches (workConversation), as in startWorkChat.
@@ -750,7 +755,7 @@
       }
       // newDraft's test: a new task waiting to be typed into.
       const waiting = draft && !draft.forgotten && !AgentService.tasks.has(draft.uid) && !draft.messages.length && !draft.busy ? draft : null;
-      const conv = AgentService.createTask({ source: "new", harness: waiting?.harness ?? null });
+      const conv = createTask({ source: "new", harness: waiting?.harness ?? null });
       AgentService.dropOffer(chat);
       const sent = AgentService.continueInWork(conv, chat, { upTo: null, question: offer.question?.text ?? "", source: "phone" });
       if (!sent) {
@@ -775,7 +780,7 @@
       if (!text?.trim()) {
         return (await newTask()).uid;
       }
-      const conv = AgentService.createTask({ source });
+      const conv = createTask({ source });
       // Listed before the panel opens, as its request's send would list it
       // only after: a panel that loads now reads the shown task as it
       // attaches (attachPanel, workConversation), which takes a task the

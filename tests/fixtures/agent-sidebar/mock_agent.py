@@ -113,6 +113,15 @@ Prompts are answered according to a keyword in the prompt text:
   HOLDTOOL:<name> <args>  (the sidebar) zenius's <name> with the JSON
               <args>, shown running until Stop, as HOLDBARE's click: its
               step reads as the call asked, with no result yet
+  RUNTOOL:<name> <args>, DONETOOL:<name> <args> <words>, FAILTOOL:<name>
+              <args> <words>  (the sidebar) zenius's <name> with the JSON
+              <args>. A line of the prompt each, as many as it has, in order.
+              RUNTOOL's call goes through the chat's own zenius server. The
+              mock answers the other two itself, with no server, for a step
+              drawn in a state the server wouldn't give it: DONETOOL's is
+              done, with <words> (else its name) as its result, and FAILTOOL's
+              fails, with <words> under the server's first line. A line
+              SAY:<text> is the answer after them, else "Done."
   ASKSTEER    (the sidebar) ask for permission to run a zenius tool (a Work
               chat shows the card), then answer with its outcome and the
               steer that came with the reply ("Steered: ..."). Its tool call
@@ -785,6 +794,43 @@ def run_gated(session, name, args, gate):
     return not failed
 
 
+def answer_tool(session, name, args, words, failed=False):
+    """A zenius call the mock answers itself at once, as claude-agent-acp
+    reports one: done, with `words` (else the tool's name) as its result, or
+    failed, with them under the first line zenius's server gives a failure."""
+    tool_counter[0] += 1
+    call_id = f"toolu_{os.getpid()}_{tool_counter[0]}"
+    full = f"mcp__zenius__{name}"
+    update(session, {"sessionUpdate": "tool_call", "toolCallId": call_id, "name": full, "title": full,
+                     "kind": "other", "status": "pending", "rawInput": args, "content": [],
+                     "_meta": {"claudeCode": {"toolName": full}}})
+    tool_update(session, call_id, full, args, status="in_progress")
+    text = f"```\n{name} failed.\n{words}\n```" if failed else words or name
+    tool_update(session, call_id, full, args, status="failed" if failed else "completed",
+                content=[{"type": "content", "content": {"type": "text", "text": text}}])
+
+
+# A prompt's line that is one call (RUNTOOL, DONETOOL, FAILTOOL).
+CALL_LINE = re.compile(r"^(RUN|DONE|FAIL)TOOL:(\S+)[ \t]*(.*)$", re.M)
+
+
+def run_calls(session, text):
+    """The calls a prompt lists (CALL_LINE), in order, then its answer."""
+    for how, name, rest in CALL_LINE.findall(text):
+        if session in cancelled:
+            return "cancelled"
+        args, end = json.JSONDecoder().raw_decode(rest) if rest.strip() else ({}, 0)
+        if how == "RUN":
+            run_tool(session, name, args)
+        else:
+            answer_tool(session, name, args, rest[end:].strip(), failed=how == "FAIL")
+    if session in cancelled:
+        return "cancelled"
+    said = re.search(r"^SAY:(.*)$", text, re.M)
+    say(session, said.group(1).strip() if said else "Done.", size=16)
+    return "end_turn"
+
+
 def run_cycle(session, call, steps):
     """Claude Code's own cycle: once a call it moved to the background ends
     in the server (`call`, its thread), its notification starts a model
@@ -1117,6 +1163,8 @@ def prompt(request):
         running.discard(session)
         send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": "the model failed"}})
         return
+    elif CALL_LINE.search(text):
+        stop = run_calls(session, text)
     elif "HOLDTOOL:" in text:
         name, _, raw = text.split("HOLDTOOL:", 1)[1].split("\n", 1)[0].strip().partition(" ")
         run_tool(session, name, json.loads(raw or "{}"), hold=True)

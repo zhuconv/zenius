@@ -1428,6 +1428,37 @@ The Zen log names each call with its time and outcome, never its params.
 These methods name no space, so the control gate never meets them. A remote
 task's agent can't reach them: its MCP tools don't, and it has no shell.
 
+### Earlier chats: the sidebar's agents
+
+What the sidebar's own agents read of its earlier chats, through their
+zenius server's `search_chats` and `read_chat` (agent-sidebar.md, "Earlier
+chats"). Both methods only read. They take no `space`, so they show no step
+of their own on a task.
+
+| Method | Params | Result |
+|---|---|---|
+| `chats.search` | `{from, words?, limit?}` | `{text}` or `{refused}` |
+| `chats.read` | `{from, id, at?}` | `{text}` or `{refused}` |
+
+- `from` is what the sidebar gave the server as `ZENIUS_SIDEBAR_TASK`: its
+  chat's id, or for Codex's Chats a value for the process they share. The
+  sidebar answers only for a chat of its own whose turn runs now, and in
+  Work only before a step of that turn can have brought in a page's words.
+  Any other caller gets `refused`.
+- `text` is for the agent as it is, at most 9,000 bytes of UTF-8. `refused`
+  is one sentence for the agent on why it reads nothing, which the server
+  gives as its tool's error.
+- `words` are separated by spaces, 20 at most, and a chat matches by any of
+  them. Without them, `chats.search` gives the newest chats. `limit` is how
+  many chats it gives at most, 1 to 10, 5 unless given.
+- `id` is a chat's, as `chats.search` gives it. An id that names no chat,
+  one from a private window or the asking chat itself gets the same
+  `refused`. `at` is a message's number, from `"1"`, or a place in one, such
+  as `"12.4000"`, as a search's line or the last part gives it; without it,
+  the chat's first message.
+- They need a window where zenius's agent sidebar started; without one they
+  fail with `ZEN_SIDEBAR_UNAVAILABLE`.
+
 ### Dev only
 
 Registered only on a dev profile: pref `zenius.dev` is true, and the

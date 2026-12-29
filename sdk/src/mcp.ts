@@ -504,8 +504,14 @@ export class Session implements ScriptHost {
    */
   #accountsDue = true;
 
-  /** --docs-only: the docs tool and offer_work (Chat's signal for Continue in Work), neither of which reaches Zen. */
+  /** --docs-only: the docs tool and offer_work (Chat's signal for Continue in Work), neither of which reaches Zen, and the look at earlier chats (chats). */
   readonly docsOnly: boolean;
+  /**
+   * Whether it offers search_chats and read_chat: only the agent sidebar's
+   * servers (--docs-only, --sidebar) with a chat of theirs (#sidebar). A
+   * private window's Chat has a server without one.
+   */
+  readonly chats: boolean;
   /**
    * Whether the script tool is offered: only under the sandboxed launcher,
    * and for the sidebar's server (--sidebar) only once the launcher says it
@@ -529,6 +535,7 @@ export class Session implements ScriptHost {
     this.#resume = env.ZENIUS_TASK_SPACE;
     this.#sidebar = sidebarTask(env);
     this.docsOnly = docsOnly;
+    this.chats = (docsOnly || sidebar) && this.#sidebar !== undefined;
     this.scripts = !docsOnly && (scripts ?? (underLauncher(env) && (!sidebar || env.ZENIUS_GRANTS === "sidebar")));
     const timeout = Number(env.ZENIUS_TOOL_TIMEOUT);
     this.#toolTimeout = Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
@@ -750,6 +757,11 @@ export class Session implements ScriptHost {
     const instance = instanceName(undefined);
     this.#client = new RpcClient({ socketPath: socketPath(instance), instance });
     setRound(new Round({ client: this.#client }));
+  }
+
+  /** The agent sidebar's chat this server works for, which its look at earlier chats names (chats). */
+  get sidebarChat(): string | undefined {
+    return this.#sidebar;
   }
 
   /** The connection itself, for zenius's own calls (report_problem's). Every tool's call connects first. */
@@ -1719,14 +1731,85 @@ const OFFER_WORK: Tool = {
     "The user now sees Continue in Work under your answer. Answer as usual: say what you can tell from here, and that Continue in Work can do the rest.",
 };
 
+/** A look at the user's earlier chats: Zen's words, or why it reads nothing, as the call's error. */
+async function earlierChats(session: Session, method: "chats.search" | "chats.read", params: Json): Promise<string> {
+  const { text, refused } = (await session.client.call(method, { from: session.sidebarChat, ...params })) as { text?: string; refused?: string };
+  if (refused) throw new CallError(refused);
+  return text ?? "";
+}
+
+/** search_chats' description, but for Work's own sentence and for its end. */
+const SEARCH_WORDS =
+  "Search the user's earlier chats in this browser's sidebar, Chat and Work, archived ones included, by words in their questions and answers; with no words, list the newest. Call it first whenever the user mentions an earlier chat or something discussed before: those chats are kept only here, never on a website. Give one to three short words; for a name, give it in each language the user writes in; separate Chinese words with spaces.";
+/**
+ * What ends search_chats' description. A search's few lines can point at the
+ * wrong chat, and only a read's step names the chat, as a link to it. Without
+ * the first sentence, the real agy said which chat it was from a search alone.
+ * Without the second, the real Claude Code and Codex mostly told what had been
+ * talked about lately by its topics, with no chat's name and so no link.
+ */
+const READ_FIRST =
+  "Before you tell the user which chat it was, read it with read_chat. Whenever you tell the user about a chat, write its name in quote marks, exactly as the result gives it: the sidebar makes it a link to that chat.";
+
+/**
+ * The look at the user's earlier chats in the agent sidebar, Chat and Work,
+ * for the sidebar's own agents alone (Session.chats). They only read. Zen
+ * decides whether this chat may look now and what its result says
+ * (chats.search and chats.read, by the chat of ZENIUS_SIDEBAR_TASK): in Work,
+ * only before a step of the turn can have brought in a page's words.
+ */
+const SEARCH_CHATS: Tool = {
+  name: "search_chats",
+  title: "Search earlier chats",
+  description: `${SEARCH_WORDS} ${READ_FIRST}`,
+  inputSchema: {
+    type: "object",
+    properties: {
+      words: { type: "string", description: "The words to find, separated by spaces: a chat matches by any of them, and those with all of them come first. Left out, it lists the newest chats." },
+      limit: { type: "integer", minimum: 1, maximum: 10, description: "How many chats to show at most (5 if left out)." },
+    },
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  step: (args) => (typeof args.words === "string" && args.words.trim() ? `Search earlier chats for ${quoted(args.words, 80)}` : "List recent chats"),
+  run: async (args, session) =>
+    earlierChats(session, "chats.search", { words: str(args, "words", false), limit: Math.max(1, Math.trunc(positive(args, "limit", 5, 10, ""))) }),
+};
+/** Work's: there a look comes before any step that can bring in a page's words (AgentService.lookBack). */
+const WORK_SEARCH_CHATS: Tool = { ...SEARCH_CHATS, description: `${SEARCH_WORDS} In Work, call it before you open or read a page in this turn. ${READ_FIRST}` };
+
+const READ_CHAT: Tool = {
+  name: "read_chat",
+  title: "Read an earlier chat",
+  description:
+    "Read an earlier chat that search_chats found, a part at a time: from its first message, or from the message a search line names (at). Each part says where the next one starts.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "The chat's id, as search_chats gives it." },
+      at: { type: "string", description: 'Where to start: a message\'s number, such as "12", or a place in it, such as "12.4000", as a search line or the last part gave it. Left out, it starts at the first message.' },
+    },
+    required: ["id"],
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  // The sidebar names the chat, which the server can't (AgentService's ZEN_STEPS).
+  step: () => "Read an earlier chat",
+  run: async (args, session) => {
+    // A number is a message's; written as one, "12.4000" would lose its zeros.
+    const at = typeof args.at === "number" && Number.isSafeInteger(args.at) ? String(args.at) : str(args, "at", false);
+    return earlierChats(session, "chats.read", { id: str(args, "id"), at });
+  },
+};
+
 /**
  * The tools a session offers: all of them, or with --docs-only (the
- * sidebar's Chat) the docs and offer_work, neither of which reaches Zen.
+ * sidebar's Chat) the docs and offer_work, neither of which reaches Zen; and
+ * for the sidebar's own agents the look at earlier chats (Session.chats).
  */
 function toolsFor(session: Session): Tool[] {
-  if (session.docsOnly) return [...TOOLS.filter((tool) => tool.name === "docs"), OFFER_WORK];
+  const chats = session.chats ? [session.docsOnly ? SEARCH_CHATS : WORK_SEARCH_CHATS, READ_CHAT] : [];
+  if (session.docsOnly) return [...TOOLS.filter((tool) => tool.name === "docs"), OFFER_WORK, ...chats];
   // The script tool only under the sandboxed launcher (Session.scripts).
-  return session.scripts ? TOOLS : TOOLS.filter((tool) => tool.name !== "script");
+  return [...(session.scripts ? TOOLS : TOOLS.filter((tool) => tool.name !== "script")), ...chats];
 }
 
 /** The docs as MCP resources, zenius://docs/<topic>, for clients that read resources; the docs tool serves the same text. */
@@ -1879,9 +1962,20 @@ const INSTRUCTIONS = [
   "For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic.",
 ].join(" ");
 
-/** With --docs-only: this server has the docs and offer_work, and no browser tools. */
-const DOCS_ONLY_INSTRUCTIONS =
-  "This zenius server has zenius's docs and offer_work, and no browser tools. For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic. When the user asks for something done in the browser that you can't do here, call offer_work once, then still answer.";
+/** With --docs-only: this server has the docs and offer_work, and no browser tools; and for a kept Chat, the look at earlier chats (Session.chats). */
+const docsOnlyInstructions = (chats: boolean) =>
+  [
+    chats
+      ? "This zenius server has zenius's docs, offer_work, and search_chats and read_chat, which read the user's earlier chats in this browser's sidebar, and no browser tools."
+      : "This zenius server has zenius's docs and offer_work, and no browser tools.",
+    ...(chats
+      ? [
+          "When the user mentions an earlier chat, look it up with search_chats before anything else. The sidebar's earlier chats are kept only here: never look for them on other sites.",
+        ]
+      : []),
+    "For questions about zenius itself (what an error code means, which URLs and files agents may use, its limits), call docs with a topic.",
+    "When the user asks for something done in the browser that you can't do here, call offer_work once, then still answer.",
+  ].join(" ");
 
 /**
  * The prompts that hand a task to the user, by Ego's reason keys
@@ -1929,7 +2023,7 @@ function hardStop(error: ZeniusError): string | undefined {
 
 /** A call's step as its arguments give it, which is what a failure shows (for tests). */
 export function stepFor(name: string, args: Json): string {
-  const tool = [...TOOLS, OFFER_WORK].find((t) => t.name === name);
+  const tool = [...TOOLS, OFFER_WORK, SEARCH_CHATS, READ_CHAT].find((t) => t.name === name);
   if (!tool) return quoted(name);
   try {
     return tool.step(args);
@@ -2057,7 +2151,7 @@ export async function handle(session: Session, message: Json): Promise<Json | un
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
         serverInfo: { name: "zenius", title: "zenius (Zen browser)", version: VERSION },
-        instructions: session.docsOnly ? DOCS_ONLY_INSTRUCTIONS : session.scripts ? `${INSTRUCTIONS} ${SCRIPT_INSTRUCTION}` : INSTRUCTIONS,
+        instructions: session.docsOnly ? docsOnlyInstructions(session.chats) : session.scripts ? `${INSTRUCTIONS} ${SCRIPT_INSTRUCTION}` : INSTRUCTIONS,
       });
     }
     case "ping":

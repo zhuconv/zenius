@@ -1667,6 +1667,44 @@ test("a read that fails leaves the picker's list as it was and says nothing in t
   }
 });
 
+test("an agent whose models no session or read ever named has one row in the picker, its own name, with no effort, and keeps it after a read that failed; picking it puts an empty chat on that agent, with no model picked for it", async () => {
+  await useMock();
+  const c = switchConfig("nolist", { gptAgent: { command: join(dir, "no-such-agent") } });
+  try {
+    const out = await chrome(
+      `${READS}
+      try {
+        await useConfig(arg.path);
+        AS.options.delete(arg.gpt);
+        const conv = await idle(arg.claude, arg.url);
+        await look(arg.gpt);
+        const first = rows();
+        await read(arg.gpt).done;
+        const after = rows();
+        doc.querySelector("#pick-list .pick-row").click();
+        await S.until(() => conv.harness === arg.gpt);
+        return {
+          name: AS.config.agents[arg.gpt].name,
+          first,
+          after,
+          closed: $("picker").hidden,
+          model: Services.prefs.getStringPref(pref(arg.gpt, "model"), ""),
+          said: conv.messages.length,
+        };
+      } finally {
+        clear();
+        done();
+      }
+    `,
+      { path: c.path, claude: c.claude, gpt: c.gpt, ids: [c.claude, c.gpt], url: `${www()}/zen-ux/links.html?nolist`, run }
+    );
+    const row = [{ name: out.name, effort: null, current: false }];
+    assert.deepEqual(out, { name: out.name, first: row, after: row, closed: true, model: "", said: 0 });
+  } finally {
+    await useMock();
+  }
+});
+
 test("the picker reads one agent's models at a time, and each agent's at most once a minute, however often it opens and changes tabs; with no agents, as in a dev profile, and for a name that isn't one, it starts nothing", async () => {
   await useMock();
   const c = switchConfig("pace", { claude: ["--slow-session", "1"], gpt: ["--slow-session", "1"] });

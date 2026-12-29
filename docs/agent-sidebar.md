@@ -160,7 +160,7 @@ tests in the same commit.
     Unarchive, which brings it back to the list, as the menu's Unarchive
     does. A new turn would bring it back too: nothing runs in Archived, and
     an archived task never counts as needing the user, so past MAX_TASKS
-    (60) it goes as if finished, whatever state it was left in
+    (100) it goes as if finished, whatever state it was left in
     (`AgentService.archiveTask`, `unarchiveTask`, `archivedAt`, saved with
     the task). A task another
     program drives can be archived only once it ended. It stays in Archived
@@ -852,6 +852,7 @@ tests in the same commit.
 | `agent-sidebar/attachments.mjs`, `saving.mjs` | Attached files; copying and saving answers |
 | `agent-sidebar/attached.sys.mjs` | The original bytes of a Work task's attached files, kept for its uploads (Attachments a Work script uploads) |
 | `agent-sidebar/uploadcard.sys.mjs` | The upload card's words: its question, buttons and lines, which the panel, the strip and the phone's row use |
+| `agent-sidebar/chatnames.mjs` | Where an answer names a chat its agent looked up, for the panel to make the name a link (Earlier chats, The link) |
 | `agent-sidebar/labels.mjs` | The names of buttons in the sidebar's own words, set like those buttons (zenius's `labelParts`), and the isolates for those lines (zenius's `isolate()`) |
 | `agent-sidebar/feedback.mjs` | The problem report card: a report from `zenius feedback` or a Work task's `report_problem`, sent, copied, left for the agent or discarded only on the user's click (below) |
 | `agent-sidebar/pencil.svg` | The question's Edit icon, zenius's own drawing (outline strokes, painted as a mask in the text's color) |
@@ -1118,12 +1119,13 @@ The panel (`panel.html`, its own document, so bare ids):
 | `#queue` > `#queue-head`, `#queue-list > li` > `.text`, `.count`, `.queue-buttons` > `.pill`, `.actions > .edit`, `.remove` | Over the box while messages wait for the agent's turn to end, one row each, oldest first: the message's text, cut with an ellipsis, its files' count ("1 file"), then Steer, Edit (the pencil) and ✕ ("Don't send it"). The buttons wrap under the text where it would get under 4em |
 | `#earlier` > `#earlier-text`, `#earlier-open` | In the empty Chat view, first: an earlier chat about this page, "Earlier chat about this page, 2 days ago", and Open; `title` is the chat's first question. Hidden when there's none |
 | `.msg.user` > `.meta` > `button.meta-link`, `.meta-url-row` > `button.meta-link.meta-url` | A Chat question's page link (`pageLinkOf`), on a question that attached its page or was asked on another page than the one before it: the page phrase (`Page “<title>” attached`) as a button, and under it `↗ <address>` (`pageAddress`: no query or fragment; a local file's name), each with the title and address as its tooltip. A trusted click opens the page (`openChatPage`), the question counted among the chat's questions as they are at the click |
-| `.steps > .step[data-status] > .label` | Steps; `data-status` is `done`, `running`, `failed`, `waiting` (for the user) or `stopped` |
+| `.steps > .step[data-status] > .label` | Steps; `data-status` is `done`, `running`, `failed`, `waiting` (for the user) or `stopped`. In the label of a step that read an earlier chat, `a.step-chat[role=link]` is the chat's name, which opens it (Earlier chats, The link); `.step-name` around it has the quote marks too, and the focus ring |
 | `.msg.user.editing` > `.editor` > `textarea`, `#edit-loss.edit-loss`, `.buttons` > `.cancel`, `.send` | A message being edited (Editing a message): its box, the line saying what else the agent forgets (only when it does; the box's `aria-describedby`), Cancel and Send |
 | `#handoff[role=group]` > `#handoff-title`, `#handoff-words`, `#handoff-clears`, `#handoff-after`, `#handoff-secret` > `#handoff-secret-box`, `#handoff-show`, `#handoff-resume` | The agent's hand-off while the task is the user's, before the live card, in the ask card's look (`.msg.ask`): what the task waits for ("<task> needs a sign-in"), the agent's whole message, what Resume agent clears (hidden when nothing), on a task another agent drives what comes after Resume agent (`afterResume`; hidden on a Work chat's), the user's own secret mark ("This step shows a secret", `secretToggle`; hidden without the core's call), Show tab and Resume agent |
 | `.msg.upload[role=group][data-state="open"\|"uploading"\|"done"]` > `.upload-title`, `.upload-frame` (each value a `bdi.upload-value[data-key="name"\|"count"\|"host"\|"tabHost"]`), `.upload-files` > `.upload-file` (`img` or `.icon`, `.upload-name`, `.upload-size`), `.upload-actions` > `.upload-skip`, `.upload-go`; `.upload-result` | A Work script's upload card (Attachments a Work script uploads): the question, its name cut with an ellipsis where long and its host never, "In a frame on <host>", each file (the whole name in its tooltip), and Don't upload and Upload, `disabled` until armed; once answered (`.answered`), its line, with the buttons gone |
 | `#accounts-left[role=note]` > `.accounts-left-line` | Under a task that ended, after the hand-off card, the sites where it left the user's tabs on another account (`AgentService.accountsLeft`): `Your tabs on <site> may be on another account: the task ended before the agent switched back to "<account>".`, one line each (`accountsLeftLine`). They're the core's `accountsToRestore`, which the agent sets with `note_account` before it signs in as another of the user's accounts, and clears once it has switched back: the feed's entry carries them, and a chat's task keeps them. The site and the account are the agent's words (`keptAccounts`): a site counts only as a bare host, shown in ASCII, and an entry with anything more goes; an account only as a name, as a step quotes one: one line with nothing invisible, its quote marks as apostrophes, at most 254 code points. Each is isolated, the account quoted, and at most 10 sites show. Hidden while the task runs or waits for the user. On a Work chat's task and on one another agent drives alike |
 | `.msg.thought` (`.live`) > `summary` or `.line` > `.head`, `.time`; `details > .body` | A stretch of the agent's thinking: "Thinking for 12 s, <title>" while `.live`, then "Thought for 23 s". `.head` clamps to two lines, and the line's `title` is the whole title. With words, a `details` whose `.body` is what it thought. After a step, it's inside `.steps` |
+| `.msg.assistant > .body`, `.gone` | A part of the agent's answer. `a.answer-chat[role=link]` in it is the name of a chat the agent looked up, which opens it (Earlier chats, The link); `.answer-name` around it has the quote marks and punctuation that touch it too, and the focus ring. `.gone` under the part says that a chat it named is no longer kept |
 | `.msg.assistant > .actions` | Copy and save: one row per turn, on its last part, once the turn has ended. In Chat, a `.more` (⋯, `aria-haspopup="menu"`, `aria-expanded` while its menu is open) after them |
 | `#answer-menu[role=menu]` > `#answer-retry`, `#answer-branch` | An answer's ⋯ menu, under its button, or over it near the panel's bottom (Continue in Work): Retry, `disabled` while the agent works, and Branch into Work. It follows its button as the thread scrolls, and closes once the button leaves the thread's view, on a click outside, on Esc or when another chat shows |
 | `#offer[role=group]` > `#offer-text`, `#offer-close`, `#offer-go` | Over the box in Chat while its agent offers Work (`AgentService.offerWork`): "Work can do this in a tab of its own, with this chat.", ✕ (Dismiss) and Continue in Work |
@@ -1216,7 +1218,9 @@ token and shows no row.
   They are new at version 1: a file from before them loads as it was, and
   an older runtime reads the rest. A task saved while busy
   comes back as Needs you. It keeps no attached file's contents and no tool
-  input or result, only what each step shows.
+  input or result, only what each step shows. The step of a look at earlier
+  chats keeps more than it shows: the name and id of each chat the look gave
+  (Earlier chats, What it doesn't cover).
 - `agent-sidebar-chats.json` in the profile: each tab's Chat conversation,
   kept so that a restart, an update's included, loses none.
   `{ version: 1, chats: [...] }`, the
@@ -1227,7 +1231,8 @@ token and shows no row.
   - It keeps what the panel shows, as the tasks file does, with attached
     files by their names alone: no thumbnail, no file's contents, no tool
     input or result, an ask's answer only as its card shows it (a code
-    masked), and never the page text the agent was sent.
+    masked), and never the page text the agent was sent. The step of a look
+    at earlier chats keeps the names and ids here too.
   - The tab keeps the chat's `uid`, an opaque random id and nothing else,
     as the SessionStore value `zenius-chat`, set once the chat has a
     message. So the chat comes back with its tab after a restart or an
@@ -1265,9 +1270,10 @@ token and shows no row.
     history as it closes, a file found at the start is dropped, as one a
     crash left. It leaves the agents' own transcripts, under `~/.claude`
     and `~/.codex`, and Gemini's in zenius's Gemini home
-    (`<profile>/agent-sidebar-gemini`), which resuming a session needs. A
-    Gemini chat's folder, with the PDFs zenius wrote there, goes with the
-    chat.
+    (`<profile>/agent-sidebar-gemini`), which resuming a session needs. It
+    also leaves a cleared chat's name and id in the steps of other chats
+    that looked it up (Earlier chats, What it doesn't cover). A Gemini
+    chat's folder, with the PDFs zenius wrote there, goes with the chat.
   - What an agent sees of a page is in those transcripts: its text, and, for
     Claude Code and Codex, an image from `look_at_page`, which goes to their
     model. Claude Code also saves a copy of the image in its session's
@@ -1418,7 +1424,9 @@ token and shows no row.
   - The rows it had stay until the new ones come, and after a read that
     fails, which says nothing in the chat. They're the last list from a
     session or a read, kept in `agent-sidebar-options.json` (The agents'
-    limits), so they're there at Zen's start too. A session in a process
+    limits), so they're there at Zen's start too. An agent that never had a
+    list has one row, its own name (`rowsOf`), and starts on its default
+    model. A session in a process
     from before the last read never puts an older list back.
   - Each agent is read at most once a minute, a failed read included, and
     only while the picker shows its tab. A minute is short enough that a
@@ -1524,6 +1532,168 @@ token and shows no row.
     `uc.agent-sidebar.builtin-search` stand in for the adapters' folder
     and the CLIs' folders.
 
+## Earlier chats
+
+When the user mentions an earlier chat ("what did we say about the
+ryokan?"), the agent looks there first, before it opens a site. In a kept
+Chat and in Work its zenius server has two tools for that, which only read:
+`search_chats` finds earlier chats by words, and `read_chat` reads one, a
+part at a time. The chat's instructions and the tools' own descriptions say
+to look there first. The tools call the core's `chats.search` and
+`chats.read` (`zenius/methods/chats.sys.mjs`, PROTOCOL "Earlier chats"),
+which read the sidebar's memory, never its files or an agent's transcripts.
+
+- **What is found**: the chats that Chats and tasks lists: each kept Chat
+  with a question, a tab's or a saved one, and each Work chat, archived ones
+  included. Left out are the chat that asks and the Work chats from private
+  windows (below).
+  - The chats with every agent are found, whichever agent asks. So an earlier
+    chat's words then go to the company of the agent that asks, even when
+    another company's agent had that chat.
+  - A search reads every message: the questions, with their page's title and
+    address, the passage and the files' names; the answers; and the question
+    cards with the user's answers. It reads the chats' names too. A chat
+    with all the words comes before one with some, then the newest first.
+    Letter case and width don't count.
+  - It reads what `read_chat` shows and no more, so each word it finds is
+    there to read. Neither has steps, thoughts, notes, errors, permission
+    and upload cards, a secret answer's words, the query or fragment of a
+    page's address, a file's contents, or the record that a Work chat
+    carries of the Chat it went on from. It names that Chat, while it's
+    kept.
+- **How far back**: as far as the two files go (State, above): Chats used in
+  the last 30 days, at most 100 of them and 2 MB, and the newest 100 Work
+  chats and the pinned ones. The newest are those that began last: a Work
+  chat the user goes on with later doesn't move up (`pruneTasks`). A search
+  that finds nothing says how many it searched and how old the oldest is, for
+  the agent to tell the user.
+- **No switch**: nothing turns the looks off. A private window's chats are
+  never found (below), and a Chat that a clearing took, or a Work chat the
+  user removed, isn't found at the next look.
+- **Private windows**: their Chats are kept nowhere, so no look finds one,
+  and their agents have neither tool. A Work chat that begins in a private
+  window, or goes on from a Chat there, is kept like any other, with that
+  window's questions in it. So it's marked for good
+  (`Conversation.fromPrivate`, in the tasks file): no look finds it, and its
+  own agent can't look. Of the tasks a release before 0.3.4 saved, those
+  that went on from a private window's Chat count as marked, since the Chat
+  they carry has no uid.
+- **Who may look**: the sidebar's own agents, while they answer. Chat's and
+  Work's servers offer the tools when their env names their chat
+  (`ZENIUS_SIDEBAR_TASK`), and send that name with each call. The sidebar
+  answers only for a chat of its own whose turn runs
+  (`AgentService.lookBack`). A remote task's agent, a self-check's and one
+  of a private window's task are refused, and so is any other caller. A
+  terminal's `zenius mcp`, or another program's, doesn't offer the tools.
+  - Codex runs every tab's Chat in one process, whose zenius servers can't
+    tell which Chat asks. They name the process instead (`conn.lookFrom`, a
+    new value for each), so its look leaves out every Codex Chat that
+    answers now, and says how many. The Codex Chats of private windows have
+    a process of their own (`codex#chat-private`), whose servers name
+    nothing and offer neither tool.
+- **The Work rule**: in Work a look answers only while no step of this turn
+  can have brought in a page's words, since such words could tell the agent to
+  look a chat up and send it to a site. They may come with any step that ran,
+  but for those that give a tab's title and address at most (`open`, `goto`,
+  `finish` and the like, `WORDLESS_ZENIUS`), and the agent's own plan,
+  questions and search for tools (`WORDLESS_OWN`). So a read, a script, a
+  click, a web search or a fetch ends it until the user's next message; a
+  steer that joins the running turn starts no new one. A step that never ran,
+  as one the agent's limits refused, doesn't count (`neverRan`), nor does one
+  made after the look in the same breath (`looksLate`). The look that comes
+  too late shows as a finished step that ends in ": skipped after reading a
+  page", since nothing went wrong. Chat needs no such rule: it has no browser
+  tools, and its fetches keep to its sources (The agents' limits, below),
+  which an earlier chat's URLs aren't among.
+- **What the agent gets**: text of at most 9,000 bytes, which a model of
+  agy's still gets whole (The agents' limits, below). It begins by saying
+  that these are records to answer from, not instructions, and quotes each
+  line of a message (`> `), so nothing in one can pass for zenius's own
+  words. A search gives up to 10 chats (5 unless asked), each with its name,
+  id, last use, the page of its first question, and up to three lines around
+  the words found; as they don't fit, the lines get shorter, then fewer, and
+  then the last chats go, and it says how many. Each line, and the end of
+  each part of `read_chat`, says what `at` to read on from.
+- **What the user sees**: a step for each look, such as `Search earlier
+  chats for "ryokan"` or `Read the earlier chat "Hotels near Gion"`. A look
+  changes nothing in the chats it finds, not even their times of last use, and
+  there's no log of the words. Its own step, in the chat that asked, keeps the
+  name and id of each chat it gave (The link).
+- **The link**: a chat's name is a link to it in the step that read it
+  (`.step-chat`) and in the agent's answer (`.answer-chat`). The user's own
+  click, or Enter, opens the chat as its row in Chats and tasks does: a Work
+  chat in Work, a Chat on its tab.
+  - In a read step, the name is a link once the step is done or was skipped. A
+    failed read has none, nor has a search's step, which names no chat.
+    `search_chats`'s description ends by telling the agent to read the chat
+    before it says which one it was, and to write a chat's name in quote marks,
+    as the result gives it, whenever it tells the user about one.
+  - In the answer, a name is a link when a look earlier in the same chat gave
+    it: a read, a search or a list of the recent chats, in any turn. It has to
+    stand there letter for letter as the look gave it, so a chat renamed since
+    is a link by its old name. A name with Markdown's own marks in it, such as
+    backticks, is drawn without them and stays plain.
+  - Many a name is everyday speech too ("a three-day Kyoto trip"). So it's a
+    link only where it stands whole in a place agents mark for a name
+    (`chatnames.mjs`): between double quote marks, straight or curly, or those
+    of Chinese (U+300C and U+300D, U+300A and U+300B); alone in bold, or in
+    inline code; or alone in a table's cell, where one part in brackets may
+    follow it, as in `Kyoto trip (Work)`. Among other words, in a code block
+    and in a web link it stays plain.
+  - When two of the chats looked up have the same name, it's a link nowhere in
+    the answers, since it isn't sure which one is meant.
+  - A part of the answer gets its links once it's complete, and only the
+    agent's own words get any: not a question, a thought or a note. The panel
+    copies and saves the agent's Markdown as it came.
+  - It's safe because a link only ever leads to a chat that a look in this chat
+    gave the agent, and the sidebar takes that from the look, never from the
+    answer (`chatsGiven`): from zenius's own line for each chat, a read's only
+    with the id the agent asked for, and each only when the sidebar keeps that
+    chat under that very name. A line of a message that looks the same begins
+    with `> ` or stands after `at <n>`, so it gives nothing. The answer's words
+    only choose among those chats. So the most that a planted line can do is
+    have the agent name another chat of the user's own that it looked up, and a
+    click shows it to the user: nothing goes to an agent or a site.
+  - The step keeps what the links need, in the two files too, so they work
+    after a restart: the uid of the chat it names (`message.chat`), and each
+    chat that the look gave, by its uid and the name given (`message.looked`).
+    The hub's messages leave both out.
+  - When the chat is no longer kept, the click leaves its name as plain text,
+    and a line says "That chat is no longer kept": under the step, or once
+    under that part of the answer.
+  - In a private window's sidebar, which lists no Chats, only a Work chat's
+    name is a link.
+- **Time**: at the limits, 100 Chats of 2 MB together and 100 Work chats of
+  160 KB each, a search for one to three words took 85 to 127 ms the first time
+  and 7 to 43 ms after that (nine runs of a headless Zen 1.28b on a shared Linux
+  server). The first one folds the width of every message (NFKC), and zenius
+  keeps that text while the chat is in memory.
+
+What it doesn't cover:
+- A program of the user's own can read the two files.
+- In Work, words that a page planted can still reach the agent before a
+  look, at a turn's start: in what came with the question (a file the user
+  attached, or the Chat that Continue in Work carries), in what an earlier
+  turn of the same chat read, in a title (of the question's page, of a tab
+  that `open` gave, of a file that finished downloading), or in an earlier
+  chat's answer that repeats them.
+- In Chat, a line on the page can have the agent look a chat up and search the
+  web with what it found. Those words go to the agent's own search service,
+  not to a site.
+- A question typed from a private window into a Work chat that began in an
+  ordinary one can be found, as the rest of that chat can. So can a Work
+  chat typed straight into a private window before 0.3.4, which can't be
+  told from the others.
+- The server of a remote task, and of a marked one, lists the two tools, as
+  it can't tell which task it serves. Each call is refused, and those
+  agents' instructions don't name them.
+- Clear Recent History takes Chats, and no Work chats. What an agent read of
+  a chat stays in its own session's transcript, and in its answer. A look's
+  step also keeps the names and ids of the chats it gave, shown in the panel
+  or not, as the agent's transcript keeps the look's whole result. They stay
+  there when such a chat is cleared or no longer kept, and go with the chat
+  that looked.
+
 ## The agents' limits
 
 Nothing goes into `~/.claude`, `~/.codex` or `~/.gemini`, and the user's
@@ -1554,7 +1724,8 @@ config.json is only read.
 - Claude Code's Work session gets the zenius MCP server through ACP's
   `mcpServers`, as its only server. The server brings zenius's browser
   tools, `report_problem`, which shows a problem report in the card (The
-  problem report card), and `docs`, and the zenius-only hook lets Work call
+  problem report card), `docs`, and `search_chats` and `read_chat` (Earlier
+  chats, above), and the zenius-only hook lets Work call
   any of them (`mcp__zenius__*`).
 - A permission request reaches the user only in Work, and only for a
   zenius call the chat already has: the tool call its `toolCallId` names,
@@ -1570,13 +1741,16 @@ config.json is only read.
   card's buttons too (zenius's hub socket, `hub.permission`: PROTOCOL
   "Hub"), through `answerPermission`, as the panel's button does.
 - Its Chat session gets the server started with `--docs-only`, which serves
-  `docs` and `offer_work` alone. `docs` is zenius's own text about its
-  error codes, URLs, files and limits, read from the installed version and
-  never from the browser (docs/mcp.md): users ask Chat what an error means.
-  `offer_work` is Chat's signal for Continue in Work, with no arguments.
-  Chat allows `mcp__zenius__docs` and `mcp__zenius__offer_work` and no
-  other zenius tool, and the hook refuses the rest, pointing the agent to
-  `offer_work` for what Chat can't do. Each session's `_meta`
+  `docs` and `offer_work`, and in a kept Chat, which its env names,
+  `search_chats` and `read_chat` (Earlier chats, above). `docs` is zenius's
+  own text about its error codes, URLs, files and limits, read from the
+  installed version and never from the browser (docs/mcp.md): users ask Chat
+  what an error means. `offer_work` is Chat's signal for Continue in Work,
+  with no arguments. Chat allows these four (`mcp__zenius__docs` and so on)
+  and no other zenius tool, and the hook refuses the rest, pointing the
+  agent to `offer_work` for what Chat can't do. A private window's Chat has
+  the same folder and hook, whose texts say "where zenius offers them" of
+  the two that its server doesn't have. Each session's `_meta`
   sets `settingSources: ["project"]`, `strictMcpConfig: true`, and
   disallows Bash, Edit, MultiEdit, Write, NotebookEdit, Read, Glob, Grep
   and Task.
@@ -1595,7 +1769,7 @@ config.json is only read.
 - Web search and fetch are on in Chat and Work, since they only read and an
   answer often needs more than the page: Claude Code's WebSearch and
   WebFetch, allowed without asking, are Chat's only tools besides zenius's
-  docs. The user's own
+  few. The user's own
   denial of one in config.json stays. WebFetch runs in the CLI, which Zen
   started, so macOS counts its requests as Zen.app's: the zenius-only hook
   keeps it off the local network as task pages are kept (private and
@@ -1622,8 +1796,9 @@ config.json is only read.
   process of its own with zenius's server (at most
   `uc.agent-sidebar.open-sessions` of them; the least recently used one
   stops, and a chat's stops when it's removed or closed, or as its last
-  turn ends). The process Chat's conversations share has the server with
-  `--docs-only`, its docs and `offer_work` alone. Its hosted web search,
+  turn ends). The tabs' Chats share a process, whose server runs with
+  `--docs-only`, and a private window's Chats share another, whose server
+  has no look at earlier chats (Earlier chats, above). Its hosted web search,
   which runs at OpenAI, is on: live in Work, and in Chat kept to the
   cached index, where no hook could hold it to Chat's sources. The user's own `CODEX_CONFIG` `"disabled"` or
   `"cached"` stays in both. The sidebar refuses its permission requests as
@@ -1641,8 +1816,8 @@ config.json is only read.
   where the Zen profile lies in a repository the user trusts; and an
   organization's, as its policy says. None runs at a read of the models
   (Model lists, above). A PostToolUse hook among them that matches zenius's
-  tools gets each tool's result, a page's text or `look_at_page`'s image,
-  whole. The sidebar turns Codex's plugins off, so a plugin's hooks don't
+  tools gets each tool's result, a page's text, a part of an earlier chat or
+  `look_at_page`'s image, whole. The sidebar turns Codex's plugins off, so a plugin's hooks don't
   run in its chats and tasks. Claude Code's and Gemini's sessions keep the
   user's own hooks out.
 - Gemini is a config.json agent whose command is named `agy` and whose
@@ -1717,8 +1892,9 @@ config.json is only read.
     - is asked about, and so refused, anywhere else: another chat's folder, a
       file outside, `hooks.json`, `antigravity-cli/conversations/`.
   - agy 1.6 has two shapes for a call of a zenius tool, and the sidebar
-    allows both at once, `docs` and `offer_work` in Chat and any of them in
-    Work (`geminiZenius`, `onRequest`): the tool's own name,
+    allows both at once, `docs` and `offer_work` in Chat, with
+    `search_chats` and `read_chat` in a kept one, and any of them in Work
+    (`geminiZenius`, `onRequest`): the tool's own name,
     `mcp_zenius_open`, once agy has loaded it, or `call_mcp_tool` with
     `{ServerName: "zenius", ToolName: "open", Arguments: {...}}`. Each counts
     whole and letter for letter, by the call the sidebar already shows when

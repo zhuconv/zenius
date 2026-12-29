@@ -58,6 +58,9 @@ function allowsWeb(options) {
   }
 }
 
+// zenius's tools that Chat's allow list names (workspace.sys.mjs's ZENIUS_TOOLS).
+const CHAT_ZENIUS = ["docs", "offer_work", "search_chats", "read_chat"].map(tool => `mcp__zenius__${tool}`);
+
 // Zen's own environment gets these; none may reach an agent.
 const CANARIES = { SSH_AUTH_SOCK: "/zenius-canary/agent.sock", NODE_OPTIONS: "--require=/zenius-canary/x.js", ZENIUS_SIDEBAR_CANARY: "1" };
 
@@ -171,14 +174,16 @@ function open(harness, kind) {
   );
 }
 
-test("a Claude Code session's limits are set in memory over config.json's: settingSources ['project'], strict MCP, only web search and fetch, zenius's docs and offer_work in Chat, zenius's tools and web search and fetch in Work", async () => {
+test("a Claude Code session's limits are set in memory over config.json's: settingSources ['project'], strict MCP, only web search and fetch, zenius's docs, offer_work and the look at earlier chats in Chat, zenius's tools and web search and fetch in Work", async () => {
   const chat = await open("claude", "chat");
   const work = await open("claude", "work");
   const [chatParams, workParams] = requests(join(dir, "claude.log"), "session/new");
   const ws = join(chat.profile, "agent-sidebar-workspace", "claude");
 
   // Chat: web search and fetch, and zenius's docs and offer_work from a
-  // server that serves them alone, with no task.
+  // server that serves them alone, with no task. This Chat isn't kept, as a
+  // private window's: its server has no chat to name either, so it offers no
+  // look at earlier chats, which the allow list names for every Chat.
   assert.equal(chatParams.cwd, join(ws, "chat"));
   assert.deepEqual(
     chatParams.mcpServers.map(s => [s.name, s.command, s.args, s.env.map(e => e.name)]),
@@ -188,7 +193,7 @@ test("a Claude Code session's limits are set in memory over config.json's: setti
   assert.deepEqual(c.settingSources, ["project"]);
   assert.equal(c.strictMcpConfig, true);
   assert.deepEqual(c.tools, WEB);
-  assert.deepEqual(c.allowedTools, ["mcp__zenius__docs", "mcp__zenius__offer_work", ...WEB]);
+  assert.deepEqual(c.allowedTools, [...CHAT_ZENIUS, ...WEB]);
   assert.deepEqual(c.mcpServers, {});
   for (const tool of ["Bash", "Read", "Write", "Edit", "Task", "Skill", "AskUserQuestion"]) {
     assert.ok(c.disallowedTools.includes(tool), `Chat denies ${tool}`);
@@ -196,7 +201,7 @@ test("a Claude Code session's limits are set in memory over config.json's: setti
   allowsWeb(c);
   assert.equal(c.allowDangerouslySkipPermissions, false);
   assert.equal(c.settings.permissions.defaultMode, "dontAsk");
-  assert.deepEqual(c.settings.permissions.allow, ["mcp__zenius__docs", "mcp__zenius__offer_work", ...WEB]);
+  assert.deepEqual(c.settings.permissions.allow, [...CHAT_ZENIUS, ...WEB]);
   // Chat's hooks name the folder of its sessions' lists of URLs it may
   // fetch, and its PostToolUse hook adds
   // search hits to them.
@@ -334,19 +339,21 @@ test("the zenius-only hook: web search and fetch run in Chat and Work, but WebFe
   assert.match(webFetch("chat", "https://10.0.0.7/"), /Tell the user you can't read that page here/);
   assert.equal(hook("work", "mcp__zenius__open", { url: "https://example.com/" }), "runs");
   assert.equal(hook("work", "ToolSearch", { query: "select:WebFetch" }), "runs");
-  assert.match(hook("chat", "mcp__zenius__open"), /whose only tools are web search, web fetch, zenius's docs and offer_work, which offers the user Continue in Work for what Chat can't do/);
+  assert.match(hook("chat", "mcp__zenius__open"), /whose only tools are web search, web fetch, zenius's docs, offer_work, which offers the user Continue in Work for what Chat can't do, and, where zenius offers them, search_chats and read_chat, which read the user's earlier chats/);
   // The agent's look at its page runs as its reads do: at once in Work, and
   // never in Chat.
   for (const tool of ["read_page", "look_at_page"]) {
     assert.equal(hook("work", `mcp__zenius__${tool}`, {}), "runs", tool);
-    assert.match(hook("chat", `mcp__zenius__${tool}`, {}), /whose only tools are web search, web fetch, zenius's docs and offer_work/, tool);
+    assert.match(hook("chat", `mcp__zenius__${tool}`, {}), /whose only tools are web search, web fetch, zenius's docs, offer_work, which offers the user Continue in Work for what Chat can't do, and, where zenius offers them, search_chats and read_chat, which read the user's earlier chats/, tool);
   }
   // zenius's problem report tool comes with its server: a Work session's to
-  // call, and never Chat's, whose zenius tools are its docs and offer_work.
+  // call, and never Chat's, whose zenius tools are the few of CHAT_ZENIUS.
   assert.equal(hook("work", "mcp__zenius__report_problem", { line: "page.click timed out on a visible button" }), "runs");
-  assert.match(hook("chat", "mcp__zenius__report_problem", { line: "x" }), /whose only tools are web search, web fetch, zenius's docs and offer_work/);
+  assert.match(hook("chat", "mcp__zenius__report_problem", { line: "x" }), /whose only tools are web search, web fetch, zenius's docs, offer_work, which offers the user Continue in Work for what Chat can't do, and, where zenius offers them, search_chats and read_chat, which read the user's earlier chats/);
   assert.equal(hook("chat", "mcp__zenius__docs", { topic: "errors" }), "runs");
   assert.equal(hook("chat", "mcp__zenius__offer_work", {}), "runs");
+  assert.equal(hook("chat", "mcp__zenius__search_chats", { words: "Kyoto" }), "runs");
+  assert.equal(hook("chat", "mcp__zenius__read_chat", { id: "x" }), "runs");
   assert.match(hook("chat", "ToolSearch"), /isn't available in the sidebar's Chat/);
   // Work offers its model AskUserQuestion (CLAUDE_WORK_TOOLS). Past the hook,
   // the call goes on to canUseTool and the sidebar's card (elicitation/create).
@@ -407,9 +414,9 @@ test("the zenius-only hook and what each mode offers can't drift apart: every bu
       }
     }
   }
-  // zenius's tools: Work allows its server by name, Chat its docs and offer_work alone.
+  // zenius's tools: Work allows its server by name, Chat its few alone.
   assert.deepEqual(offered.work.allowedTools.filter(tool => tool.startsWith("mcp__")), ["mcp__zenius"]);
-  assert.deepEqual(offered.chat.allowedTools.filter(tool => tool.startsWith("mcp__")), ["mcp__zenius__docs", "mcp__zenius__offer_work"]);
+  assert.deepEqual(offered.chat.allowedTools.filter(tool => tool.startsWith("mcp__")), CHAT_ZENIUS);
   assert.equal(hook("work", "mcp__zenius__open"), "runs");
   assert.match(hook("chat", "mcp__zenius__open"), /isn't available/);
   for (const kind of ["chat", "work"]) {
@@ -765,7 +772,8 @@ test("Codex is on by default, its limits merged in memory with zenius's server i
   assert.deepEqual(off.available, { ok: false, reason });
   assert.deepEqual(off.claude, { ok: true, reason: "" });
   assert.equal(off.preferred, "claude");
-  assert.deepEqual(off.running, ["codex#chat", `codex#work:${work.uid}`], "this test proves nothing unless both processes still run");
+  // This Chat isn't kept, so it runs in the private windows' process.
+  assert.deepEqual(off.running, ["codex#chat-private", `codex#work:${work.uid}`], "this test proves nothing unless both processes still run");
   assert.equal(off.error, refusal, "a new Codex chat, with Codex's processes running");
   assert.deepEqual(off.last, { role: "error", text: refusal }, "the open Codex chat's next question");
   assert.equal(lines(join(dir, "codex.log")).filter(e => e.event === "start").length, 2, "a Codex process started while the user had it off");
@@ -939,7 +947,7 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   }
   assert.match(hookOf(result.hooks, "read_file"), /gemini-read\.mjs' '[^']+\/agent-sidebar-workspace\/gemini'/, "a read is judged by gemini-read.mjs");
   assert.equal(decision("read_file"), "deny", "a read it can't place");
-  for (const name of ["call_mcp_tool", "mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open", "mcp_zenius_look_at_page"]) {
+  for (const name of ["call_mcp_tool", "mcp_zenius_docs", "mcp_zenius_offer_work", "mcp_zenius_open", "mcp_zenius_look_at_page", "mcp_zenius_search_chats", "mcp_zenius_read_chat"]) {
     assert.equal(decision(name), "ask", name);
   }
   // Every tool of agy 1.6's that reaches past the session, and names close to the ones it runs or asks about.
@@ -970,7 +978,9 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   assert.equal(dirname(chatParams.cwd), join(ws, "chat"));
   assert.deepEqual(result.chat.files, ["AGENTS.md", "GEMINI.md"]);
   assert.ok(result.chat.same, "GEMINI.md and AGENTS.md say the same");
-  assert.match(result.chat.text, /Your only tools here are web search, and read_file for the PDFs in this folder/);
+  const looks = "where zenius offers them, search_chats and read_chat, which read the user's earlier chats in this sidebar";
+  assert.ok(result.chat.text.includes(`Your only tools here are web search, read_file for the PDFs in this folder that the attached page's text names and, ${looks}.`), result.chat.text);
+  assert.ok(workText.includes(`- You also have, ${looks}. They answer only at the start of a turn, before you read a page.`), workText);
   assert.doesNotMatch(result.chat.text, /fetch/i);
   assert.ok(!existsSync(result.chat.folder), "the chat's folder went with it");
   // agy reads without asking in its process's folder too: an empty one,
@@ -1001,7 +1011,7 @@ test("Gemini (agy acp, known by its name) runs on zenius's arguments and a Gemin
   assert.equal(result.effort, "high");
 });
 
-test("what Gemini's calls come to, each judged before it runs: commands, edits, file writes, subagents, schedules, workflows and a tool zenius doesn't know, one loaded under an mcp_zenius_ name too, are refused by the hook, the sidebar unasked, and the turn goes on; web search, its plan, its question and zenius's docs as resources run; zenius's docs and offer_work run in Chat and none of its other tools, any of them in Work", async () => {
+test("what Gemini's calls come to, each judged before it runs: commands, edits, file writes, subagents, schedules, workflows and a tool zenius doesn't know, one loaded under an mcp_zenius_ name too, are refused by the hook, the sidebar unasked, and the turn goes on; web search, its plan, its question and zenius's docs as resources run; zenius's docs and offer_work run in Chat and none of its other tools, the look at earlier chats among them in a Chat that isn't kept, any of them in Work", async () => {
   const gemini = geminiAgent("gemini-calls");
   const refused = {
     run_command: { CommandLine: "touch made-by-command" },
@@ -1037,10 +1047,10 @@ test("what Gemini's calls come to, each judged before it runs: commands, edits, 
        await sent;
      }
      // The sidebar's own answer: its refusal ends agy's turn.
-     for (const tool of ["docs", "offer_work", "open", "script"]) {
+     for (const tool of ["docs", "offer_work", "open", "script", "search_chats", "read_chat"]) {
        await A.send(chat, { question: "TOOL:mcp_zenius_" + tool + ' {"toolSummary":"A call"}' });
      }
-     for (const tool of ["docs", "open", "look_at_page", "script", "finish"]) {
+     for (const tool of ["docs", "open", "look_at_page", "script", "search_chats", "finish"]) {
        await A.send(work, { question: "TOOL:mcp_zenius_" + tool + ' {"toolSummary":"A call"}' });
      }
      return { answers: [chat, work].map(c => c.messages.filter(m => m.role === "assistant")[0]?.text), rows: rows(chat, work), errors: errors(chat, work), offered: !!chat.workOffer || chat.messages.some(m => m.zen === "offer_work") };`,
@@ -1055,7 +1065,7 @@ test("what Gemini's calls come to, each judged before it runs: commands, edits, 
   assert.deepEqual(made.slice(0, 2 * unasked.length).map(c => [c.name, c.end]), [...unasked, ...unasked], "in Chat, then in Work");
   assert.deepEqual(
     made.slice(2 * unasked.length).map(c => [c.name.replace("mcp_zenius_", ""), c.end]),
-    [["docs", "ran"], ["offer_work", "ran"], ["open", "sidebar"], ["script", "sidebar"], ["docs", "ran"], ["open", "ran"], ["look_at_page", "ran"], ["script", "ran"], ["finish", "ran"]]
+    [["docs", "ran"], ["offer_work", "ran"], ["open", "sidebar"], ["script", "sidebar"], ["search_chats", "sidebar"], ["read_chat", "sidebar"], ["docs", "ran"], ["open", "ran"], ["look_at_page", "ran"], ["script", "ran"], ["search_chats", "ran"], ["finish", "ran"]]
   );
   assert.ok(result.offered, "offer_work raises the offer");
   assert.deepEqual(lines(gemini.log).filter(e => e.event === "ran" && e.name === "ask_question").map(e => e.answer), [{ action: "accept", content: { q1: "2" } }, { action: "accept", content: { q1: "2" } }]);
@@ -1213,20 +1223,79 @@ test("a call is zenius's by its whole name and shape, in the call the sidebar al
 });
 
 test("every tool zenius's server offers is one Gemini may call in Work, so a new one can't be left out", async () => {
-  // Chat's offer_work and the launcher's script aren't in a plain server's list.
-  const run = spawnSync(process.execPath, [CLI, "mcp"], {
+  // Chat's offer_work and the launcher's script aren't in this server's list.
+  const run = spawnSync(process.execPath, [CLI, "mcp", "--sidebar"], {
     input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`,
-    env: { ...process.env, ZENIUS_INSTANCE: "zenius-no-such-zen" },
+    env: { ...process.env, ZENIUS_INSTANCE: "zenius-no-such-zen", ZENIUS_SIDEBAR_TASK: "a-work-chat" },
     encoding: "utf8",
   });
   const offered = run.stdout.trim().split("\n").map(line => JSON.parse(line)).find(m => m.id === 2).result.tools.map(tool => tool.name);
-  assert.ok(offered.length > 15, offered.join(" "));
+  assert.ok(offered.length > 15 && offered.includes("search_chats"), offered.join(" "));
   const unknown = await chrome(
     `const { geminiZenius } = ChromeUtils.importESModule("chrome://userscripts/content/agent-sidebar/workspace.sys.mjs");
      return arg.names.filter(name => geminiZenius("mcp_zenius_" + name, {})?.tool !== name);`,
     { names: [...new Set([...offered, "script", "offer_work"])] }
   );
   assert.deepEqual(unknown, [], "workspace.sys.mjs's ZENIUS_NAMES lacks these");
+});
+
+test("Gemini may look earlier chats up in a kept Chat, whose server names it, and never in one that isn't; in Work the look answers after a tab opens or a call that was refused, and not after a page's or the web's words, by agy's own step shapes", async () => {
+  const gemini = geminiAgent("gemini-looks");
+  const LATE = "search_chats and read_chat work only at the start of a turn in Work, before you read a page";
+  // Each turn waits on the agent's question, so the look is asked while it runs.
+  const waits = 'TOOL:ask_question {"questions":[{"question":"go on?","options":["yes"],"is_multi_select":false}]}';
+  const zen = (tool, args = {}) => `TOOL:mcp_zenius_${tool} ${JSON.stringify({ toolSummary: "A call", ...args })}`;
+  const turns = {
+    "open and goto": [zen("open", { url: "https://example.com/" }), zen("goto", { url: "https://example.com/two" })],
+    "its plan": ['TOOL:update_steps {"steps":[]}'],
+    "a command the hook refused": ['TOOL:run_command {"CommandLine":"ls"}'],
+    "a file the hook refused": [`TOOL:read_file ${JSON.stringify({ Path: join(dir, "config.json") })}`],
+    "read_page": [zen("read_page")],
+    "read_page, by call_mcp_tool": ['TOOL:call_mcp_tool {"ServerName":"zenius","ToolName":"read_page","Arguments":{}}'],
+    "a web search": ['TOOL:search_web {"query":"zen"}'],
+  };
+  const result = await withGemini(
+    gemini,
+    `const kept = A.chatForTab();
+     kept.harness = "gemini";
+     const other = chatIn();
+     const work = chatIn("work");
+     for (const conv of [kept, other]) {
+       for (const tool of ["search_chats", "read_chat"]) await A.send(conv, { question: "TOOL:mcp_zenius_" + tool + ' {"toolSummary":"A call"}' });
+     }
+     const looks = {};
+     for (const [name, calls] of arg.turns) {
+       const sent = A.send(work, { question: [...calls, arg.waits].join("\\n") });
+       const ask = await until(() => work.messages.find(m => m.role === "ask" && m.answer === null));
+       const { refused } = A.lookBack(work.uid, { tool: "search_chats", args: { words: "Kyoto" } });
+       looks[name] = refused ? (refused.startsWith(arg.late) ? "late" : refused) : "answers";
+       A.answerAsk(work, ask, { q1: { picks: ["1"], text: "" } });
+       await sent;
+     }
+     return { looks, errors: errors(kept, other, work), uids: [kept.uid, work.uid], unkept: other.uid ?? null };`,
+    { turns: Object.entries(turns), waits, late: LATE }
+  );
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(calls(gemini.log).slice(0, 4).map(c => [c.name, c.end]), [
+    ["mcp_zenius_search_chats", "ran"],
+    ["mcp_zenius_read_chat", "ran"],
+    ["mcp_zenius_search_chats", "sidebar"],
+    ["mcp_zenius_read_chat", "sidebar"],
+  ]);
+  const names = requests(gemini.log, "session/new").map(p => p.mcpServers.find(s => s.name === "zenius").env.find(e => e.name === "ZENIUS_SIDEBAR_TASK")?.value ?? null);
+  assert.deepEqual(names, [result.uids[0], null, result.uids[1]], "the kept Chat's and the Work chat's servers name their chat");
+  assert.equal(result.unkept, null);
+  const told = requests(gemini.log, "session/new").map(p => p._meta.antigravity.systemPrompt.append.includes("When the user mentions an earlier chat, look it up with search_chats before anything else."));
+  assert.deepEqual(told, [true, false, true]);
+  assert.deepEqual(result.looks, {
+    "open and goto": "answers",
+    "its plan": "answers",
+    "a command the hook refused": "answers",
+    "a file the hook refused": "answers",
+    "read_page": "late",
+    "read_page, by call_mcp_tool": "late",
+    "a web search": "late",
+  });
 });
 
 test("Gemini reads only the files in its own chat's folder, by where a path leads and not by its letters: its own, one a link in the folder leads to there, and on a disk that doesn't tell them apart one in other letter case; another chat's, one by .. or by a link out, one outside, agy's own state, a relative path, a file: URL, a missing file and the folder itself are refused unasked, and the turn goes on", async () => {
@@ -2431,7 +2500,7 @@ test("removing a Codex Work chat stops its own process at once, and one removed 
      const shared = chat.conn;
      A.forget(chat);
      await sleep(300);
-     return { own, atOnce, idleExited, asked, busyAtRemoval, busyExited, shared: { exited: !!shared.exited, stopping: !!shared.stopping, registered: A.conns.get("codex#chat") === shared } };`
+     return { own, atOnce, idleExited, asked, busyAtRemoval, busyExited, shared: { exited: !!shared.exited, stopping: !!shared.stopping, registered: A.conns.get(shared.slot) === shared } };`
   );
   assert.equal(out.own, true, "this test proves nothing unless the Work chat has a process of its own");
   assert.equal(out.asked, true, "this test proves nothing unless the turn waited on the user");

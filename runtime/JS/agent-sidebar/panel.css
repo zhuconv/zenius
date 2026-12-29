@@ -738,6 +738,8 @@ body.busy .msg.user > .actions {
   content: ")";
 }
 
+/* Under a part of an answer that named a chat no longer kept (linkChats). */
+.msg.assistant .gone,
 .msg.note {
   color: var(--muted);
   font-size: 12px;
@@ -1163,6 +1165,32 @@ body.busy .msg.user > .actions {
 .step[data-status="done"] .label,
 .step[data-status="stopped"] .label {
   color: color-mix(in srgb, var(--fg) 78%, var(--bg));
+}
+
+/* A chat's name as a link to it (chatLink): in the step that read the chat,
+ * and in an answer. */
+.step .step-chat,
+.msg.assistant .answer-chat {
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.step .step-chat:hover,
+.msg.assistant .answer-chat:hover {
+  text-decoration: underline;
+}
+
+/* The keyboard's ring goes around the name with its quote marks. Around the
+ * name alone, it covered the half of each that is next to the name. */
+.step .step-chat:focus-visible,
+.msg.assistant .answer-chat:focus-visible {
+  outline: none;
+}
+
+.step .step-name:has(> .step-chat:focus-visible),
+.msg.assistant .answer-name:has(.answer-chat:focus-visible) {
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
 }
 
 .step summary .label::after {

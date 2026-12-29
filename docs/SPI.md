@@ -582,7 +582,10 @@ copy: the danger is the page itself.
 
 ### The hub's socket (the core, reading the UI's sidebar and the input layer)
 
-`modules/hub.sys.mjs` serves the hub's socket (PROTOCOL "Hub"). It keeps
+`modules/hub.sys.mjs` serves the hub's socket (PROTOCOL "Hub"). What it
+reads of a chat, which chats there are and each message as the panel shows
+it, is in `modules/sidebarchats.sys.mjs`, which `chats.search` and
+`chats.read` use too (The sidebar's earlier chats, below). It keeps
 no state of the sidebar's or of the input layer's: it reads theirs, and acts
 only through the calls the panel's own presses make: Enter, Edit, an ask
 card's Send or Skip, a permission's button, Stop, Continue in Work, and a
@@ -681,6 +684,31 @@ A change to what it reads keeps the hub in step:
   line isn't a JSON object, and its `maxFrameBytes` and `onTooLong` cap a
   frame on the hub's socket (`service.sys.mjs`'s `HUB_FRAME_MAX`), before
   `hub.auth` too, without ever holding a longer one whole.
+
+### The sidebar's earlier chats (the core, reading the UI's sidebar)
+
+`methods/chats.sys.mjs` gives the sidebar's own agents its earlier chats
+(PROTOCOL "Earlier chats"; agent-sidebar.md, "Earlier chats"). It reads the
+chats as the hub does, by `modules/sidebarchats.sys.mjs`, and keeps nothing
+but each message's folded text (a WeakMap, by the message's version). A
+change to what it reads keeps it in step:
+- `AgentService.lookBack(from, {tool, args})` says whose look a call is and
+  whether it may read: `{refused}`, the sentence for the agent, or
+  `{leftOut, codex}`, the ids it leaves out and whether they're all the
+  Codex Chats that answer now. The rules are the sidebar's, so the core has
+  no copy of them.
+- `conv.fromPrivate`: a Work chat no look finds.
+- `taskName` and `earlierEntry` for the names, `oneLine`, `lineOf` and
+  `quotedOf` to write them, `conv.activeAt`, `conv.createdAt`,
+  `conv.archivedAt`, `conv.busy` and `conv.ownWork` for a chat's line, and
+  `CHATS_MS` for how long Chats are kept.
+- The sidebar reads one thing back: a chat's own line in a look's result, which
+  begins `Chat "<name>" (id <uid>` or `Work chat "<name>" (id <uid>`, behind a
+  row's number in a search (`chatLine`; AgentService's `LOOK_LINE`). The names
+  in the agent's answer become links by it, so a change to one side goes with
+  the other.
+- A message's `v` (`Conversation.touch`), by which it knows that a message
+  changed.
 
 ## Content modules
 
@@ -4498,7 +4526,9 @@ sidebar". They're cross-owner: the observe layer's code in the UI's sidebar.
   from the sidebar's own (`taskInfo`). AgentService imports it at the
   sidebar's start, so it imports nothing of zenius's (I4).
 - AgentService calls its hooks from these places:
-  - the instructions: the remote rules go after `WORK_INSTRUCTIONS`;
+  - the instructions: the remote rules go after `WORK_INSTRUCTIONS`, which
+    don't name `search_chats` and `read_chat`, since a remote task's agent
+    may not look earlier chats up (`lookBack`);
   - the tasks file: `conv.remote` is saved with the task, and a task that
     was running when Zen quit ends as `zen_quit`;
   - `cancel`: the user's Stop, from the panel or the arrival card, whether

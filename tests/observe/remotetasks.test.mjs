@@ -582,7 +582,7 @@ test("an ended remote task outlives the directory's pruning for 24 h; an older o
        remote: { address: "lab/t5", startedAt: now - 2 * 3600000, endedAt: now - 3600000, final: { state: "stopped", stopReason: "caller", turn: 1 } } });
      const old = add({ title: "remote, ended two days ago", source: "remote", createdAt: now - 72 * 3600000,
        remote: { address: "lab/t5", startedAt: now - 72 * 3600000, endedAt: now - 48 * 3600000, final: { state: "stopped", stopReason: "caller", turn: 1 } } });
-     for (let i = 0; i < 70; i++) add({ title: "user's " + i, createdAt: now - 1000 + i });
+     for (let i = 0; i < 110; i++) add({ title: "user's " + i, createdAt: now - 1000 + i });
      A.pruneTasks();
      return { recent: A.tasks.has(recent), old: A.tasks.has(old), size: A.tasks.size };`
   );

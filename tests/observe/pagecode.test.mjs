@@ -38,6 +38,8 @@ const NO_PAGE_CODE = [
   "script.begin", "script.end",
   // The answer to an attachment upload's card: the user's click puts the files in.
   "uploads.wait",
+  // The sidebar's own agents' look at its earlier chats: it reads the sidebar's memory.
+  "chats.search", "chats.read",
   // The installer's update prompt, in Zen's app menu: no page is involved.
   "update.offer", "update.withdraw",
 ];

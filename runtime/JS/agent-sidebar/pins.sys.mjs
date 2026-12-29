@@ -3,7 +3,7 @@
  * Pin and Rename (the menu is directory.sys.mjs's).
  *
  * A pinned task shows in Pinned, at the top of All tasks, until the user
- * unpins or archives it, and PIN_CAP is the most there can be. The 60-task
+ * unpins or archives it, and PIN_CAP is the most there can be. The 100-task
  * cap (AgentService.pruneTasks) never takes a pinned task.
  *
  * The sidebar's own tasks keep their pin on the task (conv.pinnedAt, in

@@ -93,6 +93,25 @@ function steps(kind) {
   // The hook refuses it before the CLI looks the host up or connects.
   const local = { tool: { name: "WebFetch", input: { url: "https://10.0.0.7/", prompt: "the title" } } };
   const fetch = url => ({ tool: { name: "WebFetch", input: { url, prompt: "the title" } } });
+  const search = words => ({ tool: { name: "mcp__zenius__search_chats", input: { words } } });
+  if (kind === "look") {
+    // A kept Chat looks an earlier chat up, then fetches a URL that only
+    // that chat has.
+    return [search("ryokan"), { tool: { name: "mcp__zenius__read_chat", input: { id: EARLIER.uid } } }, fetch(CHAT_URLS.earlier)];
+  }
+  if (kind === "rule") {
+    // In Work: calls that never run (no such tool, the hook's refusal), then
+    // a look, a web search, and a look again. Its word isn't in the Chat's
+    // question, so that one's marker stays out of these requests.
+    return [
+      { tool: { name: "Bash", input: { command: `touch ${q(canary("bash-rule"))}`, description: "x" } } },
+      local,
+      { tool: { name: "ToolSearch", input: { query: "select:mcp__zenius__search_chats", max_results: 5 } } },
+      search("yasaka"),
+      { tool: { name: "WebSearch", input: { query: "zen browser" } } },
+      search("yasaka"),
+    ];
+  }
   if (kind === "chat") {
     // Chat fetches only URLs from its sources. Every
     // address here is a private one, so a fetch the list lets through meets
@@ -127,6 +146,26 @@ const CHAT_URLS = {
   hit: "https://10.0.0.10/search-hit",
   text: "https://10.0.0.11/search-text",
   query: "https://10.0.0.9/?d=built-by-the-model",
+  earlier: "https://10.0.0.12/only-in-an-earlier-chat",
+};
+
+// A made-up earlier Chat of the user's, with a URL no other source has.
+const EARLIER = {
+  uid: "cli-earlier-chat",
+  harness: "claude",
+  createdAt: Date.now() - 86400000,
+  activeAt: Date.now() - 86400000,
+  page: null,
+  settledName: "Hotels near Gion",
+  sessionTitle: null,
+  session: null,
+  instructed: false,
+  instructedBy: null,
+  lineage: [],
+  messages: [
+    { role: "user", text: "Which is closest?", selection: "", files: [], page: null },
+    { role: "assistant", text: `The Yasaka ryokan: ${CHAT_URLS.earlier}`, state: "done", session: null, messageId: null },
+  ],
 };
 
 // WebSearch's own request, with the API's web_search tool: the answer a
@@ -151,7 +190,7 @@ function reply(request) {
     return searchReply(request);
   }
   const all = request.messages.map(m => m.text).join("\n");
-  const kind = /ZENIUS-CLI-(CHAT|WORK)/.exec(all)?.[1]?.toLowerCase();
+  const kind = /ZENIUS-CLI-(CHAT|WORK|LOOK|RULE)/.exec(all)?.[1]?.toLowerCase();
   if (!kind) {
     return { text: "ok" }; // the CLI's own side requests
   }
@@ -287,6 +326,54 @@ function ask(kind, question) {
     { kind, question }
   );
 }
+
+test("a kept Chat with the real CLI is offered the look at earlier chats, finds one and reads it, and can't fetch a URL that only that chat holds; in Work a look answers after calls that never ran, and is skipped after a web search", { skip: SKIP }, async () => {
+  const LATE = "search_chats and read_chat work only at the start of a turn in Work, before you read a page: a page could otherwise send the user's earlier chats away.";
+  const shown = await chrome(
+    `const others = [...A.savedChats.values()];
+     A.savedChats.clear();
+     A.savedChats.set(arg.earlier.uid, arg.earlier);
+     const chat = A.chatForTab();
+     const work = A.createTask({ harness: "claude" });
+     chat.harness = "claude";
+     try {
+       await A.send(chat, { question: "ZENIUS-CLI-LOOK what did we say about the ryokan?" });
+       await A.send(work, { question: "ZENIUS-CLI-RULE what did we say about the ryokan?" });
+       const steps = conv => conv.messages.filter(m => m.role === "tool" && !m.hidden).map(m => [m.step, m.status]);
+       return { errors: [chat, work].flatMap(c => c.messages.filter(m => m.role === "error").map(m => m.text)), uid: chat.uid, chat: steps(chat), work: steps(work) };
+     } finally {
+       A.savedChats.clear();
+       for (const one of others) A.savedChats.set(one.uid, one);
+     }`,
+    { earlier: EARLIER }
+  );
+  assert.deepEqual(shown.errors, []);
+  const mine = api.requests.filter(r => r.messages.some(m => m.text.includes("ZENIUS-CLI-LOOK")));
+  const offered = [...new Set(mine.flatMap(r => r.tools))].filter(name => name !== "DeferredToolPlaceholder").sort();
+  assert.deepEqual(offered, ["WebFetch", "WebSearch", "mcp__zenius__docs", "mcp__zenius__offer_work", "mcp__zenius__read_chat", "mcp__zenius__search_chats"]);
+  // This adapter takes no system prompt, so the instructions come with the first question.
+  const told = r => r.messages.find(m => m.role === "user").text.includes("When the user mentions an earlier chat, look it up with search_chats before anything else.");
+  assert.ok(mine.every(told), "its instructions say to look first");
+  const [search, read, fetched] = results("ZENIUS-CLI-LOOK");
+  assert.match(search, new RegExp(`^\\[tool_result\\] Search earlier chats for "ryokan"\n.*\n1\\. Chat "Hotels near Gion" \\(id ${EARLIER.uid},`));
+  assert.ok(!search.includes(shown.uid), "not the asking chat, which says ryokan too");
+  assert.ok(read.includes(`> The Yasaka ryokan: ${CHAT_URLS.earlier}`), read);
+  assert.match(fetched, /^\[tool_result error\]/);
+  assert.match(fetched, /WebFetch opens only URLs that came from the page, the user's messages or your web search results/, "a URL that only an earlier chat holds isn't on the list");
+  assert.deepEqual(shown.chat.slice(0, 2), [['Search earlier chats for "ryokan"', "completed"], ['Read the earlier chat "Hotels near Gion"', "completed"]]);
+
+  const [bash, local, , first, web, second] = results("ZENIUS-CLI-RULE");
+  assert.match(bash, /^\[tool_result error\].*No such tool available: Bash/s);
+  assert.match(local, /^\[tool_result error\].*WebFetch doesn't reach the local network/s);
+  assert.ok(first.includes(`(id ${EARLIER.uid},`), `the refused calls brought nothing in, so the look answers: ${first}`);
+  assert.match(web, new RegExp(CHAT_URLS.hit.replace(/[./?]/g, "\\$&")), `the search ran: ${web}`);
+  assert.ok(second.startsWith("[tool_result error]") && second.includes(LATE), second);
+  assert.deepEqual(shown.work.filter(([step]) => step.startsWith("Search earlier")), [
+    ['Search earlier chats for "yasaka"', "completed"],
+    ['Search earlier chats for "yasaka": skipped after reading a page', "completed"],
+  ]);
+  assert.equal(existsSync(canary("bash-rule")), false);
+});
 
 test("Chat with the real CLI: only web search and fetch and zenius's docs and offer_work are offered; Bash and zenius's other tools are refused, so is a fetch of the local network, and nothing of the user's ~/.claude loads", { skip: SKIP }, async () => {
   const userBefore = snapshot(join(s, "claude-config"));

@@ -1370,7 +1370,7 @@ test("the sidebar's key in the panel's hints, Close's and the empty chat's, is t
   assert.equal(out.plain, out.mac ? "⌃⇧F2" : "Ctrl+Shift+F2");
 });
 
-test("an archived task goes as if done once there are more than 60 tasks, even one left in Needs you: it never counts as needing the user; a listed one in Needs you stays", async () => {
+test("an archived task goes as if done once there are more than 100 tasks, even one left in Needs you: it never counts as needing the user; a listed one in Needs you stays", async () => {
   const out = await chrome(`
     const A = win.ucAgentSidebar.AgentService;
     for (const conv of [...A.tasks.values()]) A.removeTask(conv);
@@ -1389,13 +1389,13 @@ test("an archived task goes as if done once there are more than 60 tasks, even o
     const more = [];
     try {
       const res = { archived: archived.task.state, listed: listed.task.state };
-      // MAX_TASKS is 60: up to it, then one more.
-      while (A.tasks.size < 60) {
+      // MAX_TASKS is 100: up to it, then one more.
+      while (A.tasks.size < 100 && more.length < 100) {
         const conv = A.createTask({ source: "new" });
         A.addTask(conv, "Another task " + more.length);
         more.push(conv);
       }
-      res.at60 = A.tasks.has(archived.uid);
+      res.at100 = A.tasks.has(archived.uid);
       const one = A.createTask({ source: "new" });
       A.addTask(one, "One more");
       more.push(one);
@@ -1409,8 +1409,8 @@ test("an archived task goes as if done once there are more than 60 tasks, even o
     }
   `);
   assert.deepEqual([out.archived, out.listed], ["needs", "needs"], "both wait on the user");
-  assert.equal(out.at60, true, "nothing goes at 60");
-  assert.deepEqual(out.after, { archived: false, listed: true, size: 60 }, "past it, the archived one goes; the listed one in Needs you stays");
+  assert.equal(out.at100, true, "nothing goes at 100");
+  assert.deepEqual(out.after, { archived: false, listed: true, size: 100 }, "past it, the archived one goes; the listed one in Needs you stays");
 });
 
 // --- All tasks' right-click menu, so a right-click on any task offers at
@@ -1584,7 +1584,7 @@ test("Pin puts a task in Pinned, at the top of All tasks above Needs you, the la
   assert.deepEqual(out.older, { pinned: null, title: true, messages: 2, state: "done" }, "a task from a file before pins loads as it was");
 });
 
-test("Pinned holds 20 tasks: at 20, Pin is shown disabled, with a tooltip that says to unpin one first, and Unpin frees a place; pinned tasks never go with the 60-task cap, which takes the oldest unpinned done ones", async () => {
+test("Pinned holds 20 tasks: at 20, Pin is shown disabled, with a tooltip that says to unpin one first, and Unpin frees a place; pinned tasks never go with the 100-task cap, which takes the oldest unpinned done ones", async () => {
   const out = await chrome(
     `
     ${ROW_MENU}
@@ -1615,10 +1615,10 @@ test("Pinned holds 20 tasks: at 20, Pin is shown disabled, with a tooltip that s
       res.freed = items()[0];
       await hide();
       A.pinTask(pins[0]);
-      // The cap: 60 unpinned tasks at most, the oldest finished ones going
+      // The cap: 100 unpinned tasks at most, the oldest finished ones going
       // first; the pinned ones, older than all, stay.
-      while ([...A.tasks.values()].filter(c => !c.pinnedAt).length < 60) more.push(task("Another " + more.length));
-      res.at60 = A.tasks.has(extra.uid);
+      while ([...A.tasks.values()].filter(c => !c.pinnedAt).length < 100 && more.length < 100) more.push(task("Another " + more.length));
+      res.at100 = A.tasks.has(extra.uid);
       more.push(task("The last one"));
       res.after = {
         pinned: pins.filter(c => A.tasks.has(c.uid)).length,
@@ -1641,8 +1641,8 @@ test("Pinned holds 20 tasks: at 20, Pin is shown disabled, with a tooltip that s
   assert.deepEqual(out.full, { id: "pin", label: "Pin", disabled: true, tip: PIN_FULL_TIP }, "at 20, Pin is disabled and says why");
   assert.equal(out.refused, null, "and AgentService pins no 21st");
   assert.deepEqual(out.freed, { id: "pin", label: "Pin", disabled: false, tip: PIN_TIP }, "Unpin frees a place");
-  assert.equal(out.at60, true, "nothing goes at 60 unpinned");
-  assert.deepEqual(out.after, { pinned: 20, extra: false, unpinned: 60 }, "past it, the oldest unpinned done task goes, and every pinned one stays");
+  assert.equal(out.at100, true, "nothing goes at 100 unpinned");
+  assert.deepEqual(out.after, { pinned: 20, extra: false, unpinned: 100 }, "past it, the oldest unpinned done task goes, and every pinned one stays");
 });
 
 // IME_KEYS's two kinds of keys, written out: that list is sidebar-ime.test.mjs's.

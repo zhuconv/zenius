@@ -56,7 +56,8 @@ export function usage(): string {
                                  see docs/mcp.md for registering it. --docs-only serves the
                                  docs tool and the sidebar Chat's offer_work, which need no
                                  Zen; --sidebar narrows the
-                                 sandboxed launcher's grants to the agent sidebar's
+                                 sandboxed launcher's grants to the agent sidebar's.
+                                 Both serve the sidebar's agents its earlier chats
   zenius sidebar start|send|status|list|stop
                                  remote tasks in the sidebar: zenius sidebar --help
   zenius wait <task id> [--timeout <seconds>]
@@ -152,8 +153,9 @@ export async function main(argv: string[], launch: LaunchTimes = {}): Promise<nu
       return doctorCommand(args);
     case "mcp": {
       // --docs-only: the agent sidebar's Chat's server, the docs tool and
-      // offer_work, neither of which reaches Zen. A CLI older than the flag
-      // refuses it, so it never serves Chat its browser tools.
+      // offer_work, neither of which reaches Zen, and for a kept Chat the
+      // look at the user's earlier chats, which does. A CLI older than the
+      // flag refuses it, so it never serves Chat its browser tools.
       // --sidebar: Work's server. The sandboxed launcher grants it the working
       // folder alone, and the server offers its script tool only once that
       // launcher says so (docs/mcp.md, "script").

@@ -14,6 +14,7 @@ import { imageFromClipboard, kindOf, readAttachment, Refused } from "./attachmen
 import { copyText, extensionFor, fileName, saveText } from "./saving.mjs";
 import { mountFeedback } from "./feedback.mjs";
 import { isolated, setLabelled } from "./labels.mjs";
+import { chatPlaces } from "./chatnames.mjs";
 
 const { AgentService, USER_SEND, editLossText, isCredentialAsk, MODEL_OPTION, EFFORT_OPTIONS, optionValues, concreteModel, modelGeneration, newestModels, STATE_LABELS, age, ago, pageAddress, pageTitle, remoteSource, remoteEnd, accountsLeftLine, ownTaskName, taskName, taskTip, SCRIPT_LINES_FIRST } = ChromeUtils.importESModule(
   new URL("AgentService.sys.mjs", import.meta.url).href
@@ -559,7 +560,7 @@ function fillCarried(el, carried) {
     open.title = "The chat in its tab, as it is now";
     open.addEventListener("click", async event => {
       if (event.isTrusted && !(await glue.openChat?.(uid))) {
-        open.replaceWith(span("carried-gone", "That chat is no longer kept"));
+        open.replaceWith(span("carried-gone", CHAT_GONE));
       }
     });
     meta.append(open);
@@ -1084,6 +1085,86 @@ function stepStatus(message) {
 }
 
 /**
+ * Chat `uid`, as its row in Chats and tasks opens it (directory.sys.mjs): a
+ * Work chat in Work, a Chat on its tab. The question box takes the keys when
+ * the chat shows in this panel. False when the chat is no longer kept.
+ */
+async function openByUid(uid) {
+  const task = AgentService.taskByUid(uid, scope);
+  if (task) {
+    glue.showTask(task);
+    api.focus();
+    return true;
+  }
+  if (!(await glue.openChat?.(uid))) {
+    return false;
+  }
+  if (glue.currentChat === uid) {
+    api.focus();
+  }
+  return true;
+}
+
+/** What stands for a link to a chat, once a click finds the chat gone. */
+const CHAT_GONE = "That chat is no longer kept";
+
+/** Whether chat `uid`'s name is a link here: a private window's sidebar lists no Chats, so there only a Work chat's is. */
+const linksHere = uid => !!(glue?.keepsChats || AgentService.taskByUid(uid, scope));
+
+/**
+ * A chat's name as a link to it, on the user's own click or Enter. An `a`, not
+ * a button, so a long name wraps with the words around it; it has no address
+ * to show or to open elsewhere. `gone` runs when the chat is no longer kept.
+ */
+function chatLink(className, name, uid, gone) {
+  const link = document.createElement("a");
+  link.className = className;
+  link.setAttribute("role", "link");
+  link.tabIndex = 0;
+  link.dir = "auto";
+  link.textContent = name;
+  const open = async event => {
+    // A second press while the first still looks finds the name plain.
+    if (event.isTrusted && !(await openByUid(uid)) && link.isConnected) {
+      gone();
+    }
+  };
+  link.addEventListener("click", open);
+  link.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      open(event);
+    }
+  });
+  return link;
+}
+
+/**
+ * The name a read step quotes (read_chat), as a link to that chat (chatLink).
+ * The step's text stays the same: the name is what's between its two quote
+ * marks, since the sidebar turned any of the name's own into apostrophes. Its
+ * focus ring goes around `.step-name`: the name with its quote marks, and the
+ * colon a skipped step has after them. When the chat is no longer kept, the
+ * name is plain text again and a line under the step says so.
+ */
+function linkChatName(label, uid) {
+  const text = label.textContent;
+  const from = text.indexOf('"') + 1;
+  const to = text.lastIndexOf('"');
+  if (!from || to <= from || !linksHere(uid)) {
+    return;
+  }
+  const link = chatLink("step-chat", text.slice(from, to), uid, () => {
+    link.closest(".step").append(div("sub", CHAT_GONE));
+    link.replaceWith(link.textContent);
+  });
+  const after = to + text.slice(to).search(/\s|$/);
+  const name = span("step-name");
+  name.append(text.slice(from - 1, from), link, text.slice(to, after));
+  label.replaceChildren(text.slice(0, from - 1), name, text.slice(after));
+}
+
+/**
  * A tool call as a step the user can read (AgentService's describeTool): a
  * zenius tool's step as its result starts, or the agent's description of a
  * command with the command folded under it. finish's kept tabs are lines
@@ -1092,7 +1173,12 @@ function stepStatus(message) {
 function fillStep(el, message) {
   el.dataset.status = stepStatus(message);
   const [first, ...more] = String(message.step || message.title || "Tool").split("\n");
-  const line = [span("mark"), span("label", first)];
+  const label = span("label", first);
+  // A read that failed read no chat, so its step names one as plain text.
+  if (message.chat && el.dataset.status === "done") {
+    linkChatName(label, message.chat);
+  }
+  const line = [span("mark"), label];
   const sub = more.map(text => div("sub", text.trim()));
   const earlierOpen = !!el.querySelector(":scope > .script-lines > .script-earlier")?.open;
   // A step the user stopped folds nothing: the agent's note on the stop
@@ -1338,6 +1424,7 @@ function renderMessage(message, index) {
       // come with the turn's end (renderAnswerActions).
       const body = el.firstChild ?? el.appendChild(div("body"));
       renderMarkdown(body, message.text);
+      entry.looks = null; // its links go with the old text (renderAnswerLinks)
       el.dataset.state = message.state;
       if (message.state !== "streaming") {
         addCodeActions(body);
@@ -1526,12 +1613,107 @@ function renderMessages() {
   noteScroll();
   const stick = !scrolledUp && (nearBottom() || following === conv);
   conv.messages.forEach((message, i) => renderMessage(message, i));
+  renderAnswerLinks();
   renderAnswerActions();
   if (stick) {
     toEnd();
   }
   tickThoughtsWhileLive();
   renderStatus();
+}
+
+// --- The chats an answer names ------------------------------------------------
+// The name of a chat that the agent looked up is a link to it in the answer
+// too. A link only ever leads to a chat that a look in this chat gave the agent
+// (message.looked, AgentService's chatsGiven). The answer's words only choose
+// among those, by an exact name in a marked place (chatnames.mjs), and each link
+// is an element of the panel's own.
+
+const looksOf = new WeakMap(); // conversation -> what its looks gave (chatLooks)
+
+/**
+ * What the looks in the shown chat gave its agent: { given, uids }, each look's
+ * chats and each name's uid, null for a name that two chats have. The same
+ * object until a look comes or goes.
+ */
+function chatLooks() {
+  const given = conv.messages.flatMap(m => (m.looked?.length ? [m.looked] : []));
+  const last = looksOf.get(conv);
+  if (last?.given.length === given.length && given.every((chats, i) => chats === last.given[i])) {
+    return last;
+  }
+  const uids = new Map();
+  for (const { uid, name } of given.flat()) {
+    uids.set(name, uids.has(name) && uids.get(name) !== uid ? null : uid);
+  }
+  const looks = { given, uids };
+  looksOf.set(conv, looks);
+  return looks;
+}
+
+/**
+ * The links in the answers: each part's once it's complete, since it is drawn
+ * again every 50 ms while it streams. They're looked over again when a look
+ * comes: a second chat by a name takes that name's links away.
+ */
+function renderAnswerLinks() {
+  const looks = chatLooks();
+  const told = new Map(); // the names that a look before the part gave, as in looks.uids
+  for (const message of conv.messages) {
+    for (const { name } of message.looked ?? []) {
+      told.set(name, looks.uids.get(name));
+    }
+    const entry = message.role === "assistant" && message.state !== "streaming" ? rendered.get(message) : null;
+    if (entry && entry.looks !== looks) {
+      entry.looks = looks;
+      linkChats(entry, told);
+    }
+  }
+}
+
+/**
+ * Make each name of a chat in a part of an answer a link to it (chatPlaces),
+ * and plain text again where it no longer is one. The focus ring goes around
+ * `.answer-name`: the name with its quote marks and what else touches it. When
+ * the chat turns out to be no longer kept, its names in the part are plain
+ * text, and a line under the part says so, one however many chats went.
+ */
+function linkChats(entry, uids) {
+  const body = entry.el.firstChild;
+  body.normalize();
+  const places = chatPlaces(body, uids).filter(({ uid }) => uid && !entry.gone?.has(uid) && linksHere(uid));
+  const linkAt = ({ node }) => node.parentElement.closest(".answer-chat");
+  const kept = new Set(places.map(linkAt));
+  const unlink = which => {
+    for (const link of body.querySelectorAll(".answer-chat")) {
+      if (which(link)) {
+        const name = link.closest(".answer-name");
+        link.replaceWith(link.textContent);
+        name.replaceWith(...name.childNodes);
+      }
+    }
+  };
+  unlink(link => !kept.has(link));
+  // From the end of each text node, whose first part keeps its place.
+  for (const { name, uid, node, from, ring } of places.filter(place => !linkAt(place)).sort((a, b) => b.from - a.from)) {
+    const link = chatLink("answer-chat", name, uid, () => {
+      (entry.gone ??= new Set()).add(uid);
+      unlink(other => uids.get(other.textContent) === uid);
+      if (!entry.el.querySelector(":scope > .gone")) {
+        body.after(div("gone", CHAT_GONE));
+      }
+    });
+    const text = node.splitText(from);
+    text.splitText(name.length);
+    const around = span("answer-name");
+    if (ring) {
+      text.replaceWith(link);
+      ring.surroundContents(around);
+    } else {
+      text.replaceWith(around);
+      around.append(link);
+    }
+  }
 }
 
 /** A turn's answer: its parts, from the question to the next one, without

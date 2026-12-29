@@ -42,6 +42,17 @@
 // layer's. SPI.md "The hub's socket" lists what this module reads of them.
 
 import { ErrorCodes, ZenError, toWireError } from "chrome://userscripts/content/zenius/modules/errors.sys.mjs";
+import {
+  asked,
+  findChat,
+  hubMessage,
+  listedChats,
+  listedTask,
+  loadSidebar,
+  messageIds,
+  pageOf,
+  unavailable,
+} from "chrome://userscripts/content/zenius/modules/sidebarchats.sys.mjs";
 import { log, now } from "chrome://userscripts/content/zenius/modules/util.sys.mjs";
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
@@ -140,7 +151,6 @@ const invalid = message => new ZenError("ZEN_INVALID_ARGUMENT", message);
 const unauthorized = message => new ZenError("ZEN_HUB_UNAUTHORIZED", message);
 const noPicture = (reason, message) => new ZenError("ZEN_HUB_NO_PICTURE", message, { reason });
 const tooMany = (limit, max, message) => new ZenError("ZEN_HUB_LIMIT", message, { limit, max });
-const unavailable = (reason, message) => new ZenError("ZEN_SIDEBAR_UNAVAILABLE", message, { reason });
 
 function notFound(data) {
   const what =
@@ -728,25 +738,9 @@ export const Hub = {
 
 // --- The sidebar -----------------------------------------------------------------
 
-/** The sidebar's service module (AgentService and its helpers). */
-function sidebarModule() {
-  try {
-    return ChromeUtils.importESModule(`${SIDEBAR}AgentService.sys.mjs`);
-  } catch {
-    throw unavailable("no_sidebar", "this profile has no zenius agent sidebar");
-  }
-}
-
-/** The sidebar's service module, once a window has started the sidebar, as methods/sidebar.sys.mjs asks. */
+/** The sidebar's service module (loadSidebar), whose chats' changes the watches hear from then on. */
 async function sidebar() {
-  const S = sidebarModule();
-  if (!S.AgentService.base) {
-    throw unavailable("no_sidebar", "no window has started zenius's agent sidebar");
-  }
-  // The tasks file and the chats file are read at the sidebar's start: their
-  // tasks and Chats are found once they're in.
-  await S.AgentService.tasksReady;
-  await S.AgentService.chatsReady;
+  const S = await loadSidebar();
   listen(S);
   return S;
 }
@@ -922,121 +916,6 @@ function unwatchSteps(space, outbox) {
 
 // --- Chats -----------------------------------------------------------------------------
 
-const messageIds = new WeakMap();
-let nextMessageId = 1;
-/** serializeMessage's fields that are the sidebar's own: session and API message ids, what the session had been told, a step's raw title. */
-const BOOKKEEPING = ["after", "session", "messageId", "rawTitle", "detail"];
-
-/** A message's id for the hub: the same while the chat has the message. */
-function messageId(m) {
-  let id = messageIds.get(m);
-  if (!id) {
-    id = nextMessageId++;
-    messageIds.set(m, id);
-  }
-  return id;
-}
-
-/**
- * A chat's message as the panel shows it, or null for one it doesn't show:
- * zenius's own prompt in the user's place, a hidden step, a thought with no
- * words yet. It's the tasks file's form (serializeMessage): no tool inputs
- * or results, no attached file's contents (an image's thumbnail goes, as the
- * panel shows it), and of an ask's answer only the card's summary, with
- * secret answers masked. It adds the live state the file doesn't keep: an
- * answer still streaming, a thought still open (ms null), an ask or a
- * permission still open (answer null), a step still running. The sidebar's
- * own bookkeeping goes (session and API message ids, what the session had
- * been told), and `id` is the hub's, which a tool step's call id gives way
- * to. A Chat's message (`chat`) is in the chats file's form (chatMessage):
- * an attached file by its name alone, with no thumbnail.
- *
- * Every URL goes without its query or fragment, where a token may be, as
- * the sidebar shows an address (pageAddress): a Chat question's page, and
- * the pages of the chat a task's first question carries (Continue in Work).
- *
- * @param {object} S  the sidebar's module
- * @param {object} m  a message, a tab's chat's or a saved one's
- * @param {boolean} [chat]  a Chat's, not a Work chat's
- */
-function hubMessage(S, m, chat = false) {
-  if (m.hidden) {
-    return null;
-  }
-  if (m.role === "upload") {
-    return uploadRow(S, m);
-  }
-  const saved = chat ? S.chatMessage(m) : S.serializeMessage(m);
-  if (!saved) {
-    return null;
-  }
-  const out = { id: 0, ...saved };
-  for (const key of BOOKKEEPING) {
-    delete out[key];
-  }
-  out.id = messageId(m);
-  switch (m.role) {
-    case "user":
-      out.page = pageOf(S, saved.page);
-      if (saved.carried) {
-        out.carried = carriedOf(S, saved.carried);
-      }
-      break;
-    case "assistant":
-      out.state = m.state ?? out.state;
-      break;
-    case "thought":
-      out.ms = m.ms ?? null;
-      break;
-    case "permission":
-    case "ask":
-      if (m.answer === null) {
-        out.answer = null;
-      }
-      if (m.role === "ask") {
-        // An ask for a password or a code, by the panel's own test: its card
-        // masks every field of words, and hub.answer leaves it to the
-        // computer, Skip included.
-        out.credential = S.isCredentialAsk(m);
-      }
-      break;
-    case "tool":
-      out.status = m.status ?? "pending";
-      if (Array.isArray(out.lines)) {
-        out.lines = (m.lines ?? []).map(line => ({ text: line.text, outcome: line.outcome }));
-      }
-      break;
-  }
-  return out;
-}
-
-/**
- * An upload card (the sidebar's AgentService.askUpload) as the phone gets it:
- * a permission row, which today's app shows and answers with hub.permission,
- * its two options Upload and Don't upload (the maintainer's answer 4 on
- * issue #13). `answer` is null while it's open, "upload" or "skip" once the
- * user answered, else "cancelled". It adds the card's files (name, kind,
- * size, thumbnail), the receiving page's host, the tab's when that page is a
- * frame of another site (frameOf), and the card's own line once it's
- * settled (result). Never the files' bytes or where they're kept. Its title
- * has the words of the task's Needs you line, host first, with the whole
- * name: the app cuts it at its end, which takes the name, never the host
- * (uploadLine).
- */
-function uploadRow(S, m) {
-  return {
-    id: messageId(m),
-    role: "permission",
-    title: S.uploadLine(m, { clean: value => S.oneLine(value, Infinity) }),
-    options: S.UPLOAD_OPTIONS.map(option => ({ ...option })),
-    answer: m.answer ?? null,
-    files: (m.files ?? []).map(({ name, kind, size, thumb }) => ({ name, kind, size, thumb: thumb ?? null })),
-    host: m.host,
-    frameOf: m.frameOf ?? null,
-    result: S.uploadResult(m) || null,
-  };
-}
-
 /** The zenius tasks a chat has opened: the one it follows, and the live ones that name it as their source. */
 function spacesOf(A, conv) {
   const ids = Number.isSafeInteger(conv.zen?.id) ? [conv.zen.id] : [];
@@ -1098,12 +977,6 @@ function snapshot(S, conv) {
   };
 }
 
-/** A page as the hub gives one: {url, title}, the url without query or fragment (pageAddress), the title "" when it's the address (pageTitle); null without a url. */
-function pageOf(S, page) {
-  const url = typeof page?.url === "string" ? page.url : "";
-  return url ? { url: S.pageAddress(url), title: S.pageTitle({ url, title: page.title }) } : null;
-}
-
 /**
  * The page a tab shows now, as pageOf gives one. Its title is the
  * document's own (contentTitle), not the tab's label: a page with no title
@@ -1115,43 +988,6 @@ function tabPageOf(S, tab) {
   const url = browser?.currentURI?.spec ?? "";
   return { url: S.pageAddress(url), title: S.pageTitle({ url, title: browser?.contentTitle ?? "" }) };
 }
-
-/** The chat a task's first question carries (carriedChat), its pages as pageOf gives them. */
-function carriedOf(S, carried) {
-  const page = pageOf(S, carried);
-  return {
-    ...carried,
-    title: page?.title ?? "",
-    url: page?.url ?? "",
-    messages: (Array.isArray(carried.messages) ? carried.messages : []).map(m => (m?.role === "user" ? { ...m, page: pageOf(S, m.page) } : m)),
-  };
-}
-
-/**
- * @typedef {object} ChatRef  a Chat, by its uid: the tab's chat or the saved one, never both
- * @property {string} uid
- * @property {object|null} conv  the chat a tab shows (AgentService.liveChats)
- * @property {object|null} saved  else the saved one (savedChats), as the chats file keeps it
- */
-
-/**
- * The Chat `uid` names: the one a tab shows, else the saved one, else null.
- * A tab's chat is in liveChats only in a window whose chats are kept
- * (chatForTab): a private window's has no uid.
- *
- * @returns {ChatRef|null}
- */
-function findChat(A, uid) {
-  const conv = A.liveChats.get(uid);
-  if (conv?.kind === "chat" && conv.keep && !conv.scope && !conv.forgotten) {
-    return { uid, conv, saved: null };
-  }
-  const saved = A.savedChats.get(uid);
-  return saved && Array.isArray(saved.messages) ? { uid, conv: null, saved } : null;
-}
-
-/** Whether a Chat has a question: hub.list lists it then, as the directory does. */
-const asked = chat => (chat.conv ? chat.conv.messages : chat.saved.messages).some(m => m?.role === "user");
 
 /**
  * The tab that shows chat `conv`, and its window, else null. Only a window
@@ -1267,9 +1103,6 @@ function chatRow(S, chat) {
   return { kind: "chat", id: chat.uid, title, harness, busy, queued, activeAt, page, tabPage, tabOpen, offer, text };
 }
 
-/** Is `conv` a task the list holds: the sidebar's own, not a self-check's (scope) or another program's (external, which has no chat)? */
-const listedTask = (A, conv) => conv.kind === "work" && !conv.scope && !conv.external && A.tasks.get(conv.uid) === conv;
-
 /** The row of list key `key` ("work:<taskId>" or "chat:<chatId>") as it is now, or null for one the list doesn't hold. */
 function rowOf(S, key) {
   const A = S.AgentService;
@@ -1289,21 +1122,10 @@ function rowOf(S, key) {
  * task feed gives the hub those.
  */
 function listOf(S, since) {
-  const A = S.AgentService;
-  const rows = [];
-  for (const conv of A.tasks.values()) {
-    if (listedTask(A, conv)) {
-      rows.push(workRow(S, conv));
-    }
-  }
-  const uids = new Set([...A.liveChats.keys(), ...A.savedChats.keys()]);
-  for (const uid of uids) {
-    const chat = findChat(A, uid);
-    if (chat && asked(chat)) {
-      rows.push(chatRow(S, chat));
-    }
-  }
-  return rows.filter(row => row.activeAt >= since).sort((a, b) => b.activeAt - a.activeAt);
+  return listedChats(S.AgentService)
+    .map(chat => (chat.kind === "work" ? workRow(S, chat.conv) : chatRow(S, chat)))
+    .filter(row => row.activeAt >= since)
+    .sort((a, b) => b.activeAt - a.activeAt);
 }
 
 /** The chat watches open, across connections (Hub.watches). */

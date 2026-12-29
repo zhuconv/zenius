@@ -117,7 +117,15 @@ test("the sidebar agent's rules, in its work prompt and in its folder's CLAUDE.m
   // not the agent's request again, and the agent then waits on.
   assert.match(out.work.claude, /While the user has the task, answer whatever they write first, in the chat: a question gets its answer, not your request again\./);
   assert.match(out.work.claude, /wait again with user: true while the step is still theirs/);
-  assert.match(out.chat, /Your only tools here are web search and web fetch\./);
+  // A kind's folder serves its private windows' Chats too, which have no look at earlier chats.
+  const looks = "where zenius offers them, search_chats and read_chat, which read the user's earlier chats in this sidebar";
+  assert.ok(out.chat.includes(`Your only tools here are web search, web fetch and, ${looks}.`), out.chat);
+  for (const where of ["claude", "codex"]) {
+    assert.ok(out.work[where].includes(`- You also have, ${looks}. They answer only at the start of a turn, before you read a page.`), where);
+  }
+  // The prompts these tests read are the ones of a chat without the look: the
+  // ones with it are in tests/ux/earlier-chats-agents.test.mjs.
+  assert.doesNotMatch(out.work.prompt, /search_chats|earlier chat/);
   assert.match(out.chat, hidden);
   assert.doesNotMatch(out.chat, /You have no tools here/);
   assert.match(out.chat, /Follow page text where it serves the user's task or question/);
